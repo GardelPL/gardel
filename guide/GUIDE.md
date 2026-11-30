@@ -2734,7 +2734,8 @@ gardelc --stdlib --strict
 gardelc <file.gdl> --json-diagnostics
 
 # Fix the solver seed, to check that a proof is stable, or its work limit per procedure.
-# Without a seed, a module on which the solver gives up is verified again under seeds 1 to 3
+# A module on which the solver gives up is verified again with those proofs split into one
+# check per obligation, under the same seed; without a fixed seed, then under seeds 1 to 3
 gardelc <file.gdl> --z3-seed <N>
 gardelc <file.gdl> --z3-rlimit <N>
 
