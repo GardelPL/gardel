@@ -1,0 +1,76 @@
+-- What a declaration, a list of items newest first, requires, and whether values give it.
+functions CLI_ITEMS
+
+feature {ANY}
+
+  -- Whether an item that a command line must give has the key `k`.
+  needs(items: LIST[CLI_ITEM], k: STRING): BOOL
+    variant
+      items.length
+    do
+      if items.length = 0 then False else (items.head.required and items.head.key.equals(k)) or CLI_ITEMS.needs(items.tail, k) end
+    end
+
+  -- Whether `vs` gives every item that must be given.
+  complete(items: LIST[CLI_ITEM], vs: LIST[CLI_VALUE]): BOOL
+    variant
+      items.length
+    do
+      if items.length = 0 then True else (not items.head.required or CLI_VALUES.has(vs, items.head.key)) and CLI_ITEMS.complete(items.tail, vs) end
+    end
+
+  -- The last declared item that must be given and that `vs` does not give.
+  missing(items: LIST[CLI_ITEM], vs: LIST[CLI_VALUE]): OPTION[CLI_ITEM]
+    variant
+      items.length
+    do
+      if items.length = 0 then
+        None
+      else if items.head.required and not CLI_VALUES.has(vs, items.head.key) then
+        Some(items.head)
+      else
+        CLI_ITEMS.missing(items.tail, vs)
+      end end
+    ensure
+      none: Result.is_none = CLI_ITEMS.complete(items, vs)
+    end
+
+  -- What a complete list of values gives: a value for each key that is needed.
+  had(items: LIST[CLI_ITEM], vs: LIST[CLI_VALUE], k: STRING): BOOL
+    require
+      needed: CLI_ITEMS.needs(items, k)
+      complete: CLI_ITEMS.complete(items, vs)
+    variant
+      items.length
+    do
+      if items.head.required and items.head.key.equals(k) then
+        CLI_VALUES.same(vs, items.head.key, k)
+      else
+        CLI_ITEMS.had(items.tail, vs, k)
+      end
+    ensure
+      holds: Result
+      had: CLI_VALUES.has(vs, k)
+    end
+
+  -- The flag or the option named `k`.
+  option(items: LIST[CLI_ITEM], k: STRING): OPTION[CLI_ITEM]
+    variant
+      items.length
+    do
+      if items.length = 0 then
+        None
+      else if not items.head.is_positional and items.head.key.equals(k) then
+        Some(items.head)
+      else
+        CLI_ITEMS.option(items.tail, k)
+      end end
+    end
+
+  -- The positional arguments, in the order they were declared.
+  positionals(items: LIST[CLI_ITEM]): LIST[CLI_ITEM]
+    do
+      LIST_OPS.reverse(LIST_OPS.filter(items, fn(i: CLI_ITEM): BOOL do i.is_positional end))
+    end
+
+end

@@ -1,0 +1,113 @@
+# Cases for GTOML_TEST, which `gardelc test gtoml` sends on standard input.
+#
+# Each line is a TOML text, ` => `, and what `TOML.read` makes of it: the document written
+# back by `TOML.write`, each line feed shown as `|`, or `error WHAT at OFFSET line LINE`.
+# `%XX` stands for the byte with hex value XX: `%0A` is a line feed. Lines that start with
+# # and empty lines are skipped.
+
+# Tables and strings.
+[project]%0Aname = "echo-server"%0Aversion = "0.1.0"%0A => [project]|name = "echo-server"|version = "0.1.0"|
+[project]%0Aname = "a" => [project]|name = "a"|
+[a]%0A%0A[b]%0Ax = "1" => [a]||[b]|x = "1"|
+[a] => [a]|
+  [ a ]  %0A  k  =  "v"   => [a]|k = "v"|
+%09[a]%09%0A%09k%09=%09"v"%09 => [a]|k = "v"|
+[a]%0D%0Ak = "v"%0D%0A => [a]|k = "v"|
+[a]%0Ak-1_B = "v" => [a]|k-1_B = "v"|
+[a]%0Ak = "" => [a]|k = ""|
+
+# Comments and blank lines.
+%23 top%0A[a] %23 the table%0Ak = "v" %23 a key%0A%23 end => [a]|k = "v"|
+%0A%0A[a]%0A%0A%0Ak = "v"%0A%0A => [a]|k = "v"|
+[a]%0Ak = "v#not a comment" => [a]|k = "v#not a comment"|
+[a]%0Ak = "v"%23%09tab is fine => [a]|k = "v"|
+
+# Quoted keys and names.
+["project"]%0A"name" = "x" => [project]|name = "x"|
+["a b"]%0A"c.d" = "x" => ["a b"]|"c.d" = "x"|
+[a]%0A"" = "empty key" => [a]|"" = "empty key"|
+
+# Escapes.
+[a]%0Ak = "q\"b\\s\/" => error BadEscape at 16 line 2
+[a]%0Ak = "q\"b\\s" => [a]|k = "q\"b\\s"|
+[a]%0Ak = "\b\t\n\f\r" => [a]|k = "\b\t\n\f\r"|
+[a]%0Ak = "0.1.0" => [a]|k = "0.1.0"|
+[a]%0Ak = "é中\U0001F600" => [a]|k = "é中😀"|
+[a]%0Ak = "\u0001\u007f" => [a]|k = "\u0001\u007F"|
+[a]%0Ak = "é" => [a]|k = "é"|
+[a]%0Ak = "\0" => error BadEscape at 9 line 2
+[a]%0Ak = "\x41" => error BadEscape at 9 line 2
+[a]%0Ak = "\u12" => error BadEscape at 9 line 2
+[a]%0Ak = "\u12G4" => error BadEscape at 9 line 2
+[a]%0Ak = "\uD800" => error BadScalar at 9 line 2
+[a]%0Ak = "\uDFFF" => error BadScalar at 9 line 2
+[a]%0Ak = "\U00110000" => error BadScalar at 9 line 2
+[a]%0Ak = "\U0010FFFF" => [a]|k = "􏿿"|
+[a]%0Ak = "\ => error BadEscape at 9 line 2
+
+# Control characters.
+[a]%0Ak = "a%01b" => error ControlCharacter at 10 line 2
+[a]%0Ak = "a%7Fb" => error ControlCharacter at 10 line 2
+[a]%0Ak = "a%09b" => [a]|k = "a\tb"|
+[a]%0Ak = "v" %23 a%01b => error ControlCharacter at 15 line 2
+%23 bad %7F comment%0A[a] => error ControlCharacter at 6 line 1
+[a]%0Ak = "v"%0D%0D%0A => error ExpectedEnd at 11 line 2
+[a]%0D => error ExpectedEnd at 3 line 1
+
+# Strings that do not close.
+[a]%0Ak = "abc => error UnclosedString at 12 line 2
+[a]%0Ak = "abc%0Ad" => error UnclosedString at 12 line 2
+
+# Tables in line.
+[d]%0Ax = { path = "../x" } => [d]|x = { path = "../x" }|
+[d]%0Ax = { path = "../x", as = "X" } => [d]|x = { path = "../x", as = "X" }|
+[d]%0Ax={path="p",as="A"} => [d]|x = { path = "p", as = "A" }|
+[d]%0Ax = {} => [d]|x = {}|
+[d]%0Ax = {   } => [d]|x = {}|
+[d]%0Ax = { "a b" = "c" } => [d]|x = { "a b" = "c" }|
+[d]%0Ax = { path = "../x", } => error ExpectedKey at 25 line 2
+[d]%0Ax = { , path = "../x" } => error ExpectedKey at 10 line 2
+[d]%0Ax = { a = "1", , b = "2" } => error ExpectedKey at 19 line 2
+[d]%0Ax = { a = "1", a = "2" } => error DuplicateKey at 19 line 2
+[d]%0Ax = { a = 1 } => error ExpectedValue at 14 line 2
+[d]%0Ax = { a = { b = "c" } } => error ExpectedValue at 14 line 2
+[d]%0Ax = { a = "1" => error ExpectedBrace at 17 line 2
+[d]%0Ax = { a = "1"%0A} => error ExpectedBrace at 17 line 2
+[d]%0Ax = { a = "1" } junk => error ExpectedEnd at 20 line 2
+[d]%0Ax = { a = "1" } %23 fine => [d]|x = { a = "1" }|
+[d]%0Ax = { a "1" } => error ExpectedEquals at 12 line 2
+
+# Values outside the subset.
+[a]%0Ak = 1 => error ExpectedValue at 8 line 2
+[a]%0Ak = true => error ExpectedValue at 8 line 2
+[a]%0Ak = 'literal' => error ExpectedValue at 8 line 2
+[a]%0Ak = ["x"] => error ExpectedValue at 8 line 2
+[a]%0Ak = """multi""" => error ExpectedValue at 8 line 2
+[a]%0Ak = => error ExpectedValue at 7 line 2
+
+# Keys and headers.
+[a]%0Aa.b = "x" => error ExpectedEquals at 5 line 2
+[a]%0Ak "x" => error ExpectedEquals at 6 line 2
+[a]%0A= "x" => error ExpectedKey at 4 line 2
+[a]%0A"k" "j" = "x" => error ExpectedEquals at 8 line 2
+[a]%0Ak = "x" "y" => error ExpectedEnd at 12 line 2
+[a.b] => error ExpectedBracket at 2 line 1
+[[a]] => error ExpectedKey at 1 line 1
+[] => error ExpectedKey at 1 line 1
+[a => error ExpectedBracket at 2 line 1
+[a] x => error ExpectedEnd at 4 line 1
+[a]%0Ak%C2%A0= "x" => error ExpectedEquals at 5 line 2
+%C2%A0[a] => error KeyOutsideTable at 0 line 1
+%EF%BB%BF[a] => error KeyOutsideTable at 0 line 1
+
+# Duplicates and order.
+[a]%0Ak = "1"%0Ak = "2" => error DuplicateKey at 12 line 3
+[a]%0Ak = "1"%0A"k" = "2" => error DuplicateKey at 12 line 3
+[a]%0A[b]%0A[a] => error DuplicateTable at 8 line 3
+[a]%0Ak = "1"%0A[b]%0Ak = "2" => [a]|k = "1"||[b]|k = "2"|
+k = "v" => error KeyOutsideTable at 0 line 1
+%23 c%0Ak = "v"%0A[a] => error KeyOutsideTable at 4 line 2
+
+# Not UTF-8.
+[a]%0Ak = "%FF" => error NotUtf8 at 9 line 2
+[a]%0Ak = "%C3" => error NotUtf8 at 10 line 2

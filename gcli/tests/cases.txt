@@ -1,0 +1,49 @@
+# Cases for GCLI_TEST, which `gardelc test gcli` sends on standard input.
+#
+# Each line is a command line for `copy` (see `tests/src/gcli_text.gdl`), its arguments split
+# at each space and `~` for none, ` => `, and what `CLI.parse` makes of it.
+
+# What must be given, and what may be.
+--to out a => to=out from=a mode=- count=- quiet
+--to out a 3 => to=out from=a mode=- count=3 quiet
+a --to out => to=out from=a mode=- count=- quiet
+--to=out a => to=out from=a mode=- count=- quiet
+--to= a => to= from=a mode=- count=- quiet
+--to out --mode fast --verbose a 2 => to=out from=a mode=fast count=2 verbose
+--verbose --to out --verbose a => to=out from=a mode=- count=- verbose
+--mode=a=b --to out x => to=out from=x mode=a=b count=- quiet
+--to out - => to=out from=- mode=- count=- quiet
+
+# After `--`, every argument is positional.
+--to out -- --verbose => to=out from=--verbose mode=- count=- quiet
+--to out -- -h 7 => to=out from=-h mode=- count=7 quiet
+--to out -- a -- => to=out from=a mode=- count=-- quiet
+
+# Missing.
+~ => error missing --to DIR
+a => error missing --to DIR
+--to out => error missing <from>
+--to => error --to needs a value
+a --to => error --to needs a value
+
+# Wrong.
+--to out a 3 4 => error unexpected argument 4
+--to out --size 3 a => error unknown option --size
+--to out -x a => error unknown option -x
+--to out --verbose=yes a => error --verbose takes no value
+--to out --to again a => error --to given twice
+--to out --mode a --mode b c => error --mode given twice
+
+# Help.
+-h => error help asked for
+--help => error help asked for
+--to out a --help => error help asked for
+
+# The help text, each line feed shown as `|`.
+usage => usage: copy --to DIR [--mode M] [--verbose] <from> [<count>]||Copies a file into a directory.||options:|  --to DIR|      the directory to copy into|  --mode M|      the mode of the copy|  --verbose|      say what is copied||arguments:|  <from>|      the file to copy|  <count>|      how many copies
+usage of nothing => usage: x||Does x.
+
+# What `copy` prints, and its exit status, for a command line it refuses.
+complaint a => 2 copy: missing --to DIR||usage: copy --to DIR [--mode M] [--verbose] <from> [<count>]||Copies a file into a directory.||options:|  --to DIR|      the directory to copy into|  --mode M|      the mode of the copy|  --verbose|      say what is copied||arguments:|  <from>|      the file to copy|  <count>|      how many copies
+complaint --help => 0 usage: copy --to DIR [--mode M] [--verbose] <from> [<count>]||Copies a file into a directory.||options:|  --to DIR|      the directory to copy into|  --mode M|      the mode of the copy|  --verbose|      say what is copied||arguments:|  <from>|      the file to copy|  <count>|      how many copies
+complaint --to out a => accepted

@@ -1,0 +1,272 @@
+-- The readers of `TOML.read`, each on a `CURSOR`. Each one that can fail gives an `Ok` cursor
+-- on the same text and past this one, or an error inside the text, so the loop over lines
+-- ends on `variant c.remaining` with no proof of its own.
+functions TOML_READ
+
+feature {ANY}
+
+  -- Space and tab, the only white space TOML has inside a line.
+  is_space(b: U64): BOOL
+    do
+      b = 32 or b = 9
+    end
+
+  -- A byte of a bare key: ASCII letters, digits, `_` and `-`.
+  is_bare(b: U64): BOOL
+    do
+      (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b = 95 or b = 45
+    end
+
+  -- A byte a comment may hold: not a control character other than a tab.
+  is_comment(b: U64): BOOL
+    do
+      b = 9 or (b >= 32 and b != 127)
+    end
+
+  spaces(c: CURSOR): CURSOR
+    do
+      c.skip_while(fn(b: U64): BOOL do TOML_READ.is_space(b) end)
+    ensure
+      same_input: Result.input.model = c.input.model
+      not_back: c.offset <= Result.offset
+    end
+
+  -- Whether a string at `c` opens with three quotes, which this subset does not read.
+  multi_line(c: CURSOR): BOOL
+    require
+      quote: c.sees(34)
+    do
+      c.advance(1).sees(34) and c.advance(2).sees(34)
+    end
+
+  -- A bare or quoted key, and the cursor after it.
+  key(c: CURSOR): RESULT[TOML_ERROR, TUPLE[STRING, CURSOR]]
+    require
+      small_input: c.input.length <= 16777216
+    do
+      if c.sees(34) then
+        TOML_STRING.basic(c)
+      else
+        match c.take_some(fn(b: U64): BOOL do TOML_READ.is_bare(b) end)
+          case Error(_) then Error(TOML_ERROR.here(c, ExpectedKey))
+          case Ok(r) then
+            match STRING.from_utf8(r.first)
+              case Ok(s) then Ok((s, r.second))
+              case Error(_) then Error(TOML_ERROR.here(c, NotUtf8))
+            end
+        end
+      end
+    ensure
+      same_input: Result.is_ok implies Result.get.second.input.model = c.input.model
+      progress: Result.is_ok implies Result.get.second.offset > c.offset
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- Past spaces, a comment and the end of the line: a line feed, a carriage return and a
+  -- line feed, or the end of the text.
+  line_end(c: CURSOR): RESULT[TOML_ERROR, CURSOR]
+    do
+      let s = spaces(c)
+      let d = if s.sees(35) then s.advance(1).skip_while(fn(b: U64): BOOL do TOML_READ.is_comment(b) end) else s end
+      if d.at_end then
+        Ok(d)
+      else if d.sees(10) then
+        Ok(d.advance(1))
+      else if d.sees(13) and d.advance(1).sees(10) then
+        Ok(d.advance(2))
+      else if s.sees(35) then
+        Error(TOML_ERROR.here(d, ControlCharacter))
+      else
+        Error(TOML_ERROR.here(d, ExpectedEnd))
+      end end end end
+    ensure
+      same_input: Result.is_ok implies Result.get.input.model = c.input.model
+      not_back: Result.is_ok implies c.offset <= Result.get.offset
+      moves: Result.is_ok implies (Result.get.at_end or c.offset < Result.get.offset)
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- The string at `c`, an opening quote, unless it opens with three.
+  one_line_string(c: CURSOR): RESULT[TOML_ERROR, TUPLE[STRING, CURSOR]]
+    require
+      quote: c.sees(34)
+      small_input: c.input.length <= 16777216
+    do
+      if multi_line(c) then Error(TOML_ERROR.here(c, ExpectedValue)) else TOML_STRING.basic(c) end
+    ensure
+      same_input: Result.is_ok implies Result.get.second.input.model = c.input.model
+      progress: Result.is_ok implies Result.get.second.offset > c.offset
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- The pairs of a table in line from `c` on, after those of `t`, and the cursor after its `}`.
+  pairs(c: CURSOR, t: TOML_INLINE): RESULT[TOML_ERROR, TUPLE[TOML_INLINE, CURSOR]]
+    require
+      small_input: c.input.length <= 16777216
+    variant
+      c.remaining
+    do
+      match key(c)
+        case Error(x) then Error(x)
+        case Ok(k) then
+          let s = spaces(k.second)
+          match s.expect_byte(61)
+            case Error(_) then Error(TOML_ERROR.here(s, ExpectedEquals))
+            case Ok(e) then
+              let s2 = spaces(e)
+              if not s2.sees(34) then
+                Error(TOML_ERROR.here(s2, ExpectedValue))
+              else
+                match one_line_string(s2)
+                  case Error(x) then Error(x)
+                  case Ok(v) then
+                    if t.has(k.first) then
+                      Error(TOML_ERROR.here(c, DuplicateKey))
+                    else
+                      let t2 = t.with_pair(TOML_PAIR.make(k.first, v.first))
+                      let s3 = spaces(v.second)
+                      if s3.sees(44) then
+                        pairs(spaces(s3.advance(1)), t2)
+                      else if s3.sees(125) then
+                        Ok((t2, s3.advance(1)))
+                      else
+                        Error(TOML_ERROR.here(s3, ExpectedBrace))
+                      end end
+                    end
+                end
+              end
+          end
+      end
+    ensure
+      same_input: Result.is_ok implies Result.get.second.input.model = c.input.model
+      progress: Result.is_ok implies Result.get.second.offset > c.offset
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- A value: a string, or a table in line of strings.
+  value(c: CURSOR): RESULT[TOML_ERROR, TUPLE[TOML_VALUE, CURSOR]]
+    require
+      small_input: c.input.length <= 16777216
+    do
+      if c.sees(34) then
+        match one_line_string(c)
+          case Error(x) then Error(x)
+          case Ok(r) then Ok((Text(r.first), r.second))
+        end
+      else if c.sees(123) then
+        let s = spaces(c.advance(1))
+        if s.sees(125) then
+          Ok((Inline(TOML_INLINE.empty), s.advance(1)))
+        else
+          match pairs(s, TOML_INLINE.empty)
+            case Error(x) then Error(x)
+            case Ok(r) then Ok((Inline(r.first), r.second))
+          end
+        end
+      else
+        Error(TOML_ERROR.here(c, ExpectedValue))
+      end end
+    ensure
+      same_input: Result.is_ok implies Result.get.second.input.model = c.input.model
+      progress: Result.is_ok implies Result.get.second.offset > c.offset
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- A header at `c`, `[name]`, to the end of its line: the name and the cursor after it.
+  header(c: CURSOR): RESULT[TOML_ERROR, TUPLE[STRING, CURSOR]]
+    require
+      bracket: c.sees(91)
+      small_input: c.input.length <= 16777216
+    do
+      match key(spaces(c.advance(1)))
+        case Error(x) then Error(x)
+        case Ok(k) then
+          let s = spaces(k.second)
+          match s.expect_byte(93)
+            case Error(_) then Error(TOML_ERROR.here(s, ExpectedBracket))
+            case Ok(e) then
+              match line_end(e)
+                case Error(x) then Error(x)
+                case Ok(d) then Ok((k.first, d))
+              end
+          end
+      end
+    ensure
+      same_input: Result.is_ok implies Result.get.second.input.model = c.input.model
+      progress: Result.is_ok implies Result.get.second.offset > c.offset
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- A line `key = value` at `c`, to the end of the line: the entry and the cursor after it.
+  key_value(c: CURSOR): RESULT[TOML_ERROR, TUPLE[TOML_ENTRY, CURSOR]]
+    require
+      small_input: c.input.length <= 16777216
+    do
+      match key(c)
+        case Error(x) then Error(x)
+        case Ok(k) then
+          let s = spaces(k.second)
+          match s.expect_byte(61)
+            case Error(_) then Error(TOML_ERROR.here(s, ExpectedEquals))
+            case Ok(e) then
+              match value(spaces(e))
+                case Error(x) then Error(x)
+                case Ok(v) then
+                  match line_end(v.second)
+                    case Error(x) then Error(x)
+                    case Ok(d) then Ok((TOML_ENTRY.make(k.first, v.first, c.offset), d))
+                  end
+              end
+          end
+      end
+    ensure
+      same_input: Result.is_ok implies Result.get.second.input.model = c.input.model
+      progress: Result.is_ok implies Result.get.second.offset > c.offset
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+  -- The lines from `c` on, added to `doc`.
+  lines(c: CURSOR, doc: TOML_DOC): RESULT[TOML_ERROR, TOML_DOC]
+    require
+      small_input: c.input.length <= 16777216
+    variant
+      c.remaining
+    do
+      let s = spaces(c)
+      if s.at_end then
+        Ok(doc)
+      else if s.sees(10) then
+        lines(s.advance(1), doc)
+      else if s.sees(35) or s.sees(13) then
+        match line_end(s)
+          case Error(x) then Error(x)
+          case Ok(d) then lines(d, doc)
+        end
+      else if s.sees(91) then
+        match header(s)
+          case Error(x) then Error(x)
+          case Ok(h) then
+            if doc.has(h.first) then
+              Error(TOML_ERROR.here(s, DuplicateTable))
+            else
+              lines(h.second, doc.with_table(TOML_TABLE.make(h.first, s.offset)))
+            end
+        end
+      else if not doc.has_open then
+        Error(TOML_ERROR.here(s, KeyOutsideTable))
+      else
+        match key_value(s)
+          case Error(x) then Error(x)
+          case Ok(r) then
+            if doc.open.has(r.first.key) then
+              Error(TOML_ERROR.here(s, DuplicateKey))
+            else
+              lines(r.second, doc.with_entry(r.first))
+            end
+        end
+      end end end end end
+    ensure
+      within: Result.is_error implies Result.get_error.offset <= c.input.length
+    end
+
+end

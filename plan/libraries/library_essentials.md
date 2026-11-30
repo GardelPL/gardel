@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-11-30): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8 and H.11 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-11-30): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.13, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.11, H.12 and H.14 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -913,12 +913,25 @@ Client: `HASH_MAP` (H.4), ETags in `grest`, signed tokens, TLS tests. Needs H.0b
 
 Client: a server's configuration file, and every program's `args: SEQ[STRING]`, which each example parses by hand. Needs H.7 and P7.
 
-- [ ] `gtoml`: a reader for the subset `gardelc` itself accepts in `Gardel.toml`, first. Total, with an offset in each error. Then tables in line, arrays of tables and dates, if a client needs them.
-- [ ] Test: `gtoml` and `gardelc`'s own parser agree on every `Gardel.toml` in the repository.
-- [ ] `gcli`: a declaration of flags, options with a value, and positional arguments; `parse(args): RESULT[CLI_ERROR, CLI_ARGS]`; generated usage text.
-- [ ] Proven: a parsed result holds a value for every required option, so a client reads one with no `OPTION`.
-- [ ] `todo_api` and the verification browser of F.11 move onto `gcli`.
-- Acceptance: both clients drop their own argument code, and a missing required option prints the usage text and exits with status 2.
+**Status:** ✅ Completed (2026-11-30). Two new packages, `gtoml` on `gparse`'s cursor and `gcli`, each with its cases run by `gardelc test`. The subset `gtoml` reads is `gardelc`'s exactly; tables in line of other values, arrays of tables and dates wait for a client.
+
+- [x] `gtoml`: a reader for the subset `gardelc` itself accepts in `Gardel.toml`, first. Total, with an offset in each error. Then tables in line, arrays of tables and dates, if a client needs them.
+  - `TOML.read(BYTES)` gives a `TOML_DOC` or a `TOML_ERROR` (offset and `TOML_PROBLEM`); `line_of` and `message` give the line. Proven: every reader gives an `Ok` cursor past its start or an error, so the loop over lines ends on `variant c.remaining`, and an error's offset is in the text. `TOML_TABLE`, `TOML_INLINE` and `TOML_DOC` keep their keys distinct as invariants. Strings decode TOML's escapes, and no escape gives more bytes than it takes, so a string needs no bound of its own.
+  - `TOML.write` writes a document back; every case that reads is written, read again and written the same.
+  - 85 cases. The package verifies from a fresh cache in about 40 s.
+- [x] Test: `gtoml` and `gardelc`'s own parser agree on every `Gardel.toml` in the repository.
+  - `gardelc/tests/gtoml.rs` includes `manifest.rs` by path and compares on all 24 manifests and 55 more texts, most of them refused: both refuse on the same line, or `gardelc` reads back from `gtoml.write` what it read. Each text is sent as one `%XX` line, as Windows' standard input turned `
+` into `
+`.
+- [x] `gcli`: a declaration of flags, options with a value, and positional arguments; `parse(args): RESULT[CLI_ERROR, CLI_ARGS]`; generated usage text.
+  - `CLI.make(name, about)` then `flag`, `option`, `required`, `positional`, `required_positional`. `--name VALUE` or `--name=VALUE`, once each; `-h` and `--help`; `--` ends options. `CLI_ERROR.exit_code` is 0 for the help and 2 otherwise, and `complaint(e)` is the message and the usage. A missing item is named in declaration order. 35 cases.
+- [x] Proven: a parsed result holds a value for every required option, so a client reads one with no `OPTION`.
+  - `required` ensures `needs(name)`, each declaration keeps what the last needed (`forall k`), `parse` keeps it, and `CLI_ARGS` holds a value for each needed item as an invariant (`CLI_ITEMS.complete`; the lemma `had`). `get(name)` asks for `needs(name)`. `gardelc/tests/gcli.rs`: a client reading what must be given verifies; `get` of an optional option, or claiming its `value` is always there, is refused.
+- [x] `todo_api` and the verification browser of F.11 move onto `gcli`.
+  - `todo_api` declares an optional `<port>` and Tablon `<dir> <gardelc> <editor>`, so their tests' command lines are unchanged. A command line that does not fit, as an extra argument or `--port`, now prints the usage and stops with 2, where before extra arguments were ignored. `todo_api` calls `REST_SERVER.start_from` with the port, not `start` with its arguments.
+- Acceptance: met. Both clients drop their own argument code. Neither has a required item, so the missing one is shown on `gcli`'s cases (`complaint a => 2 copy: missing --to DIR ...`) and `todo_api`'s test runs a command line that does not fit (exit 2, with the usage) and `--help` (exit 0).
+
+**Proof cost.** A test program holding the usage text as one long string literal did not verify in 10 minutes; with the text in `cases.txt` the test package verifies in 25 s. `todo_api` verifies from a fresh cache in 658 s and Tablon in 842 s, with `gcli` adding ten modules that verify in about 20 s alone; no before was measured under the same load.
 
 ### Step 6: Facing the internet
 

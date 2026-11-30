@@ -197,6 +197,29 @@ fn todo_api_verifies_and_serves_crud_over_sockets() {
     assert!(closed, "the connection stays open after the error");
 
     logs_each_request_on_the_port_from_the_environment(&dir);
+    refuses_a_command_line_that_does_not_fit(&dir);
+}
+
+/// The command line is read with `gcli` (Task H.13): one that does not fit prints the usage
+/// and stops with exit status 2, and `--help` prints it and stops with 0.
+fn refuses_a_command_line_that_does_not_fit(dir: &Dir) {
+    let run = |args: &[&str]| {
+        Command::new(dir.0.join(format!("build/todo_api_bin{EXE}")))
+            .args(args)
+            .env_remove("TODO_API_PORT")
+            .output()
+            .expect("the service runs")
+    };
+    let out = run(&["8000", "extra"]);
+    assert_eq!(out.status.code(), Some(2), "{}", all(&out));
+    assert!(all(&out).contains("todo_api: unexpected argument extra"), "{}", all(&out));
+    assert!(all(&out).contains("usage: todo_api [<port>]"), "{}", all(&out));
+    let out = run(&["--port", "8000"]);
+    assert_eq!(out.status.code(), Some(2), "{}", all(&out));
+    assert!(all(&out).contains("todo_api: unknown option --port"), "{}", all(&out));
+    let out = run(&["--help"]);
+    assert_eq!(out.status.code(), Some(0), "{}", all(&out));
+    assert!(all(&out).starts_with("usage: todo_api [<port>]"), "{}", all(&out));
 }
 
 /// With no argument the service listens on `TODO_API_PORT` (Task H.2), and logs each request

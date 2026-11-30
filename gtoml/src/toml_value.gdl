@@ -1,0 +1,8 @@
+-- The value of a key: a string, or a table in line of strings.
+module TOML_VALUE
+
+representation {ANY}
+  | Text(text: STRING)
+  | Inline(table: TOML_INLINE)
+
+end

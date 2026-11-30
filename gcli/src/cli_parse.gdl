@@ -1,0 +1,74 @@
+-- Reading a command line against a declaration, one argument at a time.
+functions CLI_PARSE
+
+feature {ANY}
+
+  -- The option `--name` or `--name=value` written as `x`, whose first two characters are
+  -- `--`: its name, and its value if `=` gives one.
+  split_option(x: STRING): TUPLE[STRING, OPTION[STRING]]
+    require
+      dashes: x.code_point_count >= 2
+    do
+      let n = x.code_point_count
+      match x.find_char('=', 2)
+        case None then (x.slice(2, n), None)
+        case Some(i) then (x.slice(2, i), Some(x.slice(i + 1, n)))
+      end
+    end
+
+  -- The values and flags of `xs`, after `vals` and `flags`. `pos` holds the positional
+  -- arguments not given yet, in order, and `plain` says that `--` was read, after which
+  -- every argument is positional.
+  from(items: LIST[CLI_ITEM], xs: LIST[STRING], pos: LIST[CLI_ITEM], vals: LIST[CLI_VALUE], flags: LIST[STRING], plain: BOOL): RESULT[CLI_ERROR, TUPLE[LIST[CLI_VALUE], LIST[STRING]]]
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        Ok((vals, flags))
+      else
+        let x = xs.head
+        if not plain and x.equals("--") then
+          CLI_PARSE.from(items, xs.tail, pos, vals, flags, True)
+        else if not plain and (x.equals("-h") or x.equals("--help")) then
+          Error(HelpWanted)
+        else if not plain and x.starts_with("--") then
+          let parts = CLI_PARSE.split_option(x)
+          let name = parts.first
+          match CLI_ITEMS.option(items, name)
+            case None then Error(UnknownOption(x))
+            case Some(item) then
+              match item
+                case Flag(_, _) then
+                  if parts.second.is_some then
+                    Error(FlagValue(name))
+                  else
+                    CLI_PARSE.from(items, xs.tail, pos, vals, flags.prepend(name), plain)
+                  end
+                case _ then
+                  if CLI_VALUES.has(vals, name) then
+                    Error(Repeated(name))
+                  else
+                    match parts.second
+                      case Some(v) then
+                        CLI_PARSE.from(items, xs.tail, pos, vals.prepend(CLI_VALUE.make(name, v)), flags, plain)
+                      case None then
+                        if xs.tail.length = 0 then
+                          Error(MissingValue(name))
+                        else
+                          CLI_PARSE.from(items, xs.tail.tail, pos, vals.prepend(CLI_VALUE.make(name, xs.tail.head)), flags, plain)
+                        end
+                    end
+                  end
+              end
+          end
+        else if not plain and x.starts_with("-") and x.code_point_count > 1 then
+          Error(UnknownOption(x))
+        else if pos.length = 0 then
+          Error(Unexpected(x))
+        else
+          CLI_PARSE.from(items, xs.tail, pos.tail, vals.prepend(CLI_VALUE.make(pos.head.key, x)), flags, plain)
+        end end end end end
+      end
+    end
+
+end

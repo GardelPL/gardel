@@ -1,0 +1,33 @@
+-- Whether a list of entries, newest first, holds a key, and whether its keys are distinct.
+functions TOML_ENTRIES
+
+feature {ANY}
+
+  has(es: LIST[TOML_ENTRY], k: STRING): BOOL
+    variant
+      es.length
+    do
+      if es.length = 0 then False else es.head.key.equals(k) or TOML_ENTRIES.has(es.tail, k) end
+    end
+
+  value(es: LIST[TOML_ENTRY], k: STRING): OPTION[TOML_VALUE]
+    variant
+      es.length
+    do
+      if es.length = 0 then None else if es.head.key.equals(k) then Some(es.head.value) else TOML_ENTRIES.value(es.tail, k) end end
+    ensure
+      found: Result.is_some = TOML_ENTRIES.has(es, k)
+    end
+
+specify {ANY}
+
+  distinct(es: LIST[TOML_ENTRY]): BOOL
+    variant
+      es.length
+    do
+      if es.length = 0 then True else not TOML_ENTRIES.has(es.tail, es.head.key) and TOML_ENTRIES.distinct(es.tail) end
+    end
+
+  -- No two tables of `ts` have one name.
+
+end

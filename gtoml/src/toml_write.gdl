@@ -1,0 +1,151 @@
+-- A document written as TOML text that `TOML.read` reads back: a key is bare when it can
+-- be, and a string escapes `"`, `\` and every control character.
+--
+-- The bytes are pushed in order onto `racc`, which holds them last first, and reversed once.
+functions TOML_WRITE
+
+feature {ANY}
+
+  -- The hex digit of `n`, below 16.
+  hex_digit(n: U64): U64
+    require
+      digit: n < 16
+    do
+      if n < 10 then 48 + n else 55 + n end
+    end
+
+  -- One byte of a string, escaped where it must be.
+  push_byte(b: U64, racc: LIST[U64]): LIST[U64]
+    do
+      if b = 34 or b = 92 then
+        racc.prepend(92).prepend(b)
+      else if b = 8 then
+        racc.prepend(92).prepend(98)
+      else if b = 9 then
+        racc.prepend(92).prepend(116)
+      else if b = 10 then
+        racc.prepend(92).prepend(110)
+      else if b = 12 then
+        racc.prepend(92).prepend(102)
+      else if b = 13 then
+        racc.prepend(92).prepend(114)
+      else if b < 32 or b = 127 then
+        racc.prepend(92).prepend(117).prepend(48).prepend(48)
+          .prepend(hex_digit(b / 16)).prepend(hex_digit(b % 16))
+      else
+        racc.prepend(b)
+      end end end end end end end
+    end
+
+  push_bytes(bs: LIST[U64], racc: LIST[U64]): LIST[U64]
+    variant
+      bs.length
+    do
+      if bs.length = 0 then racc else push_bytes(bs.tail, push_byte(bs.head, racc)) end
+    end
+
+  -- The bytes of `bs` as they are.
+  push_raw(bs: LIST[U64], racc: LIST[U64]): LIST[U64]
+    variant
+      bs.length
+    do
+      if bs.length = 0 then racc else push_raw(bs.tail, racc.prepend(bs.head)) end
+    end
+
+  push_string(s: STRING, racc: LIST[U64]): LIST[U64]
+    do
+      push_bytes(s.to_utf8.to_list, racc.prepend(34)).prepend(34)
+    end
+
+  -- Whether every byte of `bs` may be in a bare key.
+  all_bare(bs: LIST[U64]): BOOL
+    variant
+      bs.length
+    do
+      if bs.length = 0 then True else TOML_READ.is_bare(bs.head) and all_bare(bs.tail) end
+    end
+
+  push_key(k: STRING, racc: LIST[U64]): LIST[U64]
+    do
+      if k.byte_length > 0 and all_bare(k.to_utf8.to_list) then push_raw(k.to_utf8.to_list, racc) else push_string(k, racc) end
+    end
+
+  -- The pairs of a table in line, each after `, ` but the first.
+  push_pairs(ps: LIST[TOML_PAIR], first: BOOL, racc: LIST[U64]): LIST[U64]
+    variant
+      ps.length
+    do
+      if ps.length = 0 then
+        racc
+      else
+        let sep = if first then racc else racc.prepend(44).prepend(32) end
+        let r = push_string(ps.head.text, push_key(ps.head.key, sep).prepend(32).prepend(61).prepend(32))
+        push_pairs(ps.tail, False, r)
+      end
+    end
+
+  push_value(v: TOML_VALUE, racc: LIST[U64]): LIST[U64]
+    do
+      match v
+        case Text(t) then push_string(t, racc)
+        case Inline(t) then
+          if t.count = 0 then
+            racc.prepend(123).prepend(125)
+          else
+            push_pairs(t.pairs, True, racc.prepend(123).prepend(32)).prepend(32).prepend(125)
+          end
+      end
+    end
+
+  push_entries(es: LIST[TOML_ENTRY], racc: LIST[U64]): LIST[U64]
+    variant
+      es.length
+    do
+      if es.length = 0 then
+        racc
+      else
+        let r = push_value(es.head.value, push_key(es.head.key, racc).prepend(32).prepend(61).prepend(32))
+        push_entries(es.tail, r.prepend(10))
+      end
+    end
+
+  -- The tables, each after a blank line but the first.
+  push_tables(ts: LIST[TOML_TABLE], first: BOOL, racc: LIST[U64]): LIST[U64]
+    variant
+      ts.length
+    do
+      if ts.length = 0 then
+        racc
+      else
+        let sep = if first then racc else racc.prepend(10) end
+        let r = push_key(ts.head.name, sep.prepend(91)).prepend(93).prepend(10)
+        push_tables(ts.tail, False, push_entries(ts.head.entries, r))
+      end
+    end
+
+  -- The bytes of `xs` after those of `b`, leaving out any that is not a byte or that would
+  -- not fit; a list the writer made has neither.
+  build(xs: LIST[U64], b: BYTES_BUILDER): BYTES_BUILDER
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        b
+      else if xs.head < 256 and b.length < 18446744073709551615 then
+        build(xs.tail, b.add_byte(xs.head))
+      else
+        build(xs.tail, b)
+      end end
+    end
+
+  -- The document as TOML text.
+  write(doc: TOML_DOC): STRING
+    do
+      let racc = push_tables(doc.tables, True, LIST.empty)
+      match STRING.from_utf8(build(LIST_OPS.reverse(racc), BYTES_BUILDER.empty).to_bytes)
+        case Ok(s) then s
+        case Error(_) then ""
+      end
+    end
+
+end

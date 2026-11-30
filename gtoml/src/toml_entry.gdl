@@ -1,0 +1,19 @@
+-- A key of a table, its value, and the offset of the key in the text.
+module TOML_ENTRY
+
+representation {ANY}
+  key: STRING
+  value: TOML_VALUE
+  offset: NAT
+
+create {ANY}
+
+  make(k: STRING, v: TOML_VALUE, at: NAT): TOML_ENTRY
+    do
+      { key = k, value = v, offset = at }
+    ensure
+      key_kept: Result.key.equals(k)
+      offset_kept: Result.offset = at
+    end
+
+end

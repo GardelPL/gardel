@@ -1,0 +1,57 @@
+-- A table in line, `{ path = "../x", as = "X" }`: strings by key, no key twice.
+module TOML_INLINE
+
+representation {NONE}
+  -- Newest first.
+  rows: LIST[TOML_PAIR]
+
+invariant
+  distinct: TOML_PAIRS.distinct(rows)
+
+create {ANY}
+
+  empty: TOML_INLINE
+    do
+      { rows = LIST.empty }
+    ensure
+      none: Result.count = 0
+    end
+
+feature {ANY}
+
+  -- The pairs, in the order of the text.
+  pairs: LIST[TOML_PAIR]
+    do
+      LIST_OPS.reverse(Current.rows)
+    end
+
+  count: NAT
+    do
+      Current.rows.length
+    end
+
+  has(k: STRING): BOOL
+    do
+      TOML_PAIRS.has(Current.rows, k)
+    end
+
+  -- The string of key `k`.
+  text(k: STRING): OPTION[STRING]
+    do
+      TOML_PAIRS.text(Current.rows, k)
+    ensure
+      found: Result.is_some = Current.has(k)
+    end
+
+  -- With `p` added, whose key it does not have.
+  with_pair(p: TOML_PAIR): TOML_INLINE
+    require
+      new_key: not Current.has(p.key)
+    do
+      { rows = Current.rows.prepend(p) }
+    ensure
+      added: Result.has(p.key)
+      count: Result.count = Current.count + 1
+    end
+
+end

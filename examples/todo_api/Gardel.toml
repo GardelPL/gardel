@@ -6,3 +6,4 @@ version = "0.1.1"
 grest = { path = "../../grest" }
 ghttp = { path = "../../ghttp" }
 gjson = { path = "../../gjson" }
+gcli = { path = "../../gcli" }

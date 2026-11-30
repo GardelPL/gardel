@@ -1,0 +1,33 @@
+-- Whether a list of pairs, newest first, holds a key, and whether its keys are distinct.
+functions TOML_PAIRS
+
+feature {ANY}
+
+  has(ps: LIST[TOML_PAIR], k: STRING): BOOL
+    variant
+      ps.length
+    do
+      if ps.length = 0 then False else ps.head.key.equals(k) or TOML_PAIRS.has(ps.tail, k) end
+    end
+
+  text(ps: LIST[TOML_PAIR], k: STRING): OPTION[STRING]
+    variant
+      ps.length
+    do
+      if ps.length = 0 then None else if ps.head.key.equals(k) then Some(ps.head.text) else TOML_PAIRS.text(ps.tail, k) end end
+    ensure
+      found: Result.is_some = TOML_PAIRS.has(ps, k)
+    end
+
+specify {ANY}
+
+  distinct(ps: LIST[TOML_PAIR]): BOOL
+    variant
+      ps.length
+    do
+      if ps.length = 0 then True else not TOML_PAIRS.has(ps.tail, ps.head.key) and TOML_PAIRS.distinct(ps.tail) end
+    end
+
+  -- No two entries of `es` have one key.
+
+end

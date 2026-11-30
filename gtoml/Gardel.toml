@@ -1,0 +1,6 @@
+[project]
+name = "gtoml"
+version = "0.1.0"
+
+[dependencies]
+gparse = { path = "../gparse" }

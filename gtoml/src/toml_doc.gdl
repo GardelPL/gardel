@@ -1,0 +1,97 @@
+-- A TOML document of the subset `gtoml` reads: its tables, no name twice, each with its
+-- entries. A reader adds a table, then entries to the table it added last.
+module TOML_DOC
+
+representation {NONE}
+  -- Newest first: the head is the table that entries go to.
+  list: LIST[TOML_TABLE]
+
+invariant
+  distinct: TOML_TABLES.distinct(list)
+
+create {ANY}
+
+  empty: TOML_DOC
+    do
+      { list = LIST.empty }
+    ensure
+      none: Result.count = 0
+      no_table: not Result.has_open
+    end
+
+feature {ANY}
+
+  -- The tables, in the order of the text.
+  tables: LIST[TOML_TABLE]
+    do
+      LIST_OPS.reverse(Current.list)
+    end
+
+  count: NAT
+    do
+      Current.list.length
+    end
+
+  has(name: STRING): BOOL
+    do
+      TOML_TABLES.has(Current.list, name)
+    end
+
+  -- The table `name`.
+  table(name: STRING): OPTION[TOML_TABLE]
+    do
+      TOML_TABLES.named(Current.list, name)
+    ensure
+      found: Result.is_some = Current.has(name)
+      named: Result.is_some implies Result.get.name.equals(name)
+    end
+
+  -- The string of key `k` in table `name`, if it has one.
+  text_in(name: STRING, k: STRING): OPTION[STRING]
+    do
+      match Current.table(name)
+        case Some(t) then t.text(k)
+        case None then None
+      end
+    end
+
+  -- Whether there is a table to add an entry to.
+  has_open: BOOL
+    do
+      Current.list.length > 0
+    end
+
+  -- The table entries go to.
+  open: TOML_TABLE
+    require
+      some: Current.has_open
+    do
+      Current.list.head
+    end
+
+  -- With the table `t` after the others, whose name it does not have.
+  with_table(t: TOML_TABLE): TOML_DOC
+    require
+      new_name: not Current.has(t.name)
+    do
+      { list = Current.list.prepend(t) }
+    ensure
+      added: Result.has(t.name)
+      opened: Result.has_open and Result.open.name.equals(t.name)
+      count: Result.count = Current.count + 1
+    end
+
+  -- With `e` added to the open table, which does not have its key.
+  with_entry(e: TOML_ENTRY): TOML_DOC
+    require
+      some: Current.has_open
+      new_key: not Current.open.has(e.key)
+    do
+      let t = Current.list.head.with_entry(e)
+      { list = Current.list.tail.prepend(t) }
+    ensure
+      still_open: Result.has_open
+      count: Result.count = Current.count
+    end
+
+end

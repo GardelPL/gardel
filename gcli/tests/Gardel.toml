@@ -1,0 +1,7 @@
+[project]
+name = "gcli-tests"
+version = "0.1.0"
+
+[dependencies]
+gcli = { path = ".." }
+gtest = { path = "../../gtest" }

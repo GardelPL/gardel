@@ -36,6 +36,6 @@ Each fact is stated on `input.model`, the bytes as a list, so a client proves wh
 
 `tests/` has the cases, which `gardelc test gparse` runs. `gardelc/tests/gparse.rs` also has a client that proves the facts above through the contracts alone, and the claims past them that are refused.
 
-## Not yet
+## Clients
 
-The plan (H.7) moves `grest`'s URL layer onto the cursor first, then `ghttp`'s head parser, then `gjson` if its round-trip proof survives the move, measuring each. A token reader is `take_some` with the format's own byte test. A quoted-string reader is left until a client needs it: JSON's, HTTP's and TOML's escapes differ.
+`grest`'s URL layer and `ghttp`'s request line read with the cursor (H.7), and so does `gtoml` (H.13). `ghttp`'s header fields and `gjson` do not: see H.7 in `plan/libraries/library_essentials.md`. A token reader is `take_some` with the format's own byte test. A quoted string is each format's own, as JSON's, HTTP's and TOML's escapes differ: `gtoml`'s is `TOML_STRING`.

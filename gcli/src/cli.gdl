@@ -1,0 +1,149 @@
+-- A command line's declaration (Task H.13): its flags, its options with a value and its
+-- positional arguments, each with a line of help. `parse` reads `args` against it, and
+-- `usage` is its help text.
+--
+--   let cli = CLI.make("serve", "Serves the files of a directory.")
+--     .required("root", "DIR", "the directory to serve")
+--     .option("port", "N", "the port, 8080 if not given")
+--     .flag("verbose", "log each request")
+--   match cli.parse(args)
+--     case Ok(a) then ... a.get("root") ... a.value("port") ... a.flag("verbose")
+--     case Error(e) then Stop(e.exit_code, LIST.empty.prepend(Print(cli.complaint(e))))
+--   end
+--
+-- `get` needs no `OPTION`: `parse` keeps what the declaration requires, and a parsed line
+-- holds a value for each required item.
+--
+-- An option is `--name VALUE` or `--name=VALUE`, and is given at most once. `-h` and
+-- `--help` ask for the help, and after `--` every argument is positional.
+module CLI
+
+representation {NONE}
+  title: STRING
+  blurb: STRING
+  -- Newest first.
+  list: LIST[CLI_ITEM]
+
+create {ANY}
+
+  -- A declaration with nothing in it, for the program `name`, which does what `about` says.
+  make(name: STRING, about: STRING): CLI
+    do
+      { title = name, blurb = about, list = LIST.empty }
+    end
+
+feature {ANY}
+
+  program: STRING
+    do
+      Current.title
+    end
+
+  -- Whether a command line must give `k`.
+  needs(k: STRING): BOOL
+    do
+      CLI_ITEMS.needs(Current.list, k)
+    end
+
+  -- With `item` declared after the others.
+  with(item: CLI_ITEM): CLI
+    do
+      { title = Current.title, blurb = Current.blurb, list = Current.list.prepend(item) }
+    ensure
+      kept: forall k: STRING. Current.needs(k) implies Result.needs(k)
+      added: item.required implies Result.needs(item.key)
+    end
+
+  -- A flag, `--name`.
+  flag(name: STRING, help: STRING): CLI
+    do
+      Current.with(Flag(name, help))
+    ensure
+      kept: forall k: STRING. Current.needs(k) implies Result.needs(k)
+    end
+
+  -- An option that may be left out: `--name META`.
+  option(name: STRING, meta: STRING, help: STRING): CLI
+    do
+      Current.with(Valued(name, meta, help, False))
+    ensure
+      kept: forall k: STRING. Current.needs(k) implies Result.needs(k)
+    end
+
+  -- An option that must be given.
+  required(name: STRING, meta: STRING, help: STRING): CLI
+    do
+      Current.with(Valued(name, meta, help, True))
+    ensure
+      kept: forall k: STRING. Current.needs(k) implies Result.needs(k)
+      added: Result.needs(name)
+    end
+
+  -- A positional argument that may be left out, after those declared before it.
+  positional(name: STRING, help: STRING): CLI
+    do
+      Current.with(Positional(name, help, False))
+    ensure
+      kept: forall k: STRING. Current.needs(k) implies Result.needs(k)
+    end
+
+  -- A positional argument that must be given.
+  required_positional(name: STRING, help: STRING): CLI
+    do
+      Current.with(Positional(name, help, True))
+    ensure
+      kept: forall k: STRING. Current.needs(k) implies Result.needs(k)
+      added: Result.needs(name)
+    end
+
+  -- `args` read against the declaration.
+  parse(args: SEQ[STRING]): RESULT[CLI_ERROR, CLI_ARGS]
+    do
+      Current.parse_list(args.to_list)
+    ensure
+      needed: Result.is_ok implies (forall k: STRING. Current.needs(k) implies Result.get.needs(k))
+    end
+
+  -- The arguments `args`, as a list, read against the declaration.
+  parse_list(args: LIST[STRING]): RESULT[CLI_ERROR, CLI_ARGS]
+    do
+      match CLI_PARSE.from(Current.list, args, CLI_ITEMS.positionals(Current.list), LIST.empty, LIST.empty, False)
+        case Error(e) then Error(e)
+        case Ok(found) then
+          match CLI_ITEMS.missing(Current.list, found.first)
+            case Some(item) then
+              -- The first missing in the order of the declaration.
+              match CLI_ITEMS.missing(LIST_OPS.reverse(Current.list), found.first)
+                case Some(first) then Error(Missing(CLI_USAGE.shown(first)))
+                case None then Error(Missing(CLI_USAGE.shown(item)))
+              end
+            case None then Ok(CLI_ARGS.make(Current.list, found.first, found.second))
+          end
+      end
+    ensure
+      needed: Result.is_ok implies (forall k: STRING. Current.needs(k) implies Result.get.needs(k))
+    end
+
+  -- The help text: the usage line, what the program does, and each item with its help.
+  usage: STRING
+    do
+      let items = LIST_OPS.reverse(Current.list)
+      let options = LIST_OPS.filter(items, fn(i: CLI_ITEM): BOOL do not i.is_positional end)
+      let positionals = LIST_OPS.filter(items, fn(i: CLI_ITEM): BOOL do i.is_positional end)
+      let line = CLI_TEXT.cat(CLI_USAGE.words(options).append(CLI_USAGE.words(positionals)).prepend(Current.title).prepend("usage: "))
+      let head: LIST[STRING] = LIST.empty.prepend(Current.blurb).prepend("").prepend(line)
+      let opts = if options.length = 0 then LIST.empty else CLI_USAGE.described(options).prepend("options:").prepend("") end
+      let args = if positionals.length = 0 then LIST.empty else CLI_USAGE.described(positionals).prepend("arguments:").prepend("") end
+      CLI_TEXT.lines(head.append(opts).append(args))
+    end
+
+  -- What to print for `e`: the usage for the help, else what was wrong, then the usage.
+  complaint(e: CLI_ERROR): STRING
+    do
+      match e
+        case HelpWanted then Current.usage
+        case _ then CLI_TEXT.cat(LIST.empty.prepend(Current.usage).prepend("\n\n").prepend(e.describe).prepend(": ").prepend(Current.title))
+      end
+    end
+
+end

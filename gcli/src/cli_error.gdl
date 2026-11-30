@@ -1,0 +1,47 @@
+-- Why a command line was not read: the help was asked for, or the line does not fit the
+-- declaration. Each argument is kept as the command line gave it.
+module CLI_ERROR
+
+representation {ANY}
+  -- `-h` or `--help`.
+  | HelpWanted
+  -- An argument that starts with `-` and names no flag or option.
+  | UnknownOption(arg: STRING)
+  -- An option at the end of the line, with no value after it.
+  | MissingValue(option: STRING)
+  -- A flag given a value, `--flag=x`.
+  | FlagValue(option: STRING)
+  -- An option given twice.
+  | Repeated(option: STRING)
+  -- A positional argument past those declared.
+  | Unexpected(arg: STRING)
+  -- An option or a positional argument that must be given and was not: `--name` or `<name>`.
+  | Missing(item: STRING)
+
+feature {ANY}
+
+  describe: STRING
+    do
+      match Current
+        case HelpWanted then "help asked for"
+        case UnknownOption(a) then CLI_TEXT.two("unknown option ", a)
+        case MissingValue(o) then CLI_TEXT.three("--", o, " needs a value")
+        case FlagValue(o) then CLI_TEXT.three("--", o, " takes no value")
+        case Repeated(o) then CLI_TEXT.three("--", o, " given twice")
+        case Unexpected(a) then CLI_TEXT.two("unexpected argument ", a)
+        case Missing(i) then CLI_TEXT.two("missing ", i)
+      end
+    end
+
+  -- 0 for the help, which is not a mistake, and 2 for a command line that is.
+  exit_code: NAT
+    do
+      match Current
+        case HelpWanted then 0
+        case _ then 2
+      end
+    ensure
+      usage: Result = 0 or Result = 2
+    end
+
+end

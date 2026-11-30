@@ -1,0 +1,62 @@
+-- What `TOML.read` makes of a case's text, as one line: the document written back by
+-- `TOML.write`, each line feed shown as `|`, or `error WHAT at N line L`.
+functions GTOML_TEXT
+
+feature {ANY}
+
+  join(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length <= 100000000 and b.byte_length <= 100000000 then a.concat(b) else a end
+    end
+
+  number(n: NAT): STRING
+    do
+      NUMBER_TEXT.nat_to_text(n)
+    end
+
+  problem_name(p: TOML_PROBLEM): STRING
+    do
+      match p
+        case TooLarge then "TooLarge"
+        case NotUtf8 then "NotUtf8"
+        case ControlCharacter then "ControlCharacter"
+        case BadEscape then "BadEscape"
+        case BadScalar then "BadScalar"
+        case UnclosedString then "UnclosedString"
+        case ExpectedKey then "ExpectedKey"
+        case ExpectedEquals then "ExpectedEquals"
+        case ExpectedValue then "ExpectedValue"
+        case ExpectedEnd then "ExpectedEnd"
+        case ExpectedBracket then "ExpectedBracket"
+        case ExpectedBrace then "ExpectedBrace"
+        case DuplicateKey then "DuplicateKey"
+        case DuplicateTable then "DuplicateTable"
+        case KeyOutsideTable then "KeyOutsideTable"
+      end
+    end
+
+  -- `s` with each line feed shown as `|`.
+  one_line(s: STRING): STRING
+    do
+      let parts = s.split('\n')
+      if TEXT_FORMAT.join_fits(parts, "|") then TEXT_FORMAT.join(parts, "|") else s end
+    end
+
+  got(input: STRING): STRING
+    do
+      let text = CASES.bytes(input)
+      match TOML.read(text)
+        case Error(e) then
+          join(join(join(join(join("error ", problem_name(e.problem)), " at "), number(e.offset)), " line "),
+            number(TOML.line_of(text, e.offset)))
+        case Ok(doc) then
+          let written = TOML.write(doc)
+          match TOML.read_text(written)
+            case Error(_) then join("not read back: ", one_line(written))
+            case Ok(again) then
+              if TOML.write(again).equals(written) then one_line(written) else join("not the same: ", one_line(written)) end
+          end
+      end
+    end
+
+end

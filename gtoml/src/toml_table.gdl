@@ -1,0 +1,89 @@
+-- A table, `[name]`, and the entries under it: no key twice.
+module TOML_TABLE
+
+representation {NONE}
+  title: STRING
+  place: NAT
+  -- Newest first.
+  rows: LIST[TOML_ENTRY]
+
+invariant
+  distinct: TOML_ENTRIES.distinct(rows)
+
+create {ANY}
+
+  -- A table with no entries, whose header is at offset `at`.
+  make(name: STRING, at: NAT): TOML_TABLE
+    do
+      { title = name, place = at, rows = LIST.empty }
+    ensure
+      named: Result.name.equals(name)
+      offset_kept: Result.offset = at
+      none: Result.count = 0
+    end
+
+feature {ANY}
+
+  name: STRING
+    do
+      Current.title
+    end
+
+  -- The offset of the header in the text.
+  offset: NAT
+    do
+      Current.place
+    end
+
+  -- The entries, in the order of the text.
+  entries: LIST[TOML_ENTRY]
+    do
+      LIST_OPS.reverse(Current.rows)
+    end
+
+  count: NAT
+    do
+      Current.rows.length
+    end
+
+  has(k: STRING): BOOL
+    do
+      TOML_ENTRIES.has(Current.rows, k)
+    end
+
+  -- The value of key `k`.
+  get(k: STRING): OPTION[TOML_VALUE]
+    do
+      TOML_ENTRIES.value(Current.rows, k)
+    ensure
+      found: Result.is_some = Current.has(k)
+    end
+
+  -- The string of key `k`, if it has one.
+  text(k: STRING): OPTION[STRING]
+    do
+      match Current.get(k)
+        case Some(v) then
+          match v
+            case Text(t) then Some(t)
+            case Inline(_) then None
+          end
+        case None then None
+      end
+    ensure
+      found: Result.is_some implies Current.has(k)
+    end
+
+  -- With `e` added, whose key it does not have.
+  with_entry(e: TOML_ENTRY): TOML_TABLE
+    require
+      new_key: not Current.has(e.key)
+    do
+      { title = Current.title, place = Current.place, rows = Current.rows.prepend(e) }
+    ensure
+      same_name: Result.name.equals(Current.name)
+      added: Result.has(e.key)
+      count: Result.count = Current.count + 1
+    end
+
+end

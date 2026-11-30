@@ -1,0 +1,37 @@
+-- The pieces of a declaration's help text.
+functions CLI_USAGE
+
+feature {ANY}
+
+  -- How an item is written in the usage line: `--name META`, `--name` or `<name>`.
+  shown(item: CLI_ITEM): STRING
+    do
+      match item
+        case Flag(n, _) then CLI_TEXT.two("--", n)
+        case Valued(n, m, _, _) then CLI_TEXT.three("--", n, CLI_TEXT.two(" ", m))
+        case Positional(n, _, _) then CLI_TEXT.three("<", n, ">")
+      end
+    end
+
+  -- The usage line's words, one for each item from `items` on.
+  words(items: LIST[CLI_ITEM]): LIST[STRING]
+    do
+      LIST_OPS.map(items, fn(i: CLI_ITEM): STRING do
+        if i.required then CLI_TEXT.two(" ", CLI_USAGE.shown(i)) else CLI_TEXT.three(" [", CLI_USAGE.shown(i), "]") end
+      end)
+    end
+
+  -- Two lines for each item: how it is written, and its help.
+  described(items: LIST[CLI_ITEM]): LIST[STRING]
+    do
+      LIST_OPS.concat_map(items, fn(i: CLI_ITEM): LIST[STRING] do
+        let help = match i
+          case Flag(_, h) then h
+          case Valued(_, _, h, _) then h
+          case Positional(_, h, _) then h
+        end
+        LIST.empty.prepend(CLI_TEXT.two("      ", help)).prepend(CLI_TEXT.two("  ", CLI_USAGE.shown(i)))
+      end)
+    end
+
+end

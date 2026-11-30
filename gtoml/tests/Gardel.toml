@@ -1,0 +1,7 @@
+[project]
+name = "gtoml-tests"
+version = "0.1.0"
+
+[dependencies]
+gtoml = { path = ".." }
+gtest = { path = "../../gtest" }
