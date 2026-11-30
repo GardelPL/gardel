@@ -1,0 +1,28 @@
+-- Stage A of the round trip, its third part: the method of the line the writer writes reads
+-- back from the bytes before the first space, which `HTTP_LINE_CURSOR` finds.
+functions HTTP_LINE_METHOD
+
+specify {ANY}
+
+  law method(m: HTTP_METHOD, t: STRING, v: HTTP_VERSION, buf: BYTES)
+    require
+      target: HTTP_REQUEST_WRITER.target_ok(t)
+      fits: t.byte_length <= 512
+      prefix: buf.starts_with(HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8)
+    do
+      HTTP_LINE_CURSOR.words(m, t, v, buf) and
+      HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8.model = HTTP_REQUEST_WRITER.line_text(m, t, v).byte_model and
+      BYTES.same_items(
+        HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).since(CURSOR.start(buf)).model,
+        m.to_string.byte_model) and
+      HTTP_HEAD_PARSER.method_reads_back(m,
+        HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).since(CURSOR.start(buf)))
+    ensure
+      named: m.to_string.byte_length > 0
+      reads: match HTTP_HEAD_PARSER.method_of(HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).since(CURSOR.start(buf)))
+        case Ok(x) then x = m
+        case Error(_) then False
+      end
+    end
+
+end
