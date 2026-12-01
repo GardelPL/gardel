@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-11-30): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.13, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.11, H.12 and H.14 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.13, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.12 and H.14 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -889,14 +889,35 @@ Client: this plan's own rule. Phases E and F made well over a hundred mutations 
 
 Client: an HTTP `Date` header, timestamps in `todo_api`, log lines. Needs H.0c, H.1 and H.6.
 
-- [ ] `module DATE`: year, month, day, with the invariant that the day exists. `from_days(n: I64)` and `to_days`, for years 1 to 9999.
-- [ ] Proven: `from_days(to_days(d)) = d` and `to_days(from_days(n)) = n` in range, and that `to_days` is strictly increasing in calendar order. This is the showcase proof of the task.
-- [ ] `module INSTANT`: milliseconds since the epoch. `module DATE_TIME`: a date and a time of day, UTC.
-- [ ] `DURATION` with checked arithmetic.
-- [ ] RFC 3339: `format` and `parse`, with `parse(format(t)) = Ok(t)` proven. An offset other than `Z` is read and converted. A leap second (`:60`) is refused, by decision 2.
-- [ ] HTTP date (RFC 9110, IMF-fixdate): format only.
-- [ ] `ghttp` sends a `Date` header when its client gives it the time.
-- Acceptance: both round trips proven. A table of dates, with every century boundary and leap day rule, passes.
+**Status:** ✅ Completed (2026-12-01). A new package, `gtime`, with its cases run by `gardelc test`, and `ghttp` 0.13.0 with `HTTP_SERIALIZER.serialize_dated`. Not done: `grest` and `todo_api` do not send `Date` yet, as their answers would need a clock read for each; timestamps and log lines wait for a client that writes them.
+
+- [x] `module DATE`: year, month, day, with the invariant that the day exists. `from_days(n: I64)` and `to_days`, for years 1 to 9999.
+  - Days count from 1970-01-01. `CALENDAR` has the arithmetic (`is_leap`, `month_length`, `valid`, `days_before_year`, `days_before_month`), and the ends of the range as constants a client can read. `weekday` is 1 for Monday to 7 for Sunday. `TIME.date(y, m, d)` checks parts that may not fit.
+- [x] Proven: `from_days(to_days(d)) = d` and `to_days(from_days(n)) = n` in range, and that `to_days` is strictly increasing in calendar order. This is the showcase proof of the task.
+  - `DATE.round_trip`, `from_days`'s `back` and `DATE.increasing`. `from_ordinal` splits a day's number into cycles of 400, 100, 4 and 1 years by division by constants, and `CALENDAR.cycle` proves the days before a year from the same cycles, so every proof is linear arithmetic with no induction, and takes seconds. The order goes through `CALENDAR.years_apart` and `months_apart`, and the round trip from the order: two days with one number are neither before the other.
+- [x] `module INSTANT`: milliseconds since the epoch. `module DATE_TIME`: a date and a time of day, UTC.
+  - `INSTANT` lies in years 1 to 9999, so every instant has a `DATE_TIME`; `TIME.instant(ms)` checks a clock's reading. Proven: `DATE_TIME.of(x.instant) = x` and `DATE_TIME.of(t).instant = t`.
+- [x] `DURATION` with checked arithmetic.
+  - At most the span of the calendar either way, so the span between two instants always is one and `plus` and `minus` give `None` past it. `TIME.seconds`, `minutes`, `hours` and `days` check their bounds.
+- [x] RFC 3339: `format` and `parse`, with `parse(format(t)) = Ok(t)` proven. An offset other than `Z` is read and converted. A leap second (`:60`) is refused, by decision 2.
+  - `format` writes UTC with milliseconds when there are any. `parse` reads `T` or `t`, a fraction of any length (digits past the third dropped), and `Z`, `z` or `±HH:MM`; a `TIME_ERROR` says why a text is refused, with the offset of a malformed one. `RFC3339.round_trip` goes through facts on the bytes `format` writes: the date and the clock, written as two short chains of `prepend`, read back by fixed offsets.
+- [x] HTTP date (RFC 9110, IMF-fixdate): format only.
+  - `HTTP_DATE.format(t)`, 29 bytes, proven ASCII. That it names the right day and month is checked by the cases, not proven.
+- [x] `ghttp` sends a `Date` header when its client gives it the time.
+  - `HTTP_SERIALIZER.serialize_dated(resp, head_only, closing, date)` sends `serialize_answer`'s answer with `Date: date` after the status line. `ghttp` takes the date as text, from `HTTP_DATE.format`, and does not depend on `gtime`: linking `gtime` would put its axioms in the proofs of `ghttp` and `grest`, which are sensitive to the solver's seed. A text that is not 1 to 64 visible ASCII characters or spaces is left out, so no date can add a field. `serialize_answer` and its bounds are unchanged.
+- Acceptance: met. Both round trips are proven, and the RFC 3339 one too. 472 cases pass, each expected value computed by Python's `datetime`: 29 February and 1 March in 20 years that cover every century and leap year rule, the first day of every century, the end of every month of a leap and a common year, day numbers to both ends of the range, RFC 3339 and HTTP texts of 40 instants and of 2 outside the range, and 47 texts `parse` refuses, malformed at each of the first 19 offsets among them. `gtime/tests/gen_cases.py` writes them.
+
+**Tests.** `gardelc/tests/gtime.rs`: `gardelc test gtime`; a client that proves the round trips, the order of days and the leap day rules through the contracts; three false claims refused (the next day is the same day, a later day has a smaller number, every text reads back as the epoch); and a program on `gtime` and `ghttp` that sends a dated answer, and leaves out a date that holds a line break. Every project on `ghttp` verifies again from a fresh cache with no error: `ghttp/tests` 382 s, `grest` 474 s, `grest/tests` 733 s, `hello_api` 485 s, `api_gateway` 506 s, `todo_api` 544 s. `ghttp` takes 289 s, and 291 s at HEAD; the split retry of `HTTP_REQUEST_WRITER` happens at HEAD too.
+
+**Mutations.** `gardelc mutate gtime --limit 120 --seed 1`, a sample of the 2,133 mutants, in 19 minutes: 51 killed by the verifier, 27 by a case, 38 not a program, and 4 survived. Each of the four is killed now. A bad byte at offset 11 or 18 gave the wrong offset unseen, so a case is malformed at each of the first 19 offsets; `TIME.days` stated no bound, so each of `TIME`'s spans states when it is `Some` (`fits`); and `TIME_ERROR.describe` was never shown, so a refused case prints it. The whole set was not run.
+
+**Proof cost.** `gtime` verifies from a fresh cache in 110 s. What made it cheap, each found by a failure:
+
+- A round trip stated in one routine over the whole calendar ran past 10 minutes; split into the cycle fact and `month_of`, it took 17 s.
+- Nested calls each cost a level of fuel: `four_at` calls `two_at`, which calls `value_at`, which reads `b.at`, and at the default fuel of 2 the last did not unfold. Each reader states its value in a `def` postcondition, which costs none.
+- `=` on two records needs a constructor term for the solver to use the record's extensionality; `DATE.by_parts`, `DATE_TIME.by_parts` and `INSTANT.by_millis` give one.
+- A client sees only contracts, in the prelude too: `NUMBER_TEXT.ascii` has no law for the empty list (`TIME_TEXT.nothing` gets it from `HEX.digits_of`), and a constant such as `CALENDAR.first_millis` needs `def: Result = ...` before a client can compare with it.
+- Reading byte 18 of a chain of 19 `prepend`s ran out of resources; two chains of 11 and 8 bytes, with facts that pass the bytes after them through, take seconds.
 
 #### Task H.12: `ghash`
 

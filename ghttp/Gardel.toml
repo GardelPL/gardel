@@ -1,6 +1,6 @@
 [project]
 name = "ghttp"
-version = "0.12.3"
+version = "0.13.0"
 
 [dependencies]
 gparse = { path = "../gparse" }

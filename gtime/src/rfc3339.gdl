@@ -1,0 +1,418 @@
+-- Instants as RFC 3339 text, the form of ISO 8601 that the internet uses:
+--
+--   2026-11-30T21:05:09Z
+--   2026-11-30T21:05:09.250Z
+--   2026-11-30T22:05:09.250+01:00
+--
+-- `format` writes UTC, with milliseconds when there are any. `parse` reads `T` or `t`
+-- between the date and the time, a fraction of any length (digits past the third are
+-- dropped), and `Z`, `z` or an offset, which it converts to UTC. A leap second (`:60`) is
+-- refused, as an instant counts none.
+--
+-- Proven: `parse(format(t)) = Ok(t)` (`round_trip`).
+functions RFC3339
+
+feature {ANY}
+
+  -- `t` in UTC.
+  format(t: INSTANT): STRING
+    do
+      TIME_TEXT.text(RFC3339.text(t))
+    ensure
+      bytes: Result.byte_model = RFC3339.text(t)
+    end
+
+  -- The instant `s` names.
+  parse(s: STRING): RESULT[TIME_ERROR, INSTANT]
+    do
+      RFC3339.read(s.to_utf8)
+    end
+
+  -- The instant the bytes `b` name.
+  read(b: BYTES): RESULT[TIME_ERROR, INSTANT]
+    do
+      if not RFC3339.fixed(b) then
+        Error(Malformed(RFC3339.fixed_end(b)))
+      else if TIME_TEXT.byte_at(b, 19, 46) and not TIME_TEXT.digit_at(b, 20) then
+        Error(Malformed(20))
+      else
+        let z = RFC3339.zone_start(b)
+        match RFC3339.zone(b, z)
+          case Error(e) then Error(e)
+          case Ok(offset) then
+            RFC3339.at(TIME_TEXT.four_at(b, 0), TIME_TEXT.two_at(b, 5), TIME_TEXT.two_at(b, 8),
+              TIME_TEXT.two_at(b, 11), TIME_TEXT.two_at(b, 14), TIME_TEXT.two_at(b, 17),
+              if z = 19 then 0 else RFC3339.millis(b) end, offset)
+        end
+      end end
+    end
+
+  -- The instant of a day and time `offset` minutes ahead of UTC.
+  at(year: NAT, month: NAT, day: NAT, hour: NAT, minute: NAT, second: NAT, milli: NAT, offset: I64): RESULT[TIME_ERROR, INSTANT]
+    require
+      small_milli: milli <= 999
+      small_offset: offset >= -1439 and offset <= 1439
+    do
+      if not CALENDAR.valid(year, month, day) then
+        Error(NoSuchDate)
+      else if hour > 23 or minute > 59 then
+        Error(NoSuchTime)
+      else if second = 60 then
+        Error(LeapSecond)
+      else if second > 59 then
+        Error(NoSuchTime)
+      else
+        let n = DATE_TIME.make(DATE.make(year, month, day), hour, minute, second, milli).instant.millis - offset * 60000
+        if n >= CALENDAR.first_millis and n <= CALENDAR.last_millis then Ok(INSTANT.from_millis(n)) else Error(OutOfRange) end
+      end end end end
+    end
+
+  -- Whether the first 19 bytes are `YYYY-MM-DDTHH:MM:SS`.
+  fixed(b: BYTES): BOOL
+    do
+      TIME_TEXT.digit_at(b, 0) and TIME_TEXT.digit_at(b, 1) and TIME_TEXT.digit_at(b, 2) and TIME_TEXT.digit_at(b, 3)
+        and TIME_TEXT.byte_at(b, 4, 45) and TIME_TEXT.digit_at(b, 5) and TIME_TEXT.digit_at(b, 6)
+        and TIME_TEXT.byte_at(b, 7, 45) and TIME_TEXT.digit_at(b, 8) and TIME_TEXT.digit_at(b, 9)
+        and (TIME_TEXT.byte_at(b, 10, 84) or TIME_TEXT.byte_at(b, 10, 116))
+        and TIME_TEXT.digit_at(b, 11) and TIME_TEXT.digit_at(b, 12) and TIME_TEXT.byte_at(b, 13, 58)
+        and TIME_TEXT.digit_at(b, 14) and TIME_TEXT.digit_at(b, 15) and TIME_TEXT.byte_at(b, 16, 58)
+        and TIME_TEXT.digit_at(b, 17) and TIME_TEXT.digit_at(b, 18)
+    end
+
+  -- The offset of the first of the first 19 bytes that is not where `fixed` wants it.
+  fixed_end(b: BYTES): NAT
+    do
+      if not TIME_TEXT.digit_at(b, 0) then 0
+      else if not TIME_TEXT.digit_at(b, 1) then 1
+      else if not TIME_TEXT.digit_at(b, 2) then 2
+      else if not TIME_TEXT.digit_at(b, 3) then 3
+      else if not TIME_TEXT.byte_at(b, 4, 45) then 4
+      else if not TIME_TEXT.digit_at(b, 5) then 5
+      else if not TIME_TEXT.digit_at(b, 6) then 6
+      else if not TIME_TEXT.byte_at(b, 7, 45) then 7
+      else if not TIME_TEXT.digit_at(b, 8) then 8
+      else if not TIME_TEXT.digit_at(b, 9) then 9
+      else if not (TIME_TEXT.byte_at(b, 10, 84) or TIME_TEXT.byte_at(b, 10, 116)) then 10
+      else if not TIME_TEXT.digit_at(b, 11) then 11
+      else if not TIME_TEXT.digit_at(b, 12) then 12
+      else if not TIME_TEXT.byte_at(b, 13, 58) then 13
+      else if not TIME_TEXT.digit_at(b, 14) then 14
+      else if not TIME_TEXT.digit_at(b, 15) then 15
+      else if not TIME_TEXT.byte_at(b, 16, 58) then 16
+      else if not TIME_TEXT.digit_at(b, 17) then 17
+      else 18
+      end end end end end end end end end end end end end end end end end end
+    end
+
+  -- Where the zone starts: at 19, or after the digits of a fraction.
+  zone_start(b: BYTES): NAT
+    require
+      fixed: RFC3339.fixed(b)
+    do
+      if TIME_TEXT.byte_at(b, 19, 46) then TIME_TEXT.skip_digits(b, 20) else 19 end
+    ensure
+      after: Result >= 19
+      inside: Result <= b.length
+    end
+
+  -- The milliseconds of a fraction: its first three digits.
+  millis(b: BYTES): NAT
+    require
+      digit: TIME_TEXT.digit_at(b, 20)
+    do
+      TIME_TEXT.value_at(b, 20) * 100 + (if TIME_TEXT.digit_at(b, 21) then
+        TIME_TEXT.value_at(b, 21) * 10 + (if TIME_TEXT.digit_at(b, 22) then TIME_TEXT.value_at(b, 22) else 0 end)
+      else 0 end)
+    ensure
+      small: Result <= 999
+    end
+
+  -- The zone at `z`, the last part of the text, as minutes ahead of UTC.
+  zone(b: BYTES, z: NAT): RESULT[TIME_ERROR, I64]
+    do
+      if TIME_TEXT.byte_at(b, z, 90) or TIME_TEXT.byte_at(b, z, 122) then
+        if z + 1 = b.length then Ok(0) else Error(Malformed(z + 1)) end
+      else if TIME_TEXT.byte_at(b, z, 43) or TIME_TEXT.byte_at(b, z, 45) then
+        if not TIME_TEXT.digit_at(b, z + 1) then Error(Malformed(z + 1))
+        else if not TIME_TEXT.digit_at(b, z + 2) then Error(Malformed(z + 2))
+        else if not TIME_TEXT.byte_at(b, z + 3, 58) then Error(Malformed(z + 3))
+        else if not TIME_TEXT.digit_at(b, z + 4) then Error(Malformed(z + 4))
+        else if not TIME_TEXT.digit_at(b, z + 5) then Error(Malformed(z + 5))
+        else if z + 6 != b.length then Error(Malformed(z + 6))
+        else
+          let h = TIME_TEXT.two_at(b, z + 1)
+          let m = TIME_TEXT.two_at(b, z + 4)
+          if h > 23 or m > 59 then Error(BadOffset)
+          else
+            let minutes = I64.from_nat(h * 60 + m)
+            Ok(if TIME_TEXT.byte_at(b, z, 43) then minutes else 0 - minutes end)
+          end
+        end end end end end end
+      else
+        Error(Malformed(z))
+      end end
+    ensure
+      small: Result.is_ok implies (Result.get >= -1439 and Result.get <= 1439)
+    end
+
+  -- The text of `t` in UTC, as ASCII codes.
+  text(t: INSTANT): LIST[U64]
+    do
+      let x = DATE_TIME.of(t)
+      check
+        ascii: RFC3339.onto_ascii(x, RFC3339.tail(x))
+      end
+      RFC3339.onto(x, RFC3339.tail(x))
+    ensure
+      ascii: NUMBER_TEXT.ascii(Result)
+      short: Result.length <= 24
+      def: Result = RFC3339.onto(DATE_TIME.of(t), RFC3339.tail(DATE_TIME.of(t)))
+    end
+
+  -- `YYYY-MM-DDTHH:MM:SS`, the first 19 bytes of the text of `x`, before `rest`.
+  onto(x: DATE_TIME, rest: LIST[U64]): LIST[U64]
+    do
+      RFC3339.date_onto(x, RFC3339.clock_onto(x, rest))
+    ensure
+      def: Result = rest.prepend(48 + x.second % 10).prepend(48 + x.second / 10).prepend(58).prepend(48 + x.minute % 10).prepend(48 + x.minute / 10).prepend(58).prepend(48 + x.hour % 10).prepend(48 + x.hour / 10).prepend(84).prepend(48 + x.date.day % 10).prepend(48 + x.date.day / 10).prepend(45).prepend(48 + x.date.month % 10).prepend(48 + x.date.month / 10).prepend(45).prepend(48 + x.date.year % 10).prepend(48 + x.date.year / 10 % 10).prepend(48 + x.date.year / 100 % 10).prepend(48 + x.date.year / 1000)
+      len: Result.length = rest.length + 19
+      at0: LIST_OPS.at(Result, 0) = 48 + x.date.year / 1000
+      at1: LIST_OPS.at(Result, 1) = 48 + x.date.year / 100 % 10
+      at2: LIST_OPS.at(Result, 2) = 48 + x.date.year / 10 % 10
+      at3: LIST_OPS.at(Result, 3) = 48 + x.date.year % 10
+      at4: LIST_OPS.at(Result, 4) = 45
+      at5: LIST_OPS.at(Result, 5) = 48 + x.date.month / 10
+      at6: LIST_OPS.at(Result, 6) = 48 + x.date.month % 10
+      at7: LIST_OPS.at(Result, 7) = 45
+      at8: LIST_OPS.at(Result, 8) = 48 + x.date.day / 10
+      at9: LIST_OPS.at(Result, 9) = 48 + x.date.day % 10
+      at10: LIST_OPS.at(Result, 10) = 84
+      at11: LIST_OPS.at(Result, 11) = 48 + x.hour / 10
+      at12: LIST_OPS.at(Result, 12) = 48 + x.hour % 10
+      at13: LIST_OPS.at(Result, 13) = 58
+      at14: LIST_OPS.at(Result, 14) = 48 + x.minute / 10
+      at15: LIST_OPS.at(Result, 15) = 48 + x.minute % 10
+      at16: LIST_OPS.at(Result, 16) = 58
+      at17: LIST_OPS.at(Result, 17) = 48 + x.second / 10
+      at18: LIST_OPS.at(Result, 18) = 48 + x.second % 10
+      at19: rest.length > 0 implies LIST_OPS.at(Result, 19) = LIST_OPS.at(rest, 0)
+      at20: rest.length > 1 implies LIST_OPS.at(Result, 20) = LIST_OPS.at(rest, 1)
+      at21: rest.length > 2 implies LIST_OPS.at(Result, 21) = LIST_OPS.at(rest, 2)
+      at22: rest.length > 3 implies LIST_OPS.at(Result, 22) = LIST_OPS.at(rest, 3)
+      at23: rest.length > 4 implies LIST_OPS.at(Result, 23) = LIST_OPS.at(rest, 4)
+    end
+
+  -- `YYYY-MM-DDT` before `rest`.
+  date_onto(x: DATE_TIME, rest: LIST[U64]): LIST[U64]
+    do
+      rest.prepend(84).prepend(48 + x.date.day % 10).prepend(48 + x.date.day / 10).prepend(45).prepend(48 + x.date.month % 10).prepend(48 + x.date.month / 10).prepend(45).prepend(48 + x.date.year % 10).prepend(48 + x.date.year / 10 % 10).prepend(48 + x.date.year / 100 % 10).prepend(48 + x.date.year / 1000)
+    ensure
+      def: Result = rest.prepend(84).prepend(48 + x.date.day % 10).prepend(48 + x.date.day / 10).prepend(45).prepend(48 + x.date.month % 10).prepend(48 + x.date.month / 10).prepend(45).prepend(48 + x.date.year % 10).prepend(48 + x.date.year / 10 % 10).prepend(48 + x.date.year / 100 % 10).prepend(48 + x.date.year / 1000)
+      len: Result.length = rest.length + 11
+      at0: LIST_OPS.at(Result, 0) = 48 + x.date.year / 1000
+      at1: LIST_OPS.at(Result, 1) = 48 + x.date.year / 100 % 10
+      at2: LIST_OPS.at(Result, 2) = 48 + x.date.year / 10 % 10
+      at3: LIST_OPS.at(Result, 3) = 48 + x.date.year % 10
+      at4: LIST_OPS.at(Result, 4) = 45
+      at5: LIST_OPS.at(Result, 5) = 48 + x.date.month / 10
+      at6: LIST_OPS.at(Result, 6) = 48 + x.date.month % 10
+      at7: LIST_OPS.at(Result, 7) = 45
+      at8: LIST_OPS.at(Result, 8) = 48 + x.date.day / 10
+      at9: LIST_OPS.at(Result, 9) = 48 + x.date.day % 10
+      at10: LIST_OPS.at(Result, 10) = 84
+      at11: rest.length > 0 implies LIST_OPS.at(Result, 11) = LIST_OPS.at(rest, 0)
+      at12: rest.length > 1 implies LIST_OPS.at(Result, 12) = LIST_OPS.at(rest, 1)
+      at13: rest.length > 2 implies LIST_OPS.at(Result, 13) = LIST_OPS.at(rest, 2)
+      at14: rest.length > 3 implies LIST_OPS.at(Result, 14) = LIST_OPS.at(rest, 3)
+      at15: rest.length > 4 implies LIST_OPS.at(Result, 15) = LIST_OPS.at(rest, 4)
+      at16: rest.length > 5 implies LIST_OPS.at(Result, 16) = LIST_OPS.at(rest, 5)
+      at17: rest.length > 6 implies LIST_OPS.at(Result, 17) = LIST_OPS.at(rest, 6)
+      at18: rest.length > 7 implies LIST_OPS.at(Result, 18) = LIST_OPS.at(rest, 7)
+      at19: rest.length > 8 implies LIST_OPS.at(Result, 19) = LIST_OPS.at(rest, 8)
+      at20: rest.length > 9 implies LIST_OPS.at(Result, 20) = LIST_OPS.at(rest, 9)
+      at21: rest.length > 10 implies LIST_OPS.at(Result, 21) = LIST_OPS.at(rest, 10)
+      at22: rest.length > 11 implies LIST_OPS.at(Result, 22) = LIST_OPS.at(rest, 11)
+      at23: rest.length > 12 implies LIST_OPS.at(Result, 23) = LIST_OPS.at(rest, 12)
+    end
+
+  -- `HH:MM:SS` before `rest`.
+  clock_onto(x: DATE_TIME, rest: LIST[U64]): LIST[U64]
+    do
+      rest.prepend(48 + x.second % 10).prepend(48 + x.second / 10).prepend(58).prepend(48 + x.minute % 10).prepend(48 + x.minute / 10).prepend(58).prepend(48 + x.hour % 10).prepend(48 + x.hour / 10)
+    ensure
+      def: Result = rest.prepend(48 + x.second % 10).prepend(48 + x.second / 10).prepend(58).prepend(48 + x.minute % 10).prepend(48 + x.minute / 10).prepend(58).prepend(48 + x.hour % 10).prepend(48 + x.hour / 10)
+      len: Result.length = rest.length + 8
+      at0: LIST_OPS.at(Result, 0) = 48 + x.hour / 10
+      at1: LIST_OPS.at(Result, 1) = 48 + x.hour % 10
+      at2: LIST_OPS.at(Result, 2) = 58
+      at3: LIST_OPS.at(Result, 3) = 48 + x.minute / 10
+      at4: LIST_OPS.at(Result, 4) = 48 + x.minute % 10
+      at5: LIST_OPS.at(Result, 5) = 58
+      at6: LIST_OPS.at(Result, 6) = 48 + x.second / 10
+      at7: LIST_OPS.at(Result, 7) = 48 + x.second % 10
+      at8: rest.length > 0 implies LIST_OPS.at(Result, 8) = LIST_OPS.at(rest, 0)
+      at9: rest.length > 1 implies LIST_OPS.at(Result, 9) = LIST_OPS.at(rest, 1)
+      at10: rest.length > 2 implies LIST_OPS.at(Result, 10) = LIST_OPS.at(rest, 2)
+      at11: rest.length > 3 implies LIST_OPS.at(Result, 11) = LIST_OPS.at(rest, 3)
+      at12: rest.length > 4 implies LIST_OPS.at(Result, 12) = LIST_OPS.at(rest, 4)
+    end
+
+  -- The rest: `Z`, after a fraction of three digits when `x` has milliseconds.
+  tail(x: DATE_TIME): LIST[U64]
+    do
+      let z = TIME_TEXT.put(TIME_TEXT.nothing, 90)
+      if x.milli = 0 then z
+      else TIME_TEXT.put(TIME_TEXT.three(z, x.milli), 46)
+      end
+    ensure
+      ascii: NUMBER_TEXT.ascii(Result)
+      len: Result.length = (if x.milli = 0 then 1 else 5 end)
+      zone: x.milli = 0 implies LIST_OPS.at(Result, 0) = 90
+      dot: x.milli != 0 implies LIST_OPS.at(Result, 0) = 46
+      d1: x.milli != 0 implies LIST_OPS.at(Result, 1) = 48 + x.milli / 100
+      d2: x.milli != 0 implies LIST_OPS.at(Result, 2) = 48 + x.milli / 10 % 10
+      d3: x.milli != 0 implies LIST_OPS.at(Result, 3) = 48 + x.milli % 10
+      last: x.milli != 0 implies LIST_OPS.at(Result, 4) = 90
+    end
+
+specify {ANY}
+
+  -- The bytes `onto` writes are ASCII, one at a time.
+  onto_ascii(x: DATE_TIME, rest: LIST[U64]): BOOL
+    require
+      ascii: NUMBER_TEXT.ascii(rest)
+    do
+      let s2 = TIME_TEXT.put(TIME_TEXT.put(rest, 48 + x.second % 10), 48 + x.second / 10)
+      let mi2 = TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(s2, 58), 48 + x.minute % 10), 48 + x.minute / 10)
+      let h2 = TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(mi2, 58), 48 + x.hour % 10), 48 + x.hour / 10)
+      let d2 = TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(h2, 84), 48 + x.date.day % 10), 48 + x.date.day / 10)
+      let m2 = TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(d2, 45), 48 + x.date.month % 10), 48 + x.date.month / 10)
+      let y4 = TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(m2, 45), 48 + x.date.year % 10),
+        48 + x.date.year / 10 % 10), 48 + x.date.year / 100 % 10), 48 + x.date.year / 1000)
+      check
+        same: y4 = RFC3339.onto(x, rest)
+      end
+      True
+    ensure
+      holds: Result
+      ascii: NUMBER_TEXT.ascii(RFC3339.onto(x, rest))
+    end
+
+  -- The date of `x` reads back from bytes that start with `onto(x, rest)`.
+  reads_date(x: DATE_TIME, rest: LIST[U64], b: BYTES): BOOL
+    require
+      written: b.model = RFC3339.onto(x, rest)
+    do
+      TIME_TEXT.four_digits(x.date.year)
+    ensure
+      holds: Result
+      digits: TIME_TEXT.digit_at(b, 0) and TIME_TEXT.digit_at(b, 1) and TIME_TEXT.digit_at(b, 2) and TIME_TEXT.digit_at(b, 3)
+        and TIME_TEXT.digit_at(b, 5) and TIME_TEXT.digit_at(b, 6) and TIME_TEXT.digit_at(b, 8) and TIME_TEXT.digit_at(b, 9)
+      dashes: TIME_TEXT.byte_at(b, 4, 45) and TIME_TEXT.byte_at(b, 7, 45)
+      year: TIME_TEXT.four_at(b, 0) = x.date.year
+      month: TIME_TEXT.two_at(b, 5) = x.date.month
+      day: TIME_TEXT.two_at(b, 8) = x.date.day
+    end
+
+  -- The time of day of `x` reads back from the same bytes.
+  reads_clock(x: DATE_TIME, rest: LIST[U64], b: BYTES): BOOL
+    require
+      written: b.model = RFC3339.onto(x, rest)
+    do
+      True
+    ensure
+      holds: Result
+      digits: TIME_TEXT.digit_at(b, 11) and TIME_TEXT.digit_at(b, 12) and TIME_TEXT.digit_at(b, 14)
+        and TIME_TEXT.digit_at(b, 15) and TIME_TEXT.digit_at(b, 17) and TIME_TEXT.digit_at(b, 18)
+      marks: TIME_TEXT.byte_at(b, 10, 84) and TIME_TEXT.byte_at(b, 13, 58) and TIME_TEXT.byte_at(b, 16, 58)
+      hour: TIME_TEXT.two_at(b, 11) = x.hour
+      minute: TIME_TEXT.two_at(b, 14) = x.minute
+      second: TIME_TEXT.two_at(b, 17) = x.second
+    end
+
+  -- The fraction and the zone of `x` read back from the bytes of its text.
+  reads_rest(x: DATE_TIME, b: BYTES): BOOL
+    require
+      written: b.model = RFC3339.onto(x, RFC3339.tail(x))
+    do
+      if x.milli = 0 then
+        True
+      else
+        check
+          end_fraction: TIME_TEXT.skip_digits(b, 23) = 23
+          d3: TIME_TEXT.skip_digits(b, 22) = 23
+          d2: TIME_TEXT.skip_digits(b, 21) = 23
+          d1: TIME_TEXT.skip_digits(b, 20) = 23
+        end
+        True
+      end
+    ensure
+      holds: Result
+      dot: TIME_TEXT.byte_at(b, 19, 46) = (x.milli != 0)
+      digit: x.milli != 0 implies TIME_TEXT.digit_at(b, 20)
+      millis: x.milli != 0 implies RFC3339.millis(b) = x.milli
+      skip: x.milli != 0 implies TIME_TEXT.skip_digits(b, 20) = 23
+      zone: TIME_TEXT.byte_at(b, (if x.milli = 0 then 19 else 23 end), 90)
+      ends: b.length = (if x.milli = 0 then 20 else 24 end)
+    end
+
+  -- The zone `Z` at the end of a text is no offset.
+  utc(b: BYTES, z: NAT): BOOL
+    require
+      zone: TIME_TEXT.byte_at(b, z, 90)
+      last: z + 1 = b.length
+    do
+      True
+    ensure
+      holds: Result
+      utc: RFC3339.zone(b, z) = Ok(0)
+    end
+
+  -- A day and time with no offset is its instant.
+  at_parts(t: INSTANT): BOOL
+    do
+      let x = DATE_TIME.of(t)
+      check
+        date: DATE.by_parts(DATE.make(x.date.year, x.date.month, x.date.day), x.date)
+        clock: DATE_TIME.by_parts(DATE_TIME.make(DATE.make(x.date.year, x.date.month, x.date.day), x.hour, x.minute, x.second, x.milli), x)
+        whole: INSTANT.by_millis(INSTANT.from_millis(t.millis), t)
+      end
+      True
+    ensure
+      holds: Result
+      back: RFC3339.at(DATE_TIME.of(t).date.year, DATE_TIME.of(t).date.month, DATE_TIME.of(t).date.day,
+        DATE_TIME.of(t).hour, DATE_TIME.of(t).minute, DATE_TIME.of(t).second, DATE_TIME.of(t).milli, 0) = Ok(t)
+    end
+
+  -- The bytes of the text of `t` read back as `t`.
+  reads_back(t: INSTANT, b: BYTES): BOOL
+    require
+      written: b.model = RFC3339.text(t)
+    do
+      let x = DATE_TIME.of(t)
+      check
+        date: RFC3339.reads_date(x, RFC3339.tail(x), b)
+        clock: RFC3339.reads_clock(x, RFC3339.tail(x), b)
+        rest: RFC3339.reads_rest(x, b)
+        fixed: RFC3339.fixed(b)
+        start: RFC3339.zone_start(b) = (if x.milli = 0 then 19 else 23 end)
+        utc: RFC3339.utc(b, RFC3339.zone_start(b))
+        parts: RFC3339.at_parts(t)
+      end
+      True
+    ensure
+      holds: Result
+      back: RFC3339.read(b) = Ok(t)
+    end
+
+  -- What `format` writes, `parse` reads back.
+  law round_trip(t: INSTANT)
+    trigger
+      RFC3339.parse(RFC3339.format(t))
+    do
+      RFC3339.reads_back(t, RFC3339.format(t).to_utf8)
+    ensure
+      same: RFC3339.parse(RFC3339.format(t)) = Ok(t)
+    end
+
+end

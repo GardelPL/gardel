@@ -1,0 +1,193 @@
+-- A day and a time of day, in UTC: hours 0 to 23, minutes and seconds 0 to 59, and
+-- milliseconds 0 to 999. There is no second 60: an instant counts no leap seconds.
+--
+-- Proven: `DATE_TIME.of(dt.instant) = dt` and `DATE_TIME.of(t).instant = t`, so a date and
+-- time and an instant are two forms of one value.
+module DATE_TIME satisfies CANONICAL_EQ
+
+representation {NONE}
+  dt: DATE
+  h: NAT
+  mi: NAT
+  s: NAT
+  ms: NAT
+
+invariant
+  clock: h <= 23 and mi <= 59 and s <= 59 and ms <= 999
+
+create {ANY}
+
+  make(date: DATE, hour: NAT, minute: NAT, second: NAT, milli: NAT): DATE_TIME
+    require
+      clock: hour <= 23 and minute <= 59 and second <= 59 and milli <= 999
+    do
+      { dt = date, h = hour, mi = minute, s = second, ms = milli }
+    ensure
+      date_kept: Result.date = date
+      hour_kept: Result.hour = hour
+      minute_kept: Result.minute = minute
+      second_kept: Result.second = second
+      milli_kept: Result.milli = milli
+    end
+
+  -- The start of `date`, 00:00:00.000.
+  start_of(date: DATE): DATE_TIME
+    do
+      { dt = date, h = 0, mi = 0, s = 0, ms = 0 }
+    ensure
+      date_kept: Result.date = date
+      midnight: Result.of_day = 0
+    end
+
+  -- The day and time of `t`.
+  of(t: INSTANT): DATE_TIME
+    do
+      let n = t.since_first
+      let in_day = n % 86400000
+      let r = DATE_TIME.make(DATE.from_ordinal(n / 86400000), in_day / 3600000, in_day % 3600000 / 60000,
+        in_day % 60000 / 1000, in_day % 1000)
+      check
+        whole: INSTANT.by_millis(r.instant, t)
+      end
+      r
+    ensure
+      back: Result.instant = t
+      date_of: Result.date = DATE.from_ordinal(t.since_first / 86400000)
+      hour_of: Result.hour = t.since_first % 86400000 / 3600000
+      minute_of: Result.minute = t.since_first % 86400000 % 3600000 / 60000
+      second_of: Result.second = t.since_first % 86400000 % 60000 / 1000
+      milli_of: Result.milli = t.since_first % 86400000 % 1000
+    end
+
+feature {ANY}
+
+  equals(other: DATE_TIME): BOOL
+    do
+      Current = other
+    ensure
+      def: Result = (Current = other)
+    end
+
+  date: DATE
+    do
+      Current.dt
+    end
+
+  hour: NAT
+    do
+      Current.h
+    ensure
+      real: Result <= 23
+    end
+
+  minute: NAT
+    do
+      Current.mi
+    ensure
+      real: Result <= 59
+    end
+
+  second: NAT
+    do
+      Current.s
+    ensure
+      real: Result <= 59
+    end
+
+  milli: NAT
+    do
+      Current.ms
+    ensure
+      real: Result <= 999
+    end
+
+  -- The milliseconds since the start of the day.
+  of_day: NAT
+    do
+      Current.h * 3600000 + Current.mi * 60000 + Current.s * 1000 + Current.ms
+    ensure
+      def: Result = Current.hour * 3600000 + Current.minute * 60000 + Current.second * 1000 + Current.milli
+      in_day: Result < 86400000
+    end
+
+  -- The instant of this day and time.
+  instant: INSTANT
+    do
+      INSTANT.from_millis(I64.from_nat(Current.dt.ordinal * 86400000 + Current.of_day) - 62135596800000)
+    ensure
+      def: Result.since_first = Current.date.ordinal * 86400000 + Current.of_day
+    end
+
+  before(other: DATE_TIME): BOOL
+    do
+      Current.instant.before(other.instant)
+    end
+
+specify {ANY}
+
+  -- Two values with the same parts are one.
+  law by_parts(a: DATE_TIME, b: DATE_TIME)
+    require
+      same_date: a.date = b.date
+      same_clock: a.hour = b.hour and a.minute = b.minute and a.second = b.second and a.milli = b.milli
+    do
+      check
+        a_whole: a = DATE_TIME.make(a.dt, a.h, a.mi, a.s, a.ms)
+        b_whole: b = DATE_TIME.make(b.dt, b.h, b.mi, b.s, b.ms)
+      end
+      True
+    ensure
+      same: a = b
+    end
+
+  -- A day and time is the day and time of its instant.
+  law round_trip(x: DATE_TIME)
+    trigger
+      DATE_TIME.of(x.instant)
+    do
+      check
+        day: DATE.ordinal_round_trip(x.date)
+        n: x.instant.since_first = x.date.ordinal * 86400000 + x.of_day
+        q: (x.date.ordinal * 86400000 + x.of_day) / 86400000 = x.date.ordinal
+        r: (x.date.ordinal * 86400000 + x.of_day) % 86400000 = x.of_day
+        hh: x.of_day / 3600000 = x.hour
+        mm: x.of_day % 3600000 / 60000 = x.minute
+        ss: x.of_day % 60000 / 1000 = x.second
+        mss: x.of_day % 1000 = x.milli
+        whole: DATE_TIME.by_parts(DATE_TIME.of(x.instant), x)
+      end
+      True
+    ensure
+      same: DATE_TIME.of(x.instant) = x
+    end
+
+specify {CANONICAL_EQ}
+
+  law agrees_with_structural(a: DATE_TIME, b: DATE_TIME)
+    ensure
+      sound: a.equals(b) = (a = b)
+    end
+
+specify {EQ}
+
+  law reflexive(a: DATE_TIME)
+    ensure
+      refl: a.equals(a)
+    end
+
+  law symmetric(a: DATE_TIME, b: DATE_TIME)
+    require
+      ab: a.equals(b)
+    ensure
+      ba: b.equals(a)
+    end
+
+  law transitive(a: DATE_TIME, b: DATE_TIME, c: DATE_TIME)
+    require
+      ab: a.equals(b)
+      bc: b.equals(c)
+    ensure
+      ac: a.equals(c)
+    end
+
+end

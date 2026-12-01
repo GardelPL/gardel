@@ -1,0 +1,240 @@
+-- A day of the proleptic Gregorian calendar, from 0001-01-01 to 9999-12-31, with the
+-- invariant that the day exists.
+--
+-- A day is also a number: `to_days` counts the days from 1970-01-01, the Unix epoch, and
+-- `from_days` gives the day back. Proven: `from_days(d.to_days) = d`, `to_days` of
+-- `from_days(n)` is `n`, and a day `before` another has fewer days (`increasing`).
+module DATE satisfies CANONICAL_EQ
+
+representation {NONE}
+  y: NAT
+  m: NAT
+  d: NAT
+
+invariant
+  real: CALENDAR.valid(y, m, d)
+
+create {ANY}
+
+  -- The day `year`-`month`-`day`. `DATES.from_parts` checks the parts instead.
+  make(year: NAT, month: NAT, day: NAT): DATE
+    require
+      real: CALENDAR.valid(year, month, day)
+    do
+      { y = year, m = month, d = day }
+    ensure
+      year_kept: Result.year = year
+      month_kept: Result.month = month
+      day_kept: Result.day = day
+    end
+
+  -- The day `n` days after 1970-01-01, or before it when `n` is negative.
+  from_days(n: I64): DATE
+    require
+      in_range: n >= CALENDAR.first_day and n <= CALENDAR.last_day
+    do
+      DATE.from_ordinal(NAT.from_i64(n + 719162))
+    ensure
+      back: Result.to_days = n
+    end
+
+  -- The day `n` days after 0001-01-01.
+  from_ordinal(n: NAT): DATE
+    require
+      in_range: n <= CALENDAR.last_ordinal
+    do
+      let n400 = n / 146097
+      let r1 = n % 146097
+      let n100 = r1 / 36524
+      let r2 = r1 % 36524
+      let n4 = r2 / 1461
+      let r3 = r2 % 1461
+      let n1 = r3 / 365
+      let r4 = r3 % 365
+      if n100 = 4 then
+        -- The last day of a 400-year cycle, a leap year.
+        check
+          c: CALENDAR.cycle(n400, 3, 24, 3)
+        end
+        { y = n400 * 400 + 400, m = 12, d = 31 }
+      else if n1 = 4 then
+        -- The last day of a 4-year cycle, a leap year.
+        check
+          c: CALENDAR.cycle(n400, n100, n4, 3)
+        end
+        { y = n400 * 400 + n100 * 100 + n4 * 4 + 4, m = 12, d = 31 }
+      else
+        check
+          c: CALENDAR.cycle(n400, n100, n4, n1)
+        end
+        let year = n400 * 400 + n100 * 100 + n4 * 4 + n1 + 1
+        let mo = CALENDAR.month_of(year, r4)
+        { y = year, m = mo, d = r4 - CALENDAR.days_before_month(year, mo) + 1 }
+      end end
+    ensure
+      back: Result.ordinal = n
+    end
+
+feature {ANY}
+
+  year: NAT
+    do
+      Current.y
+    ensure
+      real: Result >= 1 and Result <= 9999
+    end
+
+  month: NAT
+    do
+      Current.m
+    ensure
+      real: Result >= 1 and Result <= 12
+    end
+
+  day: NAT
+    do
+      Current.d
+    ensure
+      real: Result >= 1 and Result <= CALENDAR.month_length(Current.year, Current.month)
+    end
+
+  -- How many days this one is after 0001-01-01.
+  ordinal: NAT
+    do
+      CALENDAR.days_before_year(Current.y) + CALENDAR.days_before_month(Current.y, Current.m) + Current.d - 1
+    ensure
+      in_range: Result <= CALENDAR.last_ordinal
+      def: Result = CALENDAR.days_before_year(Current.year) + CALENDAR.days_before_month(Current.year, Current.month) + Current.day - 1
+    end
+
+  -- How many days this one is after 1970-01-01, negative before it.
+  to_days: I64
+    do
+      I64.from_nat(Current.ordinal) - 719162
+    ensure
+      in_range: Result >= CALENDAR.first_day and Result <= CALENDAR.last_day
+      def: Result = Current.ordinal - 719162
+    end
+
+  -- The day of the week, from 1 for Monday to 7 for Sunday (ISO 8601). 0001-01-01 was a
+  -- Monday.
+  weekday: NAT
+    do
+      Current.ordinal % 7 + 1
+    ensure
+      real: Result >= 1 and Result <= 7
+    end
+
+  -- Whether this day comes before `other`.
+  before(other: DATE): BOOL
+    do
+      Current.y < other.y or (Current.y = other.y and (Current.m < other.m or (Current.m = other.m and Current.d < other.d)))
+    ensure
+      def: Result = (Current.year < other.year or (Current.year = other.year and
+        (Current.month < other.month or (Current.month = other.month and Current.day < other.day))))
+    end
+
+  equals(other: DATE): BOOL
+    do
+      Current = other
+    ensure
+      def: Result = (Current = other)
+    end
+
+specify {ANY}
+
+  -- A day before `b` has a smaller ordinal.
+  ordered(b: DATE): BOOL
+    do
+      if Current.y < b.y then
+        check
+          ends: CALENDAR.in_year(Current.y, Current.m)
+          step: CALENDAR.year_step(Current.y)
+          apart: CALENDAR.years_apart(Current.y, b.y)
+        end
+        True
+      else if Current.y = b.y and Current.m < b.m then
+        check
+          apart: CALENDAR.months_apart(Current.y, Current.m, b.m)
+        end
+        True
+      else
+        True
+      end end
+    ensure
+      holds: Result
+      increasing: Current.before(b) implies Current.ordinal < b.ordinal
+    end
+
+  -- `to_days` is strictly increasing in calendar order.
+  law increasing(a: DATE, b: DATE)
+    require
+      earlier: a.before(b)
+    do
+      a.ordered(b)
+    ensure
+      fewer: a.to_days < b.to_days
+    end
+
+  -- Two days with the same parts are one.
+  law by_parts(a: DATE, b: DATE)
+    require
+      same_parts: a.year = b.year and a.month = b.month and a.day = b.day
+    do
+      check
+        a_whole: a = DATE.make(a.y, a.m, a.d)
+        b_whole: b = DATE.make(b.y, b.m, b.d)
+      end
+      True
+    ensure
+      same: a = b
+    end
+
+  -- A day is the day of its ordinal.
+  law ordinal_round_trip(d: DATE)
+    do
+      d.ordered(DATE.from_ordinal(d.ordinal)) and DATE.from_ordinal(d.ordinal).ordered(d)
+    ensure
+      same: DATE.from_ordinal(d.ordinal) = d
+    end
+
+  -- A day is the day of its number.
+  law round_trip(d: DATE)
+    trigger
+      DATE.from_days(d.to_days)
+    do
+      d.ordered(DATE.from_ordinal(d.ordinal)) and DATE.from_ordinal(d.ordinal).ordered(d)
+    ensure
+      same: DATE.from_days(d.to_days) = d
+    end
+
+specify {CANONICAL_EQ}
+
+  law agrees_with_structural(a: DATE, b: DATE)
+    ensure
+      sound: a.equals(b) = (a = b)
+    end
+
+specify {EQ}
+
+  law reflexive(a: DATE)
+    ensure
+      refl: a.equals(a)
+    end
+
+  law symmetric(a: DATE, b: DATE)
+    require
+      ab: a.equals(b)
+    ensure
+      ba: b.equals(a)
+    end
+
+  law transitive(a: DATE, b: DATE, c: DATE)
+    require
+      ab: a.equals(b)
+      bc: b.equals(c)
+    ensure
+      ac: a.equals(c)
+    end
+
+end
