@@ -38,8 +38,16 @@ The gateway's other events go to `wake`:
   answered `504` by then, so the answer given here is dropped by the server, as any answer to a
   request that no longer waits is.
 
-The state, [`GATEWAY_CALLS`](src/gateway_calls.gdl), is the upstream's port, the calls in
+The state, [`GATEWAY_CALLS`](src/gateway_calls.gdl), is the upstream's host and port, the calls in
 flight, a clock and a circuit breaker.
+
+## Names and chunks (Task H.14)
+
+The upstream's host is the third argument, `127.0.0.1` when none is given. It may be a name,
+which `Connect` looks up on a helper thread of the runtime, trying each of its addresses, IPv6
+or IPv4, until one connects; or an address, IPv6 in brackets (`[::1]`). The request's `Host`
+field names it. An answer may come in chunks, which `ghttp` joins into one body before the
+gateway relays it with a `Content-Length`.
 
 ## Limits on the upstream (Task H.16)
 
@@ -108,6 +116,7 @@ gardelc --project examples/api_gateway --strict
 ./build/todo_api_bin                 # on port 8091
 ./build/api_gateway_bin              # on port 8092, in front of 8091
 ./build/api_gateway_bin 9000 9001    # on port 9000, in front of 9001
+./build/api_gateway_bin 9000 80 api.example.com   # in front of a host by name
 ```
 
 In another terminal:
@@ -120,8 +129,8 @@ curl.exe -i http://127.0.0.1:8092/health
 
 ## Known limits
 
-- The upstream is on `127.0.0.1`: the runtime connects to an IPv4 address, and resolves no
-  names.
+- The upstream speaks plain HTTP: TLS waits for Task H.15. Its name is looked up anew for
+  each call, as the runtime keeps no cache.
 - One call per request, and one request per call: the gateway does not pool its upstream
   connections.
 - An upstream's answer longer than 64 KiB, or not UTF-8, is a `502`, as a `grest` response

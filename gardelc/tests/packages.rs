@@ -1394,11 +1394,13 @@ fn a_service_on_grest_verifies_and_answers() {
             // Finding 2: a body that does not end in a newline arrives.
             ask(&["POST /echo HTTP/1.1\r\nConnection: close\r\nHost: test\r\nContent-Length: 2\r\n\r\nhi"]),
             ask(&["POST /echo HTTP/1.1\r\nConnection: close\r\nHost: test\r\nContent-Le", "ngth: 5\r\n\r\nhe", "llo"]),
-            ask(&["POST /echo HTTP/1.1\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n"]),
+            // Task H.14: a coding other than chunked is a 501, and a chunked body arrives.
+            ask(&["POST /echo HTTP/1.1\r\nConnection: close\r\nTransfer-Encoding: gzip\r\n\r\n"]),
             // The length the answer declares is the library's, worked out from the body.
             ask(&["POST /echo HTTP/1.1\r\nConnection: close\r\ncontent-length: 12\r\n\r\nhello, world"]),
             ask(&["GET /hello/an", "a%20b HTTP/1.1\r\nConnection: close\r\n\r\n"]),
             ask(&["DELETE /hello HTTP/1.1\r\nConnection: close\r\n\r\n"]),
+            ask(&["POST /echo HTTP/1.1\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel", "lo\r\n7\r\n, world\r\n0\r\n\r\n"]),
         ]
     } else {
         vec![]
@@ -1461,6 +1463,7 @@ fn a_service_on_grest_verifies_and_answers() {
     // A parameter cut across reads, decoded.
     assert_eq!(answers[7], json(200, r#"{"hello":"ana b"}"#));
     assert_eq!(answers[8], json(405, r#"{"error":"method not allowed"}"#));
+    assert_eq!(answers[9], text("hello, world"), "a chunked body, cut across reads");
 
     let open_text = |body: &str| format!("HTTP/1.1 200\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     assert_eq!(kept[0], open_text("hello from a package"));

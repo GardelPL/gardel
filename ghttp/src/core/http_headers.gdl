@@ -51,6 +51,36 @@ create {NONE}
       end
     end
 
+  -- How many fields of `hs` are named `Transfer-Encoding`.
+  codings_in(hs: LIST[HTTP_HEADER]): NAT
+    variant
+      hs.length
+    do
+      if hs.length = 0 then
+        0
+      else if hs.head.name_matches("transfer-encoding") then
+        codings_in(hs.tail) + 1
+      else
+        codings_in(hs.tail)
+      end end
+    ensure
+      bounded: Result <= hs.length
+    end
+
+  -- Whether the first field of `hs` named `Transfer-Encoding` says `chunked`, in any case.
+  first_coding_chunked(hs: LIST[HTTP_HEADER]): BOOL
+    variant
+      hs.length
+    do
+      if hs.length = 0 then
+        False
+      else if hs.head.name_matches("transfer-encoding") then
+        HTTP_HEADER.same_ci(hs.head.value.to_utf8, "chunked".to_utf8, 0)
+      else
+        first_coding_chunked(hs.tail)
+      end end
+    end
+
 feature {ANY}
 
   num_headers: NAT
@@ -102,6 +132,13 @@ feature {ANY}
       find_in_list(Current.items, key)
     ensure
       none_when_empty: Current.has_no_headers implies Result.is_none
+    end
+
+  -- Whether the body is framed by chunks alone: one `Transfer-Encoding` field, which says
+  -- `chunked`. Any other coding is not supported.
+  frames_by_chunks: BOOL
+    do
+      codings_in(Current.items) = 1 and first_coding_chunked(Current.items)
     end
 
   -- The fields, the one added last first.

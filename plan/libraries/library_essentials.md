@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.13, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.12, H.14, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.12, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -960,13 +960,18 @@ Client: a server's configuration file, and every program's `args: SEQ[STRING]`, 
 
 Client: `api_gateway`, which can call only an IPv4 literal that sends `Content-Length`. Needs H.7 and P8.
 
-- [ ] `ghttp`: read chunked transfer coding, in the response parser and the request parser, with a proven limit on the body. Answered `501` today.
-- [ ] Write chunked, for an answer whose length is not known when its head is sent. This needs a response in parts, so decide first whether `grest` wants it.
-- [ ] `Resolve(tag, name)` answered by `Resolved(tag, RESULT[IO_ERROR, LIST[STRING]])`, on a helper thread, as Phase F decision 9 foresaw. Or `Connect` takes a name and resolves it itself: simpler for a client, and proposed.
-- [ ] IPv6 literals in `Connect`, and `Listen` on an IPv6 address through `GARDEL_LISTEN_ADDR`.
-- [ ] A timeout per `Connect`, which F.7 left as one for the whole program.
-- [ ] Scripted and log forms.
-- Acceptance: `api_gateway` calls an upstream by name that answers chunked, over real sockets, and every existing split-at-every-byte test passes with chunked bodies added.
+**Status:** ✅ Completed (2026-12-01). Decided with the user on 2026-12-01: `Connect` resolves a name itself, as proposed, and `grest` does not write chunked until a client streams an answer.
+
+- [x] `ghttp` 0.14.0: read chunked transfer coding, in the response parser and the request parser, with a proven limit on the body. `HTTP_CHUNKED.chunks` reads sizes in hex in any case, drops extensions and trailer fields, and hands back what follows; its `bounded` ensure proves the body within the limit and no longer than the bytes it came from. `HTTP_RESPONSE_PARSER.faithful` now says every response body is within the reader's limit, and both `faithful`s keep the body as the bytes before the tail unless `HTTP_HEADERS.frames_by_chunks`. Chunked is read only where it is the one coding; any other is still `501`, and a bad chunk is the new `MalformedChunk` (`400`). Limits: a size line of 1024 bytes, 8 KiB of trailers, and the raw bytes within the parser's total. `ghttp` verified in 293 s, first try.
+- [ ] Write chunked. Not done, by the decision above.
+- [x] `Connect` takes a name and resolves it on a helper thread (`getaddrinfo`), with the answer through the loop's queue of answers as `GARDEL_HOST_RESOLVED`, which the loop takes itself; its addresses, at most 16, are tried in the resolver's order with RFC 8305's stagger (the next starts on a failure or after 250 ms; the first to connect wins), and the last failure is the `ConnectFailed`. The stagger came from the gateway's socket test: Windows takes 2 s to refuse `::1`, which `localhost` gives first, so each call by name cost 2.17 s before it and 0.38 s after. A name has letters, digits, `-` and `.`, and a last label not all digits, so `127.0.0` is refused, not read as an odd address. `localhost` is now a name like any other.
+- [x] IPv6 literals in `Connect`, bare or in brackets, and `Listen` on an IPv6 address through `GARDEL_LISTEN_ADDR`, IPv6 alone (`IPV6_V6ONLY` set on both platforms).
+- [x] A timeout per `Connect`: a new command, `ConnectWithin(tag, host, port, millis)`, whose limit covers the lookup and every address.
+- [x] Scripted and log forms: `net: Connect 5 example%2Ecom 80 within 500`, and `ConnectWithin:<tag>:<host>:<port>:<millis>`.
+- [x] `api_gateway` takes its upstream host as a third argument, `127.0.0.1` when none is given, and names it in `Host`.
+- Tests: `ghttp/tests/cases.txt` has 177 cases, 40 new, each whole and cut at every byte: chunked requests and answers, waiting inside a size line, a chunk or the trailers, and each refusal. `connect.rs` reaches a server by `localhost`, `[::1]` and `::1`, refuses ten hosts that are neither address nor name, fails on `nothing.invalid`, and times out by `ConnectWithin`'s limit under a longer `GARDEL_CONNECT_TIMEOUT_MS`. `test_d7_listen_on_ipv6` serves the echo server on `::1`. `packages.rs` sends `hello_api` a chunked body cut across reads, and a `gzip` one, which is `501`. Both pass on Windows and on Linux (Docker, with `::1`).
+- Acceptance: met. `api_gateway`'s socket test runs a gateway in front of `localhost` whose answer comes in two chunks written apart, and relays it whole; every split-at-every-byte case passes with chunked bodies added.
+- Cost: adding a command to `COMMAND` changes the prelude, so every proof cache starts again: `api_gateway` took 545 s with nothing cached.
 
 #### Task H.15: TLS
 

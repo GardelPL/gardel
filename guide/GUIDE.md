@@ -1582,7 +1582,7 @@ Rules worth knowing:
 - There is no `main`, no `IO` type and no `with IO`. `Stop` is the only way out, and its `code` is the exit status.
 - `init` and `step` have no `require`, because the runtime calls them with every input.
 - End a `match` on `EVENT` with `case _`.
-- `Connect(tag, host, port)` is answered by `Connected(tag, conn)` or `ConnectFailed(tag, err)`, with the tag you chose. `host` is an IPv4 address or `localhost`: names are not looked up. A connection you made works like an accepted one.
+- `Connect(tag, host, port)` is answered by `Connected(tag, conn)` or `ConnectFailed(tag, err)`, with the tag you chose. `host` is an IPv4 address, an IPv6 address (`::1` or `[::1]`), or a name such as `localhost` or `api.example.com`, which the runtime looks up without blocking the loop and whose addresses it tries in turn. A connect gives up after 10 seconds, or `GARDEL_CONNECT_TIMEOUT_MS`; `ConnectWithin(tag, host, port, millis)` sets a limit of its own. A connection you made works like an accepted one.
 - `CancelTimer(id)` clears a pending timer, so a stale `Tick` cannot reach a later use of the id.
 - A command never blocks the loop. One that can fail reports it as a later event.
 - To draw a screen, `Write` text with no newline, VT sequences included: a step's output goes out together, and the bytes are the same on Linux and Windows. `TerminalSize` answers with `Resized(width, height)`, and every later resize arrives the same way. Output that is not a terminal is 80 by 24. The `gtui` package draws a screen this way, writing only the cells that change: see [A Package for Terminal Interfaces](#a-package-for-terminal-interfaces-gtui).
@@ -1662,7 +1662,7 @@ A reactive program is a pure function of its arguments and its events, so a run 
 | `GARDEL_EVENTS=<script>` | Run from a script, such as `Resized:80:24 Tick:1 Key:Up Key:Ctrl:s Line:hello%20there Shutdown`. The end of the script is a `Shutdown`. On Linux one variable holds at most 128 KiB, so a longer run is a replay. |
 | `GARDEL_RECORD=<file>` | Write a log of the run |
 | `GARDEL_REPLAY=<file>` | Run from a log, with no timers, reads, sockets, files, processes, clock, generator or environment |
-| `GARDEL_LISTEN_ADDR=<ip>` | Bind `Listen` to an address other than loopback |
+| `GARDEL_LISTEN_ADDR=<ip>` | Bind `Listen` to an address other than loopback, IPv4 or IPv6 (`0.0.0.0`, `::`) |
 | `GARDEL_CONNECT_TIMEOUT_MS=<n>` | How long a `Connect` may take before it fails, 10000 by default |
 | `GARDEL_LOG_LEVEL=<level>` | The lowest level of `Log` and `IO.log` written: `debug`, `info` (the default), `warn` or `severe` |
 

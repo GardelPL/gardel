@@ -3,7 +3,9 @@
 -- goes on serving other requests.
 --
 --   gardelc --project examples/api_gateway --strict
---   build/api_gateway_bin [port] [upstream port]   (8092 and 8091 when not given)
+--   build/api_gateway_bin [port] [upstream port] [upstream host]
+--                    (8092, 8091 and 127.0.0.1 when not given; the host may be a name,
+--                    which is looked up, or an address, IPv6 in brackets)
 --
 --   GET /health      200 "ok", from the gateway itself
 --   GET /todos/:id   the upstream's status, media type and body for GET /todos/:id;
@@ -14,7 +16,7 @@
 -- The request waits in the server under the tag it is given, which tags the call upstream,
 -- its `Connect` and, plus one, its timer. The server answers it `504` on its fifth sweep;
 -- the call's timer closes the upstream connection after 8 s, so a call never outlives its
--- request by much. The upstream is on 127.0.0.1.
+-- request by much. Its answer may come in chunks (Task H.14).
 reactive program API_GATEWAY
 
 feature {ANY}
@@ -68,15 +70,17 @@ feature {ANY}
       REST_RESPONSE.ok_text("ok")
     end
 
-  -- The request for the todo `id`, to the upstream on the port `p`. It asks the upstream to
-  -- close the connection after its answer.
-  upstream_request(p: NAT, id: NAT): OPTION[HTTP_REQUEST]
+  -- The request for the todo `id`, to the upstream on the host `h` and the port `p`. It asks
+  -- the upstream to close the connection after its answer.
+  upstream_request(h: STRING, p: NAT, id: NAT): OPTION[HTTP_REQUEST]
+    require
+      named: h.byte_length <= 253
     do
       let d = NUMBER_TEXT.nat_to_text(id)
       let q = NUMBER_TEXT.nat_to_text(p)
       if d.byte_length <= 20 and q.byte_length <= 5 then
         let hs = HTTP_HEADERS.default_empty
-          .add(HTTP_HEADER.make("Host", "127.0.0.1:".concat(q)))
+          .add(HTTP_HEADER.make("Host", h.concat(":").concat(q)))
           .add(HTTP_HEADER.make("Connection", "close"))
         Some(HTTP_REQUEST.make_simple(Get, "/todos/".concat(d)).with_headers(hs))
       else
@@ -121,7 +125,7 @@ feature {ANY}
     do
       let next = s.adding(k)
       let timer = SetTimer(k.timer, deadline)
-      let connect = Connect(k.tag, "127.0.0.1", s.upstream_port)
+      let connect = Connect(k.tag, s.upstream_host, s.upstream_port)
       REST_OUTCOME.waiting(next, k.tag, LIST.empty.prepend(timer).prepend(connect), 5, upstream_timed_out)
     ensure
       waits: Result.waits and Result.wait_tag = k.tag and Result.state.holds(k.tag)
@@ -137,7 +141,7 @@ feature {ANY}
         case None then
           REST_OUTCOME.make(s, REST_RESPONSE.not_found)
         case Some(id) then
-          match upstream_request(s.upstream_port, id)
+          match upstream_request(s.upstream_host, s.upstream_port, id)
             case None then
               REST_OUTCOME.make(s, REST_RESPONSE.not_found)
             case Some(req) then
@@ -218,7 +222,7 @@ feature {ANY}
         case None then REST_WAKE.make(s, LIST.empty)
         case Some(k) then
           if k.connection.is_none then
-            REST_WAKE.make(s, LIST.empty.prepend(Connect(k.tag, "127.0.0.1", s.upstream_port)))
+            REST_WAKE.make(s, LIST.empty.prepend(Connect(k.tag, s.upstream_host, s.upstream_port)))
           else
             REST_WAKE.make(s, LIST.empty)
           end
@@ -359,14 +363,18 @@ feature {ANY}
   init(args: SEQ[STRING]): STEP[REST_SERVER[GATEWAY_CALLS]]
     do
       let a = arg(args.to_list, 1)
-      if a.byte_length = 0 then
-        beating(REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(8091)))
+      let given = arg(args.to_list, 2)
+      let h = if given.byte_length = 0 then "127.0.0.1" else given end
+      if h.byte_length > 253 then
+        Stop(2, LIST.empty.prepend(Print("api_gateway: the upstream host is longer than 253 bytes")))
+      else if a.byte_length = 0 then
+        beating(REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(h, 8091)))
       else
         match REST_COMMANDS.port_of(a)
-          case Some(p) then beating(REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(p)))
+          case Some(p) then beating(REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(h, p)))
           case None then Stop(2, LIST.empty.prepend(Print(REST_COMMANDS.complaint("api_gateway: not an upstream port: ", a))))
         end
-      end
+      end end
     end
 
   step(s: REST_SERVER[GATEWAY_CALLS], e: EVENT): STEP[REST_SERVER[GATEWAY_CALLS]]

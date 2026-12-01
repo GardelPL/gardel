@@ -1,0 +1,144 @@
+-- Chunked transfer coding, read (RFC 9112 section 7.1). Each chunk is its size in hex, an
+-- optional extension, CRLF, that many bytes, and CRLF. A chunk of size 0 ends the body; the
+-- trailer fields after it are read past and dropped, up to the blank line. The body is the
+-- chunks' bytes in order, and it is proven to stay within the limit it is read under.
+functions HTTP_CHUNKED
+
+feature {ANY}
+
+  -- The longest size line, with its extension.
+  line_limit: NAT
+    do
+      1024
+    end
+
+  -- The most bytes of trailer fields.
+  trailer_limit: NAT
+    do
+      8192
+    end
+
+  -- The value of the hex digit `b`, or 16 for any other byte.
+  hex_value(b: U64): NAT
+    do
+      if b >= 48 and b <= 57 then
+        b - 48
+      else if b >= 65 and b <= 70 then
+        b - 55
+      else if b >= 97 and b <= 102 then
+        b - 87
+      else
+        16
+      end end end
+    ensure
+      digit_or_16: Result <= 16
+    end
+
+  -- The size line `buf[i, e)`, where `n` is the value of the digits before `i`, and `seen`
+  -- says there was one. Hex digits, then nothing, or an extension: it starts with `;`, a
+  -- space or a tab, and holds no control byte. A size over 16 MiB is `BodyTooLarge`, as no
+  -- body limit is that large.
+  size_of(buf: BYTES, i: NAT, e: NAT, n: NAT, seen: BOOL): RESULT[HTTP_ERROR, NAT]
+    require
+      ordered: i <= e
+      in_buf: e <= buf.length
+      small: n <= 16777216
+    variant
+      e - i
+    do
+      if i < e and hex_value(buf.at(i)) < 16 then
+        let m = n * 16 + hex_value(buf.at(i))
+        if m > 16777216 then
+          Error(BodyTooLarge)
+        else
+          size_of(buf, i + 1, e, m, True)
+        end
+      else if not seen then
+        Error(MalformedChunk)
+      else if i = e then
+        Ok(n)
+      else if (buf.at(i) = 59 or buf.at(i) = 32 or buf.at(i) = 9) and HTTP_HEAD_PARSER.all_field_bytes(buf, i, e) then
+        Ok(n)
+      else
+        Error(MalformedChunk)
+      end end end end
+    ensure
+      small: match Result
+        case Ok(k) then k <= 16777216
+        case _ then True
+      end
+    end
+
+  -- The chunks of `buf` from `pos`, their bytes added after `acc`, as a body of at most
+  -- `limit` bytes.
+  chunks(buf: BYTES, pos: NAT, acc: BYTES, limit: NAT): HTTP_CHUNKS
+    require
+      in_buf: pos <= buf.length
+      within: acc.length <= limit
+    variant
+      buf.length - pos
+    do
+      match buf.index_of(HTTP_HEAD_PARSER.crlf, pos)
+        case None then
+          if buf.length - pos > HTTP_CHUNKED.line_limit then ChunksFailed(MalformedChunk) else ChunksPartial end
+        case Some(e) then
+          if e - pos > HTTP_CHUNKED.line_limit then
+            ChunksFailed(MalformedChunk)
+          else
+            match HTTP_CHUNKED.size_of(buf, pos, e, 0, False)
+              case Error(err) then
+                ChunksFailed(err)
+              case Ok(n) then
+                if n = 0 then
+                  HTTP_CHUNKED.trailers(buf, e + 2, acc, HTTP_CHUNKED.trailer_limit)
+                else if n > limit - acc.length then
+                  ChunksFailed(BodyTooLarge)
+                else if buf.length - (e + 2) < n + 2 then
+                  ChunksPartial
+                else if buf.at(e + 2 + n) != 13 or buf.at(e + 3 + n) != 10 then
+                  ChunksFailed(MalformedChunk)
+                else
+                  HTTP_CHUNKED.chunks(buf, e + 4 + n, acc.concat(buf.slice(e + 2, e + 2 + n)), limit)
+                end end end end
+            end
+          end
+      end
+    ensure
+      -- The body stays within the limit, and is no longer than the bytes it was read from.
+      bounded: match Result
+        case ChunksRead(b, nx) then
+          b.length <= limit and pos <= nx and nx <= buf.length and b.length + pos <= acc.length + nx
+        case _ then True
+      end
+    end
+
+  -- The trailer fields of `buf` from `p`, at most `budget` bytes of them, up to the blank
+  -- line; `acc` is the body.
+  trailers(buf: BYTES, p: NAT, acc: BYTES, budget: NAT): HTTP_CHUNKS
+    require
+      in_buf: p <= buf.length
+    variant
+      buf.length - p
+    do
+      match buf.index_of(HTTP_HEAD_PARSER.crlf, p)
+        case None then
+          if buf.length - p > budget then ChunksFailed(HeaderTooLarge) else ChunksPartial end
+        case Some(e) then
+          if e = p then
+            ChunksRead(acc, e + 2)
+          else if e - p + 2 > budget then
+            ChunksFailed(HeaderTooLarge)
+          else if not HTTP_HEAD_PARSER.all_field_bytes(buf, p, e) then
+            ChunksFailed(MalformedChunk)
+          else
+            HTTP_CHUNKED.trailers(buf, e + 2, acc, budget - (e - p + 2))
+          end end end
+      end
+    ensure
+      kept: match Result
+        case ChunksRead(b, nx) then b.length = acc.length and p <= nx and nx <= buf.length
+        case _ then True
+      end
+    end
+
+end

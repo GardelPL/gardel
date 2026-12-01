@@ -24,5 +24,6 @@ representation {ANY}
   | Random(tag: NAT, count: NAT)
   | Log(level: LOG_LEVEL, text: STRING)
   | ReadEnv(tag: NAT, name: STRING)
+  | ConnectWithin(tag: NAT, host: STRING, port: NAT, millis: U64)
 
 end

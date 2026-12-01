@@ -4,8 +4,8 @@
 -- buffer again, so the answer depends on the bytes alone, never on where TCP cut them. The
 -- head ends at the first blank line. The body is framed as RFC 9112 section 6.3 says: none
 -- for the answer to a `HEAD` and for a 1xx, 204 or 304; else `Content-Length` bytes; else
--- every byte until the connection closes, which `finish` reads. Chunked transfer coding is
--- not supported. The status line may leave out its reason phrase, as `HTTP_SERIALIZER`'s do.
+-- every byte until the connection closes, which `finish` reads; or in chunks, which
+-- `HTTP_CHUNKED` reads. The status line may leave out its reason phrase, as `HTTP_SERIALIZER`'s do.
 functions HTTP_RESPONSE_PARSER
 
 feature {ANY}
@@ -44,7 +44,8 @@ feature {ANY}
 
   -- What reading `buf`, all the bytes received, promises. A reader that waits for more holds
   -- `buf`, for the same request and under the same limits. A complete response is followed
-  -- by the tail of `buf`, and its body is the bytes just before that tail.
+  -- by the tail of `buf`, and its body is the bytes just before that tail, unless it came in
+  -- chunks. Its body is never longer than the reader's limit.
   faithful(r: HTTP_RESPONSE_READER, buf: BYTES, res: HTTP_RESPONSE_PARSE_RESULT): BOOL
     do
       match res
@@ -55,9 +56,10 @@ feature {ANY}
           s.body_limit = r.body_limit
         case CompleteResponse(q, rest) then
           rest.length <= buf.length and q.body.length <= buf.length - rest.length and
+          q.body.length <= r.body_limit and
           rest.model = LIST_OPS.take(LIST_OPS.drop(buf.model, buf.length - rest.length), rest.length) and
-          q.body.model = LIST_OPS.take(
-            LIST_OPS.drop(buf.model, buf.length - rest.length - q.body.length), q.body.length)
+          (q.headers.frames_by_chunks or q.body.model = LIST_OPS.take(
+            LIST_OPS.drop(buf.model, buf.length - rest.length - q.body.length), q.body.length))
         case FailedResponse(_) then
           True
       end
@@ -171,7 +173,13 @@ feature {ANY}
       if r.answers_head or st.forbids_body then
         CompleteResponse(HTTP_CLIENT_RESPONSE.make(v, st, hs, BYTES.empty), buf.slice(start, buf.length))
       else if te then
-        if cl.is_some then FailedResponse(ConflictingFraming) else FailedResponse(UnsupportedTransferEncoding) end
+        if cl.is_some then
+          FailedResponse(ConflictingFraming)
+        else if not hs.frames_by_chunks then
+          FailedResponse(UnsupportedTransferEncoding)
+        else
+          HTTP_RESPONSE_PARSER.chunked(r, buf, v, st, hs, start, closed)
+        end end
       else
         match cl
           case Some(n) then
@@ -193,6 +201,40 @@ feature {ANY}
             end end
         end
       end end
+    ensure
+      sound: HTTP_RESPONSE_PARSER.faithful(r, buf, Result)
+      closed_ends: closed implies not Result.is_need_more
+    end
+
+
+  -- The body starts at `start` and comes in chunks, which `hs` says.
+  chunked(r: HTTP_RESPONSE_READER, buf: BYTES, v: HTTP_VERSION, st: HTTP_STATUS, hs: HTTP_HEADERS,
+          start: NAT, closed: BOOL): HTTP_RESPONSE_PARSE_RESULT
+    require
+      in_buf: start <= buf.length
+      framed: hs.frames_by_chunks
+      allowed: not st.forbids_body
+    do
+      match HTTP_CHUNKED.chunks(buf, start, BYTES.empty, r.body_limit)
+        case ChunksPartial then
+          if buf.length > r.head_limit + r.body_limit then
+            FailedResponse(BodyTooLarge)
+          else if closed then
+            FailedResponse(IncompleteResponse)
+          else
+            NeedMoreResponse(r.with_received(buf))
+          end end
+        case ChunksFailed(e) then
+          FailedResponse(e)
+        case ChunksRead(b, nx) then
+          let q = HTTP_CLIENT_RESPONSE.make(v, st, hs, b)
+          let rest = buf.slice(nx, buf.length)
+          check
+            rest_tail: rest.model = LIST_OPS.take(LIST_OPS.drop(buf.model, buf.length - rest.length), rest.length)
+            chunks: q.headers.frames_by_chunks
+          end
+          CompleteResponse(q, rest)
+      end
     ensure
       sound: HTTP_RESPONSE_PARSER.faithful(r, buf, Result)
       closed_ends: closed implies not Result.is_need_more

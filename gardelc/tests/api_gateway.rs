@@ -89,7 +89,8 @@ fn json(code: u32, body: &str) -> String {
 /// - `/todos/2`: the same, after 6 s, past the gateway's timeout;
 /// - `/todos/3`: closes with no answer;
 /// - `/todos/4`: a `404`;
-/// - `/todos/5`: never answers, and notes when the gateway closes.
+/// - `/todos/5`: never answers, and notes when the gateway closes;
+/// - `/todos/6`: a todo in chunks, written apart (Task H.14).
 fn upstream() -> (u16, Arc<Mutex<Seen>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("the upstream listens");
     let port = listener.local_addr().expect("its address").port();
@@ -117,6 +118,17 @@ fn upstream() -> (u16, Arc<Mutex<Seen>>) {
                         drop(socket.write_all(todo.as_bytes()));
                     }
                     "/todos/4" => drop(socket.write_all(json(404, r#"{"error":"not found"}"#).as_bytes())),
+                    "/todos/6" => {
+                        let body = CHUNKED_TODO.as_bytes();
+                        drop(socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"));
+                        for part in [&body[..16], &body[16..]] {
+                            thread::sleep(Duration::from_millis(50));
+                            drop(socket.write_all(format!("{:x}\r\n", part.len()).as_bytes()));
+                            drop(socket.write_all(part));
+                            drop(socket.write_all(b"\r\n"));
+                        }
+                        drop(socket.write_all(b"0\r\n\r\n"));
+                    }
                     "/todos/5" => {
                         let mut rest = Vec::new();
                         drop(socket.read_to_end(&mut rest));
@@ -130,6 +142,9 @@ fn upstream() -> (u16, Arc<Mutex<Seen>>) {
     });
     (port, seen)
 }
+
+/// The todo `/todos/6` answers, in chunks.
+const CHUNKED_TODO: &str = r#"{"done":true,"id":6,"title":"bread"}"#;
 
 /// One answer from `socket`: its head and as many body bytes as its `Content-Length` says.
 fn read_answer(socket: &mut TcpStream) -> String {
@@ -157,8 +172,15 @@ fn connect(port: u16) -> TcpStream {
 
 /// The gateway, on `port`, in front of the upstream on `up`, once it listens.
 fn gateway(dir: &Dir, port: u16, up: u16) -> Child {
+    gateway_to(dir, port, up, None)
+}
+
+/// The same, with the upstream on `host` when one is given, else on 127.0.0.1.
+fn gateway_to(dir: &Dir, port: u16, up: u16, host: Option<&str>) -> Child {
+    let mut args = vec![port.to_string(), up.to_string()];
+    args.extend(host.map(str::to_string));
     let child = Command::new(dir.0.join(format!("build/api_gateway_bin{EXE}")))
-        .args([port.to_string(), up.to_string()])
+        .args(args)
         .spawn()
         .expect("the gateway starts");
     let listening = (0..50).any(|_| {
@@ -272,6 +294,17 @@ fn api_gateway_verifies_and_waits_for_its_upstream_over_sockets() {
     assert!(heads.contains(&want), "the upstream got {heads:?}");
     assert_eq!(heads.iter().filter(|h| h.starts_with("GET /todos/3 ")).count(), 3, "the upstream got {heads:?}");
     assert_eq!(heads.len(), 8, "the upstream got {heads:?}");
+
+    // An upstream by name, which answers in chunks (Task H.14): `localhost` is looked up,
+    // where ::1 may come first and be refused, and the chunks make one body.
+    let port = free_port();
+    let _named = Killed(gateway_to(&dir, port, up, Some("localhost")));
+    let mut n = connect(port);
+    send(&mut n, "/todos/6");
+    assert_eq!(read_answer(&mut n), json(200, CHUNKED_TODO));
+    let heads = seen.lock().expect("the log").heads.clone();
+    let want = format!("GET /todos/6 HTTP/1.1\r\nHost: localhost:{up}\r\nConnection: close\r\n\r\n");
+    assert!(heads.contains(&want), "the upstream got {heads:?}");
 
     // A dead upstream: nothing listens on its port.
     let dead = free_port();

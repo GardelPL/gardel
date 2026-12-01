@@ -26926,6 +26926,44 @@ int main(void) {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// `GARDEL_LISTEN_ADDR` takes an IPv6 address (Task H.14): on `::1` the server answers
+    /// over IPv6, and over IPv6 alone.
+    #[test]
+    fn test_d7_listen_on_ipv6() {
+        // A host with no IPv6 has nothing to test here.
+        let Ok(probe) = std::net::TcpListener::bind("[::1]:0") else { return };
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let Some((dir, exe)) = c3_compile(&d7_echo_c(port), "rlisten6") else { return };
+        let mut server = Command::new(&exe)
+            .env_remove("GARDEL_EVENTS")
+            .env("GARDEL_LISTEN_ADDR", "::1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut client = None;
+        for _ in 0..500 {
+            if let Ok(s) = std::net::TcpStream::connect(("::1", port)) {
+                client = Some(s);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let Some(mut c) = client else {
+            let _ = server.kill();
+            panic!("no server on [::1]:{port}: {:?}", server.wait_with_output().unwrap());
+        };
+        c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        d7_round_trip(&mut c, b"over IPv6");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "an IPv6 listener took IPv4 too");
+        drop(c);
+        let _ = server.kill();
+        let _ = server.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_d7_listen_failures_are_events() {
         // The port is taken.
