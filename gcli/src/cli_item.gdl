@@ -1,0 +1,39 @@
+-- What a command line may hold: a flag, `--name`; an option with a value, `--name VALUE` or
+-- `--name=VALUE`; or a positional argument, taken in the order they are declared.
+module CLI_ITEM
+
+representation {ANY}
+  | Flag(name: STRING, help: STRING)
+  | Valued(name: STRING, meta: STRING, help: STRING, needed: BOOL)
+  | Positional(name: STRING, help: STRING, needed: BOOL)
+
+feature {ANY}
+
+  key: STRING
+    do
+      match Current
+        case Flag(n, _) then n
+        case Valued(n, _, _, _) then n
+        case Positional(n, _, _) then n
+      end
+    end
+
+  -- Whether a command line must give it.
+  required: BOOL
+    do
+      match Current
+        case Flag(_, _) then False
+        case Valued(_, _, _, r) then r
+        case Positional(_, _, r) then r
+      end
+    end
+
+  is_positional: BOOL
+    do
+      match Current
+        case Positional(_, _, _) then True
+        case _ then False
+      end
+    end
+
+end

@@ -134,16 +134,26 @@ feature {ANY}
       end
     end
 
+  -- The command line: the project, the compiler and the editor, each of which may be left out.
+  cli: CLI
+    do
+      CLI.make("tablon", "Checks, browses, builds and runs a Gardel project.")
+        .positional("dir", "the project's directory, . when not given")
+        .positional("gardelc", "the compiler to run, gardelc when not given")
+        .positional("editor", "the editor that opens a file, vi when not given")
+    end
+
+  -- A command line that does not fit prints the usage and stops with exit status 2.
   init(args: SEQ[STRING]): STEP[TUI[TABLON_STATE]]
     do
-      let xs = args.to_list
-      let dir = if xs.length > 0 then xs.head else "." end
-      let gardelc = if xs.length > 1 then xs.tail.head else "gardelc" end
-      let editor = if xs.length > 2 then xs.tail.tail.head else "vi" end
-      let s = TABLON_STATE.make(dir, gardelc, editor)
-      match TUI.start(s, update, view)
-        case Continue(t, cmds) then Continue(t, cmds.append(s.starting))
-        case Stop(code, cmds) then Stop(code, cmds)
+      match cli.parse(args)
+        case Error(e) then Stop(e.exit_code, LIST.empty.prepend(Print(cli.complaint(e))))
+        case Ok(a) then
+          let s = TABLON_STATE.make(a.value("dir").unwrap_or("."), a.value("gardelc").unwrap_or("gardelc"), a.value("editor").unwrap_or("vi"))
+          match TUI.start(s, update, view)
+            case Continue(t, cmds) then Continue(t, cmds.append(s.starting))
+            case Stop(code, cmds) then Stop(code, cmds)
+          end
       end
     end
 

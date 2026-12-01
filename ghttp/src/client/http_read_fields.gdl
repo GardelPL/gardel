@@ -65,6 +65,16 @@ specify {ANY}
         LIST_OPS.at(buf.model, k) = LIST_OPS.at(hs.head.serialize_line.byte_model, k - p)
     end
 
+  -- `x` and `y` are one value. `HTTP_HEADERS` has no `=` of its own, but a proof may need the
+  -- solver to see two terms as one: a call proves that they are, and then each function of
+  -- one is the same function of the other.
+  law one_value[T](x: T, y: T)
+    require
+      same: x = y
+    ensure
+      same: x = y
+    end
+
   -- One step of `reads`: the field read from the line of `hs.head` added to what the tail's
   -- lines give.
   law reads_step(buf: BYTES, pos: NAT, hs: LIST[HTTP_HEADER], acc: HTTP_HEADERS, p: NAT, e: NAT)

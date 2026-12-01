@@ -1,0 +1,26 @@
+-- Stage A of the round trip, its fourth part: the target of the line the writer writes reads
+-- back from the bytes between its two spaces.
+functions HTTP_LINE_TARGET
+
+specify {ANY}
+
+  law target(m: HTTP_METHOD, t: STRING, v: HTTP_VERSION, buf: BYTES)
+    require
+      target: HTTP_REQUEST_WRITER.target_ok(t)
+      fits: t.byte_length <= 512
+      prefix: buf.starts_with(HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8)
+    do
+      t.to_utf8.model = t.byte_model and
+      HTTP_HEAD_PARSER.visible_bytes(t.to_utf8, 0, t.byte_length) and
+      HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8.model = HTTP_REQUEST_WRITER.line_text(m, t, v).byte_model and
+      BYTES.same_items(
+        buf.slice(m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).model,
+        t.byte_model) and
+      HTTP_HEAD_PARSER.visible_from(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length) and
+      HTTP_HEAD_PARSER.target_of(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).is_ok
+    ensure
+      reads: HTTP_HEAD_PARSER.target_of(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).is_ok and
+        HTTP_HEAD_PARSER.target_of(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).get.equals(t)
+    end
+
+end

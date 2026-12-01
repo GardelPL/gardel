@@ -10585,6 +10585,13 @@ fn emit_own_boogie_parts(
                         "axiom (forall{tp_quant} x: {mod_bpl_ty} :: {{ is_{}(x) }} is_{}(x) <==> x == {}());\n",
                         v.name, v.name, v.name
                     ));
+                    // The constructor's own test holds of it. Without this ground fact no term
+                    // triggers the distinctness axioms below for two constructors with no fields,
+                    // and `Word != MoreBytes` cannot be proven. A generic one has no ground
+                    // term, and the test of a constructor with fields is part of its axiom.
+                    if m.type_params.is_empty() {
+                        out.push_str(&format!("axiom is_{}({}());\n", v.name, v.name));
+                    }
                 } else {
                     let ctor_app = if m.type_params.is_empty() {
                         ctor_call.clone()
@@ -17266,8 +17273,16 @@ fn run_boogie_verification(
 /// The Z3 seeds tried, in order, when a proof runs out of resources under the default one.
 const RETRY_SEEDS: [u32; 3] = [1, 2, 3];
 
-/// Seconds per procedure for the first try under the default seed, when other seeds follow.
+/// Seconds per procedure for the first try, which a split try follows when the solver gives up.
 const FIRST_TRY_SECS: u32 = 120;
+
+/// The seeds tried after the split try, when the solver still gives up: `RETRY_SEEDS` under
+/// the default seed, and none under a seed the user chose (`--z3-seed`, `GARDEL_Z3_SEED`),
+/// which is kept so that the run can be reproduced. The split try keeps the seed, so it is
+/// made under either.
+fn seeds_to_retry(chosen: Option<u32>) -> &'static [u32] {
+    if chosen.is_none() { &RETRY_SEEDS } else { &[] }
+}
 
 /// The solver gave up: it ran out of time or of its resource budget, or `gardelc` stopped
 /// it. This says
@@ -17281,10 +17296,10 @@ fn solver_gave_up(d: &Diagnostic) -> bool {
 /// One verification pass. Whether Z3 finds a proof within its resources can turn on its
 /// random seed: a proof that takes 2 s under one seed can run out under another, after a
 /// change that adds only declarations the proof never uses (H.0c). So when the solver gives
-/// up under the default seed, the pass runs again under each of `RETRY_SEEDS`, and the first
-/// result in which it does not give up stands. A proof under any seed is a proof, so this is
-/// sound; it costs time only where a proof did not complete. A seed the user chose
-/// (`--z3-seed`, `GARDEL_Z3_SEED`) is kept, so that run can be reproduced.
+/// up, the pass runs again with those routines split, under the same seed, and then under
+/// each of `seeds_to_retry`; the first result in which it does not give up stands. A proof
+/// under any seed, split or not, is a proof, so this is sound; it costs time only where a
+/// proof did not complete. A seed the user chose is kept, so that run can be reproduced.
 fn run_boogie_with_retries(
     m: &ModuleDecl,
     fuel_limit: usize,
@@ -17293,28 +17308,33 @@ fn run_boogie_with_retries(
     src: &str,
     input_path: &str,
 ) -> Result<Vec<Diagnostic>, String> {
-    let retrying = current_z3_seed().is_none();
     // A stuck proof may never reach its resource budget, so the first try has a shorter time
-    // limit per procedure when other seeds will follow: a proof that needs longer gets the
-    // full limit under them.
-    let first_limit = if retrying { FIRST_TRY_SECS.min(solver_backstop_secs()) } else { solver_backstop_secs() };
+    // limit per procedure: a proof that needs longer gets the full limit on the split try.
+    let first_limit = FIRST_TRY_SECS.min(solver_backstop_secs());
     let none = HashSet::new();
     let first = run_boogie_verification_once(m, fuel_limit, boogie_path, z3_path, src, input_path, first_limit, &none)?;
-    if !retrying || !first.iter().any(solver_gave_up) {
+    if !first.iter().any(solver_gave_up) {
         return Ok(first);
     }
     // The routines the solver gave up on are tried again one obligation at a time: a law whose
     // obligations each take a second can run out of resources as one condition, as ghttp's
     // `HTTP_ROUND_TRIP.request_line_reads_back` did under seeds 1 to 3 (H.9). Each later
-    // try splits every routine given up on so far.
+    // try splits every routine given up on so far. Under a chosen seed this try is the only
+    // one: with it, ghttp and its tests verify under each of seeds 0 to 3, where five of those
+    // eight runs failed without it (H.7, 2026-11-30).
     let mut split: HashSet<String> = first.iter().filter(|d| solver_gave_up(d)).map(|d| d.routine.clone()).collect();
     let again = run_boogie_verification_once(m, fuel_limit, boogie_path, z3_path, src, input_path, solver_backstop_secs(), &split)?;
     if !again.iter().any(solver_gave_up) {
-        eprintln!("      [seed] `{}` ran out of resources under Z3's default seed, and completed with its obligations split", m.name);
+        eprintln!("      [seed] `{}` ran out of resources as one condition, and completed with its obligations split", m.name);
         return Ok(again);
     }
+    let seeds = seeds_to_retry(current_z3_seed());
+    if seeds.is_empty() {
+        eprintln!("      [seed] `{}`: the solver gave up under the chosen seed, also with its obligations split", m.name);
+        return Ok(first);
+    }
     split.extend(again.iter().filter(|d| solver_gave_up(d)).map(|d| d.routine.clone()));
-    for seed in RETRY_SEEDS {
+    for &seed in seeds {
         let again = with_z3_seed(Some(seed), || {
             run_boogie_verification_once(m, fuel_limit, boogie_path, z3_path, src, input_path, solver_backstop_secs(), &split)
         })?;
@@ -23633,6 +23653,15 @@ mod tests {
         )));
         assert!(!solver_gave_up(&d("Phase 3 Boogie (Verification Incomplete)", "Boogie did not report a clean result: parse error")));
         assert!(!solver_gave_up(&d("Phase 3 Boogie (Postcondition Violation)", "failed")));
+    }
+
+    /// A seed the user chose is kept: no other seed is tried after the split try, which keeps
+    /// the seed and so is made under either.
+    #[test]
+    fn a_chosen_seed_is_kept_on_retry() {
+        assert_eq!(seeds_to_retry(None), &RETRY_SEEDS);
+        assert!(seeds_to_retry(Some(0)).is_empty());
+        assert!(seeds_to_retry(Some(7)).is_empty());
     }
 
     #[test]

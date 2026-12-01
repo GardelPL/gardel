@@ -5,3 +5,4 @@ version = "0.1.0"
 [dependencies]
 gtui = { path = "../../gtui" }
 gjson = { path = "../../gjson" }
+gcli = { path = "../../gcli" }

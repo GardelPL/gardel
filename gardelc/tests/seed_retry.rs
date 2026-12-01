@@ -1,6 +1,6 @@
-//! A module on which the solver gives up under Z3's default seed is verified again under
-//! seeds 1, 2 and 3 (H.0c), unless the run fixed a seed. A run that still gives up is
-//! reported as unproven, as before.
+//! A module on which the solver gives up is verified again with the routines it gave up on
+//! split, under the same seed, then under seeds 1, 2 and 3 (H.0c), unless the run fixed a
+//! seed. A run that still gives up is reported as unproven, as before.
 
 use std::fs;
 use std::path::PathBuf;
@@ -60,8 +60,9 @@ end
 ";
 
 /// With a budget of one unit, Z3 gives up under every seed: the module is tried under the
-/// default seed and seeds 1 to 3, and reported as unproven. With `--z3-seed`, it is tried
-/// under that seed alone. With the default budget it is proven at once, and not retried.
+/// default seed, split, and under seeds 1 to 3, and reported as unproven. With `--z3-seed`,
+/// it is tried under that seed alone, split too (H.7). With the default budget it is proven
+/// at once, and not retried.
 #[test]
 fn a_module_the_solver_gives_up_on_is_tried_under_other_seeds() {
     let p = Project::new("work", WORK);
@@ -74,7 +75,8 @@ fn a_module_the_solver_gives_up_on_is_tried_under_other_seeds() {
     let fixed = p.check(&["--z3-rlimit", "1", "--z3-seed", "7"]);
     let text = all(&fixed);
     assert!(!fixed.status.success(), "{text}");
-    assert!(!text.contains("[seed]"), "a fixed seed is not varied:\n{text}");
+    assert!(text.contains("[seed] `WORK`: the solver gave up under the chosen seed, also with its obligations split"), "{text}");
+    assert!(!text.contains("seeds 1, 2 and 3") && !text.contains("under seed "), "a fixed seed is not varied:\n{text}");
 
     let proven = p.check(&[]);
     let text = all(&proven);

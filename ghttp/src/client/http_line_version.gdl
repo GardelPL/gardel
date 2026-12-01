@@ -1,0 +1,27 @@
+-- Stage A of the round trip, its fifth part: the version of the line the writer writes reads
+-- back from the bytes after its second space.
+functions HTTP_LINE_VERSION
+
+specify {ANY}
+
+  law version(m: HTTP_METHOD, t: STRING, v: HTTP_VERSION, buf: BYTES)
+    require
+      target: HTTP_REQUEST_WRITER.target_ok(t)
+      fits: t.byte_length <= 512
+      prefix: buf.starts_with(HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8)
+    do
+      HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8.model = HTTP_REQUEST_WRITER.line_text(m, t, v).byte_model and
+      BYTES.same_items(
+        buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10).model,
+        v.to_string.byte_model) and
+      HTTP_HEAD_PARSER.version_reads_back(v,
+        buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10))
+    ensure
+      reads: match HTTP_HEAD_PARSER.version_of(
+          buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10))
+        case Ok(x) then x = v
+        case Error(_) then False
+      end
+    end
+
+end

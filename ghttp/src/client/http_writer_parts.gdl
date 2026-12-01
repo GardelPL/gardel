@@ -38,4 +38,24 @@ specify {ANY}
       framing: HTTP_HEAD_PARTS.framing_part(HTTP_REQUEST_WRITER.length_line(req).byte_model)
     end
 
+  -- The head is its parts, and its field lines and framing line each end with a line break:
+  -- what `HTTP_HEAD_WHOLE.blank` needs. Apart from `HTTP_WRITER_HEAD.head_blank`, which
+  -- took 2 s or 110 s by the solver's seed with it in one condition (H.7).
+  law blank(req: HTTP_REQUEST)
+    require
+      sendable: HTTP_REQUEST_WRITER.sendable(req)
+    do
+      HTTP_REQUEST_WRITER.target_ok(req.target) and
+      HTTP_REQUEST_WRITER.fields_ok(req.headers.fields) and
+      req.headers.fields.length <= 64 and
+      HTTP_WRITER_FIELDS.fields_ends(req.headers.fields)
+    ensure
+      whole: HTTP_REQUEST_WRITER.head_text(req).byte_model =
+        HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.append(LIST.empty.prepend(10).prepend(13)).append(HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model).append(HTTP_REQUEST_WRITER.length_line(req).byte_model).append(LIST.empty.prepend(10).prepend(13))
+      fields_ends: HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length > 0 implies
+        (HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length >= 2 and LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model, HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length - 2) = 13 and LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model, HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length - 1) = 10)
+      length_ends: HTTP_REQUEST_WRITER.length_line(req).byte_model.length > 0 implies
+        (HTTP_REQUEST_WRITER.length_line(req).byte_model.length >= 2 and LIST_OPS.at(HTTP_REQUEST_WRITER.length_line(req).byte_model, HTTP_REQUEST_WRITER.length_line(req).byte_model.length - 2) = 13 and LIST_OPS.at(HTTP_REQUEST_WRITER.length_line(req).byte_model, HTTP_REQUEST_WRITER.length_line(req).byte_model.length - 1) = 10)
+    end
+
 end

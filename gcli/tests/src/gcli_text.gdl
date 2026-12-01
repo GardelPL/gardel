@@ -1,0 +1,89 @@
+-- What `CLI.parse` makes of a case's command line, as one line of text.
+--
+-- The declaration is `copy`'s: `--to DIR`, which must be given, `--mode M`, `--verbose`, and
+-- the positional arguments `<from>`, which must be given, and `<count>`. A case is the
+-- arguments split at each space, `~` for none, and gives
+--
+--   to=DIR from=X mode=M|- count=N|- verbose|quiet
+--
+-- or `error` and what was wrong. `usage` gives the help text, and `complaint ARGS` the exit
+-- status and what `copy` prints for a command line it refuses.
+functions GCLI_TEXT
+
+feature {ANY}
+
+  cli: CLI
+    do
+      CLI.make("copy", "Copies a file into a directory.")
+        .required("to", "DIR", "the directory to copy into")
+        .option("mode", "M", "the mode of the copy")
+        .flag("verbose", "say what is copied")
+        .required_positional("from", "the file to copy")
+        .positional("count", "how many copies")
+    ensure
+      to: Result.needs("to")
+      from: Result.needs("from")
+    end
+
+  join(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length <= 100000000 and b.byte_length <= 100000000 then a.concat(b) else a end
+    end
+
+  shown(v: OPTION[STRING]): STRING
+    do
+      match v
+        case Some(t) then t
+        case None then "-"
+      end
+    end
+
+  -- The words of `line` as a command line's arguments.
+  args(line: STRING): LIST[STRING]
+    do
+      if line.equals("~") then LIST.empty else line.split(' ') end
+    end
+
+  -- `s` with each line feed shown as `|`.
+  one_line(s: STRING): STRING
+    do
+      let parts = s.split('\n')
+      if TEXT_FORMAT.join_fits(parts, "|") then TEXT_FORMAT.join(parts, "|") else s end
+    end
+
+  -- What `copy` prints and its exit status, for a command line it refuses.
+  complaint(line: STRING): STRING
+    do
+      let c = cli
+      match c.parse_list(args(line))
+        case Error(e) then join(join(NUMBER_TEXT.nat_to_text(e.exit_code), " "), one_line(c.complaint(e)))
+        case Ok(_) then "accepted"
+      end
+    end
+
+  got(line: STRING): STRING
+    do
+      if line.equals("usage") then
+        one_line(cli.usage)
+      else if line.equals("usage of nothing") then
+        one_line(CLI.make("x", "Does x.").usage)
+      else if line.starts_with("complaint ") then
+        complaint(line.slice(10, line.code_point_count))
+      else
+        parsed(line)
+      end end end
+    end
+
+  parsed(line: STRING): STRING
+    do
+      let c = cli
+      match c.parse_list(args(line))
+        case Error(e) then join("error ", e.describe)
+        case Ok(a) then
+          let s1 = join(join("to=", a.get("to")), join(" from=", a.get("from")))
+          let s2 = join(join(" mode=", shown(a.value("mode"))), join(" count=", shown(a.value("count"))))
+          join(join(s1, s2), if a.flag("verbose") then " verbose" else " quiet" end)
+      end
+    end
+
+end

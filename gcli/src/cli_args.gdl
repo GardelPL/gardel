@@ -1,0 +1,67 @@
+-- A command line read by `CLI.parse`: a value for every option and positional argument that
+-- must be given, so a client reads one with `get` and no `OPTION`.
+module CLI_ARGS
+
+representation {NONE}
+  list: LIST[CLI_ITEM]
+  vals: LIST[CLI_VALUE]
+  set: LIST[STRING]
+
+invariant
+  complete: CLI_ITEMS.complete(list, vals)
+
+create {ANY}
+
+  make(items: LIST[CLI_ITEM], vs: LIST[CLI_VALUE], flags: LIST[STRING]): CLI_ARGS
+    require
+      complete: CLI_ITEMS.complete(items, vs)
+    do
+      { list = items, vals = vs, set = flags }
+    end
+
+feature {ANY}
+
+  -- Whether the declaration says `k` must be given.
+  needs(k: STRING): BOOL
+    do
+      CLI_ITEMS.needs(Current.list, k)
+    end
+
+  -- The value of the option or positional argument `k`, which must be given.
+  get(k: STRING): STRING
+    require
+      needed: Current.needs(k)
+    do
+      check
+        had: CLI_ITEMS.had(Current.list, Current.vals, k)
+      end
+      match CLI_VALUES.find(Current.vals, k)
+        case Some(v) then v
+        case None then ""
+      end
+    ensure
+      given: Current.value(k).is_some and Current.value(k).get.equals(Result)
+    end
+
+  -- The value of the option or positional argument `k`, if the line gave one.
+  value(k: STRING): OPTION[STRING]
+    do
+      if Current.needs(k) then
+        check
+          had: CLI_ITEMS.had(Current.list, Current.vals, k)
+        end
+        CLI_VALUES.find(Current.vals, k)
+      else
+        CLI_VALUES.find(Current.vals, k)
+      end
+    ensure
+      needed: Current.needs(k) implies Result.is_some
+    end
+
+  -- Whether the line gave the flag `k`.
+  flag(k: STRING): BOOL
+    do
+      CLI_VALUES.holds(Current.set, k)
+    end
+
+end

@@ -108,13 +108,24 @@ feature {ANY}
       end
     end
 
+  -- The command line: the port, which may be left out.
+  cli: CLI
+    do
+      CLI.make("todo_api", "A to-do list served over HTTP, on /todos.")
+        .positional("port", "the port to listen on; TODO_API_PORT, or 8091, when not given")
+    end
+
   -- A port given as an argument is used at once; else the port is read from `TODO_API_PORT`.
+  -- A command line that does not fit prints the usage and stops with exit status 2.
   init(args: SEQ[STRING]): STEP[TODO_APP]
     do
-      if args.length > 0 then
-        serving(REST_SERVER.start(args, 8091, routes, TODO_STORE.empty))
-      else
-        Continue(Starting, LIST.empty.prepend(ReadEnv(1, "TODO_API_PORT")))
+      match cli.parse(args)
+        case Error(e) then Stop(e.exit_code, LIST.empty.prepend(Print(cli.complaint(e))))
+        case Ok(a) then
+          match a.value("port")
+            case Some(p) then serving(REST_SERVER.start_from(Some(p), 8091, routes, TODO_STORE.empty))
+            case None then Continue(Starting, LIST.empty.prepend(ReadEnv(1, "TODO_API_PORT")))
+          end
       end
     end
 

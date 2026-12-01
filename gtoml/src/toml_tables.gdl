@@ -1,0 +1,32 @@
+-- Whether a list of tables, newest first, holds a name, and whether its names are distinct.
+functions TOML_TABLES
+
+feature {ANY}
+
+  has(ts: LIST[TOML_TABLE], name: STRING): BOOL
+    variant
+      ts.length
+    do
+      if ts.length = 0 then False else ts.head.name.equals(name) or TOML_TABLES.has(ts.tail, name) end
+    end
+
+  named(ts: LIST[TOML_TABLE], name: STRING): OPTION[TOML_TABLE]
+    variant
+      ts.length
+    do
+      if ts.length = 0 then None else if ts.head.name.equals(name) then Some(ts.head) else TOML_TABLES.named(ts.tail, name) end end
+    ensure
+      found: Result.is_some = TOML_TABLES.has(ts, name)
+      named: Result.is_some implies Result.get.name.equals(name)
+    end
+
+specify {ANY}
+
+  distinct(ts: LIST[TOML_TABLE]): BOOL
+    variant
+      ts.length
+    do
+      if ts.length = 0 then True else not TOML_TABLES.has(ts.tail, ts.head.name) and TOML_TABLES.distinct(ts.tail) end
+    end
+
+end

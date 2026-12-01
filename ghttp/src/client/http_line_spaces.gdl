@@ -1,0 +1,31 @@
+-- Stage A of the round trip (`HTTP_ROUND_TRIP.request_line_reads_back`), its first part: in
+-- bytes that start with the request line the writer writes, where its two spaces are, and
+-- that the method and the target hold none. Each part of stage A is a law of its own module,
+-- so that its proof sees only the facts it needs (stage A whole took up to 31 million
+-- resources, though each of its steps took about 1 million).
+functions HTTP_LINE_SPACES
+
+specify {ANY}
+
+  law spaces(m: HTTP_METHOD, t: STRING, v: HTTP_VERSION, buf: BYTES)
+    require
+      target: HTTP_REQUEST_WRITER.target_ok(t)
+      fits: t.byte_length <= 512
+      prefix: buf.starts_with(HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8)
+    do
+      HTTP_METHOD.wire_no_space(m) and
+      t.to_utf8.model = t.byte_model and
+      HTTP_HEAD_PARSER.visible_bytes(t.to_utf8, 0, t.byte_length) and
+      HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8.model = HTTP_REQUEST_WRITER.line_text(m, t, v).byte_model and
+      LIST_OPS.at(buf.model, m.to_string.byte_length) = 32 and
+      LIST_OPS.at(buf.model, m.to_string.byte_length + 1 + t.byte_length) = 32
+    ensure
+      long: m.to_string.byte_length + t.byte_length + 10 <= buf.length
+      first: LIST_OPS.at(buf.model, m.to_string.byte_length) = 32
+      second: LIST_OPS.at(buf.model, m.to_string.byte_length + 1 + t.byte_length) = 32
+      method_no_space: forall k: NAT. k < m.to_string.byte_length implies LIST_OPS.at(buf.model, k) != 32
+      target_no_space: forall k: NAT. (m.to_string.byte_length + 1 <= k and
+        k < m.to_string.byte_length + 1 + t.byte_length) implies LIST_OPS.at(buf.model, k) != 32
+    end
+
+end

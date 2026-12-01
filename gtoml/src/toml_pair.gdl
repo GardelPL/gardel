@@ -1,0 +1,18 @@
+-- An entry of a table in line: a key and its string.
+module TOML_PAIR
+
+representation {ANY}
+  key: STRING
+  text: STRING
+
+create {ANY}
+
+  make(k: STRING, t: STRING): TOML_PAIR
+    do
+      { key = k, text = t }
+    ensure
+      key_kept: Result.key.equals(k)
+      text_kept: Result.text.equals(t)
+    end
+
+end

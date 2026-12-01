@@ -2,7 +2,8 @@
 -- request reads back as itself. Proven in stages, as `gjson` did for its round trip:
 --
 -- * A, `request_line_reads_back`: the line the writer writes parses to the same method,
---   target and version.
+--   target and version. Its parts are proven in `HTTP_LINE_SPACES`, `HTTP_LINE_CURSOR`,
+--   `HTTP_LINE_METHOD`, `HTTP_LINE_TARGET` and `HTTP_LINE_VERSION`.
 -- * B, `body_reads_back`: after a head that declares the body's length, the framing gives
 --   the same body and nothing after it.
 -- * C, `line_end_found` and `head_end_found`: in bytes that start with the writer's head,
@@ -31,32 +32,10 @@ specify {ANY}
       fits: t.byte_length <= 512
       prefix: buf.starts_with(HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8)
     do
-      HTTP_METHOD.wire_no_space(m) and
-      t.to_utf8.model = t.byte_model and
-      HTTP_HEAD_PARSER.visible_bytes(t.to_utf8, 0, t.byte_length) and
-      HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8.model = HTTP_REQUEST_WRITER.line_text(m, t, v).byte_model and
-      -- The two spaces.
-      LIST_OPS.at(buf.model, m.to_string.byte_length) = 32 and
-      LIST_OPS.at(buf.model, m.to_string.byte_length + 1 + t.byte_length) = 32 and
-      -- The method, the target and the version, each read back from its slice.
-      BYTES.same_items(buf.slice(0, m.to_string.byte_length).model, m.to_string.byte_model) and
-      HTTP_HEAD_PARSER.method_reads_back(m, buf.slice(0, m.to_string.byte_length)) and
-      BYTES.same_items(
-        buf.slice(m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).model,
-        t.byte_model) and
-      HTTP_HEAD_PARSER.visible_from(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length) and
-      BYTES.same_items(
-        buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10).model,
-        v.to_string.byte_model) and
-      HTTP_HEAD_PARSER.version_reads_back(v,
-        buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10)) and
-      -- What `request_line` finds on the way.
-      buf.index_of_byte(32, 0).is_some and
-      buf.index_of_byte(32, 0).get = m.to_string.byte_length and
-      buf.index_of_byte(32, m.to_string.byte_length + 1).is_some and
-      buf.index_of_byte(32, m.to_string.byte_length + 1).get = m.to_string.byte_length + 1 + t.byte_length and
-      HTTP_HEAD_PARSER.target_of(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).is_ok and
-      HTTP_HEAD_PARSER.target_of(buf, m.to_string.byte_length + 1, m.to_string.byte_length + 1 + t.byte_length).get.equals(t)
+      HTTP_LINE_CURSOR.words(m, t, v, buf) and
+      HTTP_LINE_METHOD.method(m, t, v, buf) and
+      HTTP_LINE_TARGET.target(m, t, v, buf) and
+      HTTP_LINE_VERSION.version(m, t, v, buf)
     ensure
       reads: match HTTP_HEAD_PARSER.request_line(buf, HTTP_REQUEST_WRITER.line_text(m, t, v).byte_length)
         case Ok(q) then q.method = m and q.target.equals(t) and q.version = v

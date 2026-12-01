@@ -1,0 +1,29 @@
+-- Stage A of the round trip, its second part: where `HTTP_HEAD_PARSER.request_line`'s cursor
+-- finds the two spaces of the line the writer writes (see `HTTP_LINE_SPACES`).
+functions HTTP_LINE_CURSOR
+
+specify {ANY}
+
+  law words(m: HTTP_METHOD, t: STRING, v: HTTP_VERSION, buf: BYTES)
+    require
+      target: HTTP_REQUEST_WRITER.target_ok(t)
+      fits: t.byte_length <= 512
+      prefix: buf.starts_with(HTTP_REQUEST_WRITER.line_text(m, t, v).to_utf8)
+    do
+      HTTP_LINE_SPACES.spaces(m, t, v, buf) and
+      CURSOR.start(buf).input.model = buf.model and
+      CURSOR.start(buf).offset = 0 and
+      HTTP_HEAD_PARSER.word_ends_at(CURSOR.start(buf), m.to_string.byte_length) and
+      HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).advance(1).offset = m.to_string.byte_length + 1 and
+      HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).advance(1).input.model = buf.model and
+      HTTP_HEAD_PARSER.word_ends_at(HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).advance(1),
+        m.to_string.byte_length + 1 + t.byte_length)
+    ensure
+      method_end: HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).offset = m.to_string.byte_length
+      target_start: HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).advance(1).offset = m.to_string.byte_length + 1 and
+        HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).advance(1).input.model = buf.model
+      target_end: HTTP_HEAD_PARSER.word_end(HTTP_HEAD_PARSER.word_end(CURSOR.start(buf)).advance(1)).offset =
+        m.to_string.byte_length + 1 + t.byte_length
+    end
+
+end

@@ -1,0 +1,43 @@
+-- Looking up the values a command line gave, by key.
+functions CLI_VALUES
+
+feature {ANY}
+
+  has(vs: LIST[CLI_VALUE], k: STRING): BOOL
+    variant
+      vs.length
+    do
+      if vs.length = 0 then False else vs.head.key.equals(k) or CLI_VALUES.has(vs.tail, k) end
+    end
+
+  find(vs: LIST[CLI_VALUE], k: STRING): OPTION[STRING]
+    variant
+      vs.length
+    do
+      if vs.length = 0 then None else if vs.head.key.equals(k) then Some(vs.head.text) else CLI_VALUES.find(vs.tail, k) end end
+    ensure
+      found: Result.is_some = CLI_VALUES.has(vs, k)
+    end
+
+  -- Two equal keys are both held, or neither.
+  same(vs: LIST[CLI_VALUE], a: STRING, b: STRING): BOOL
+    require
+      equal: a.equals(b)
+    variant
+      vs.length
+    do
+      if vs.length = 0 then True else CLI_VALUES.same(vs.tail, a, b) end
+    ensure
+      holds: Result
+      same: CLI_VALUES.has(vs, a) = CLI_VALUES.has(vs, b)
+    end
+
+  -- Whether `xs` holds `k`.
+  holds(xs: LIST[STRING], k: STRING): BOOL
+    variant
+      xs.length
+    do
+      if xs.length = 0 then False else xs.head.equals(k) or CLI_VALUES.holds(xs.tail, k) end
+    end
+
+end

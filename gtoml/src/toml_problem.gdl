@@ -1,0 +1,62 @@
+-- What was wrong where a TOML text was refused.
+module TOML_PROBLEM satisfies CANONICAL_EQ
+
+representation {ANY}
+  -- The text is larger than `TOML.max_input` bytes.
+  | TooLarge
+  -- The text is not well-formed UTF-8.
+  | NotUtf8
+  -- A control character in a comment or a string, other than a tab.
+  | ControlCharacter
+  -- A backslash in a string followed by something that is not an escape.
+  | BadEscape
+  -- A `\u` or `\U` escape of a surrogate, or of a number past U+10FFFF.
+  | BadScalar
+  -- A string with no closing quote on its line.
+  | UnclosedString
+  -- No key where one must be: a bare key is letters, digits, `_` and `-`.
+  | ExpectedKey
+  -- No `=` after a key.
+  | ExpectedEquals
+  -- A value outside the subset: only a string and a table in line of strings are read.
+  | ExpectedValue
+  -- Something other than a comment after a header or a value, before the end of the line.
+  | ExpectedEnd
+  -- No `]` after a table's name.
+  | ExpectedBracket
+  -- No `,` or `}` after an entry of a table in line.
+  | ExpectedBrace
+  -- A key that its table already has.
+  | DuplicateKey
+  -- A table that the text has already.
+  | DuplicateTable
+  -- A key before the first table's header.
+  | KeyOutsideTable
+
+feature {ANY}
+
+  -- What went wrong, in a few words.
+  describe: STRING
+    do
+      match Current
+        case TooLarge then "the text is too large"
+        case NotUtf8 then "the text is not UTF-8"
+        case ControlCharacter then "a control character"
+        case BadEscape then "a bad escape"
+        case BadScalar then "an escape that is not a Unicode scalar"
+        case UnclosedString then "a string with no closing quote"
+        case ExpectedKey then "expected a key"
+        case ExpectedEquals then "expected '='"
+        case ExpectedValue then "expected a string or a table in line"
+        case ExpectedEnd then "expected the end of the line"
+        case ExpectedBracket then "expected ']'"
+        case ExpectedBrace then "expected ',' or '}'"
+        case DuplicateKey then "a duplicate key"
+        case DuplicateTable then "a duplicate table"
+        case KeyOutsideTable then "a key before any table"
+      end
+    ensure
+      short: Result.byte_length <= 64
+    end
+
+end

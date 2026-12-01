@@ -1,0 +1,130 @@
+-- How fast `gjson` parses a document just under its 4 MiB limit (H.7: before and after
+-- `gjson` reads with `gparse`). `run.sh` times it:
+--
+--   gjson_parse_bench <kind> <rounds>
+--
+-- builds one document of `kind` (`items`, `chars`, `escapes` or `records`), parses it
+-- `rounds` times, and prints its size and the values counted, summed over the rounds. A run
+-- of 0 rounds builds the document only, so the time of a parse is the difference. The exit
+-- status is 0 when every parse succeeds, 1 when one fails, and 2 for a bad argument.
+program GJSON_PARSE_BENCH
+
+feature {ANY}
+
+  -- The `i`-th of `xs`, or "" past its end.
+  arg(xs: LIST[STRING], i: NAT): STRING
+    variant
+      i
+    do
+      if xs.length = 0 then
+        ""
+      else if i = 0 then
+        xs.head
+      else
+        arg(xs.tail, i - 1)
+      end end
+    end
+
+  -- `n` copies of `part`, after `out`, while they fit in 4,000,000 bytes.
+  repeat(part: BYTES, n: NAT, out: BYTES_BUILDER): BYTES_BUILDER
+    variant
+      n
+    do
+      if n = 0 or part.length > 4000000 or out.length > 4000000 - part.length then
+        out
+      else
+        repeat(part, n - 1, out.add(part))
+      end
+    end
+
+  -- `out` then `s`, or `out` alone if that would not fit.
+  add(out: BYTES_BUILDER, s: STRING): BYTES_BUILDER
+    do
+      if out.length <= 100000000 and s.byte_length <= 100000000 then out.add_text(s) else out end
+    end
+
+  -- The records `i` to `n - 1`, each after a comma, after `out`, while they fit.
+  records(i: NAT, n: NAT, out: BYTES_BUILDER): BYTES_BUILDER
+    variant
+      n - i
+    do
+      if i >= n or out.length > 4000000 then
+        out
+      else
+        let id = NUMBER_TEXT.nat_to_text(i)
+        let r1 = add(add(add(out, ",{\"id\":"), id), ",\"name\":\"item ")
+        let r2 = add(add(r1, id), "\",\"tags\":[\"a\",\"b\\u00e9\"],\"ok\":true,\"price\":12.5,\"note\":null}")
+        records(i + 1, n, r2)
+      end
+    end
+
+  -- The document of `kind`, or nothing for another kind.
+  document(kind: STRING): BYTES
+    do
+      let b = BYTES_BUILDER.empty
+      if kind.equals("items") then
+        add(repeat(",0".to_utf8, 1999990, add(b, "[0")), "]").to_bytes
+      else if kind.equals("chars") then
+        add(repeat("a".to_utf8, 3999990, add(b, "\"")), "\"").to_bytes
+      else if kind.equals("escapes") then
+        add(repeat("\\n\\u00e9".to_utf8, 499990, add(b, "\"")), "\"").to_bytes
+      else if kind.equals("records") then
+        add(records(1, 40000, add(b, "[{\"id\":0}")), "]").to_bytes
+      else
+        b.to_bytes
+      end end end end
+    end
+
+  -- The values counted in `rounds` parses of `doc`, after `total`, or `None` if one fails.
+  parse_rounds(doc: BYTES, rounds: NAT, total: NAT): OPTION[NAT]
+    require
+      small: total <= 1000000000000
+    variant
+      rounds
+    do
+      if rounds = 0 or total > 1000000000000 - 1000000000 then
+        Some(total)
+      else
+        match JSON.parse(doc)
+          case Ok(v) then
+            if v.count <= 1000000000 then parse_rounds(doc, rounds - 1, total + v.count) else Some(total) end
+          case Error(_) then None
+        end
+      end
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      let xs = args.to_list
+      let kind = arg(xs, 0)
+      let doc = document(kind)
+      match NUMBER_TEXT.parse_nat(arg(xs, 1))
+        case Ok(rounds) then
+          if doc.length = 0 or rounds > 1000 then
+            with IO
+              IO.print_line("usage: gjson_parse_bench <items|chars|escapes|records> <rounds, at most 1000>")
+              IO.exit(2)
+            end
+          else
+            match parse_rounds(doc, rounds, 0)
+              case Some(total) then
+                with IO
+                  IO.print_line(kind.concat(" bytes ").concat(NUMBER_TEXT.nat_to_text(doc.length)).concat(" counted ").concat(NUMBER_TEXT.nat_to_text(total)))
+                  IO.exit(0)
+                end
+              case None then
+                with IO
+                  IO.print_line(kind.concat(": the document does not parse"))
+                  IO.exit(1)
+                end
+            end
+          end
+        case Error(_) then
+          with IO
+            IO.print_line("usage: gjson_parse_bench <items|chars|escapes|records> <rounds, at most 1000>")
+            IO.exit(2)
+          end
+      end
+    end
+
+end

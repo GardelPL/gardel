@@ -34,10 +34,7 @@ specify {ANY}
     require
       sendable: HTTP_REQUEST_WRITER.sendable(req)
     do
-      HTTP_REQUEST_WRITER.target_ok(req.target) and
-      HTTP_REQUEST_WRITER.fields_ok(req.headers.fields) and
-      req.headers.fields.length <= 64 and
-      HTTP_WRITER_FIELDS.fields_ends(req.headers.fields) and
+      HTTP_WRITER_PARTS.blank(req) and
       HTTP_HEAD_WHOLE.blank(
         HTTP_REQUEST_WRITER.head_text(req).byte_model,
         HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model,

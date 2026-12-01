@@ -1,6 +1,8 @@
 -- Stage D of the round trip: `HTTP_READ_FIELDS.reads` of `hs` is that of its tail with the
 -- field read from the line of `hs.head` added, at `p`, its line break at `e`. Stated as the
 -- same outcome of `HTTP_HEAD_PARSER.fields` from any `q`, as `HTTP_HEADERS` has no `=`.
+-- The proof names the step as one value (`HTTP_READ_FIELDS.one_value`): without it, the
+-- solver ran out of resources under three seeds of six.
 functions HTTP_READS_ADD
 
 specify {ANY}
@@ -18,7 +20,10 @@ specify {ANY}
       read: HTTP_HEAD_PARSER.field_at(buf, p, e).is_ok
     do
       HTTP_REQUEST_WRITER.fields_text(hs.tail).byte_length = HTTP_REQUEST_WRITER.fields_text(hs.tail).byte_model.length and
-      hs.head.serialize_line.byte_length = hs.head.serialize_line.byte_model.length
+      hs.head.serialize_line.byte_length = hs.head.serialize_line.byte_model.length and
+      -- One step of `reads`, as one value: each conclusion is then the same call on it.
+      HTTP_READ_FIELDS.one_value(HTTP_READ_FIELDS.reads(buf, pos, hs, acc),
+        HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get))
     ensure
       same_ok: HTTP_READ_FIELD.outcome_ok(HTTP_HEAD_PARSER.fields(buf, q, he,
           HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =

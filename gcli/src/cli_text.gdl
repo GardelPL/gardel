@@ -1,0 +1,28 @@
+-- Text joined from parts, for messages and the usage text.
+functions CLI_TEXT
+
+feature {ANY}
+
+  -- The parts one after another, or "" if they would not fit in a string.
+  cat(parts: LIST[STRING]): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, "") then TEXT_FORMAT.join(parts, "") else "" end
+    end
+
+  -- The lines, each ended by a line feed but the last.
+  lines(ls: LIST[STRING]): STRING
+    do
+      if TEXT_FORMAT.join_fits(ls, "\n") then TEXT_FORMAT.join(ls, "\n") else "" end
+    end
+
+  two(a: STRING, b: STRING): STRING
+    do
+      CLI_TEXT.cat(LIST.empty.prepend(b).prepend(a))
+    end
+
+  three(a: STRING, b: STRING, c: STRING): STRING
+    do
+      CLI_TEXT.cat(LIST.empty.prepend(c).prepend(b).prepend(a))
+    end
+
+end

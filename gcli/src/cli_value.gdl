@@ -1,0 +1,17 @@
+-- The text a command line gave an option or a positional argument.
+module CLI_VALUE
+
+representation {ANY}
+  key: STRING
+  text: STRING
+
+create {ANY}
+
+  make(k: STRING, t: STRING): CLI_VALUE
+    do
+      { key = k, text = t }
+    ensure
+      key_kept: Result.key.equals(k)
+    end
+
+end

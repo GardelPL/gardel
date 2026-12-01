@@ -1,0 +1,41 @@
+-- Why a TOML text was refused: the offset where the reader stopped, and what was wrong there.
+module TOML_ERROR
+
+representation {ANY}
+  at: NAT
+  what: TOML_PROBLEM
+
+create {ANY}
+
+  make(offset: NAT, problem: TOML_PROBLEM): TOML_ERROR
+    do
+      { at = offset, what = problem }
+    ensure
+      offset_kept: Result.offset = offset
+      problem_kept: Result.problem = problem
+    end
+
+  -- An error at the cursor's offset.
+  here(c: CURSOR, problem: TOML_PROBLEM): TOML_ERROR
+    do
+      { at = c.offset, what = problem }
+    ensure
+      offset_kept: Result.offset = c.offset
+      within: Result.offset <= c.input.length
+      problem_kept: Result.problem = problem
+    end
+
+feature {ANY}
+
+  -- The byte offset from the start of the text.
+  offset: NAT
+    do
+      Current.at
+    end
+
+  problem: TOML_PROBLEM
+    do
+      Current.what
+    end
+
+end
