@@ -1,0 +1,174 @@
+-- What `glimit` makes of a case's input, as one line. An input is a command and its words:
+--
+--   limit B R L OP...       a `RATE_LIMITER` of burst B, rate R and limit L; each OP is a key,
+--                           which asks to take one of its tokens (`+` granted, `-` refused),
+--                           or `|`, a refill (`|`); then `size N`
+--   retry N BASE CAP        the `backoff` before each attempt a `RETRY` allows, then `end`
+--   delay N BASE CAP F HEX  the `delay` after F attempts, with the noise bytes HEX (`-`: none)
+--   breaker T P OP...       a `CIRCUIT_BREAKER` of threshold T and pause P; each OP is
+--                           `call@t` (`+` let through, `-` refused), `ok`, or `fail@t`, which
+--                           show the state after them: `closed:F`, `open:U`, `half` or `trying`
+--
+-- Numbers out of a type's range give `none`.
+functions GLIMIT_TEXT
+
+feature {ANY}
+
+  join(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length <= 100000000 and b.byte_length <= 100000000 then a.concat(b) else a end
+    end
+
+  -- `a`, a space and `b`; or `b` when `a` is empty.
+  then_word(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length = 0 then b else join(join(a, " "), b) end
+    end
+
+  word(words: LIST[STRING], i: NAT): STRING
+    do
+      if i < words.length then LIST_OPS.at(words, i) else "" end
+    end
+
+  nat(s: STRING): NAT
+    do
+      match NUMBER_TEXT.parse_nat(s)
+        case Ok(n) then n
+        case Error(_) then 0
+      end
+    end
+
+  -- The words of `ws` from `i` on.
+  from(ws: LIST[STRING], i: NAT): LIST[STRING]
+    variant
+      i
+    do
+      if i = 0 or ws.length = 0 then ws else from(ws.tail, i - 1) end
+    end
+
+  -- `limit`'s operations.
+  limiting(l: RATE_LIMITER[STRING], ops: LIST[STRING], out: STRING): STRING
+    variant
+      ops.length
+    do
+      if ops.length = 0 then
+        then_word(out, join("size ", NUMBER_TEXT.nat_to_text(l.size)))
+      else if ops.head.equals("|") then
+        limiting(l.refill, ops.tail, then_word(out, "|"))
+      else if l.admits(ops.head) then
+        limiting(l.take(ops.head), ops.tail, then_word(out, "+"))
+      else
+        limiting(l, ops.tail, then_word(out, "-"))
+      end end end
+    end
+
+  -- `retry`'s backoffs.
+  backoffs(r: RETRY, out: STRING): STRING
+    variant
+      r.tries - r.attempts
+    do
+      if r.can_try then
+        backoffs(r.tried, then_word(out, NUMBER_TEXT.nat_to_text(r.backoff)))
+      else
+        then_word(out, "end")
+      end
+    end
+
+  -- `r` after `n` attempts more, or as many as it allows.
+  after(r: RETRY, n: NAT): RETRY
+    variant
+      n
+    do
+      if n = 0 or not r.can_try then r else after(r.tried, n - 1) end
+    end
+
+  state_text(b: CIRCUIT_BREAKER): STRING
+    do
+      match b.state
+        case BreakerClosed(f) then join("closed:", NUMBER_TEXT.nat_to_text(f))
+        case BreakerOpen(u) then join("open:", NUMBER_TEXT.nat_to_text(u))
+        case BreakerHalfOpen(t) then if t then "trying" else "half" end
+      end
+    end
+
+  -- The time after the `@` of `op`.
+  time_of(op: STRING): NAT
+    do
+      let parts = op.split('@')
+      if parts.length = 2 then nat(word(parts, 1)) else 0 end
+    end
+
+  -- `breaker`'s operations.
+  breaking(b: CIRCUIT_BREAKER, ops: LIST[STRING], out: STRING): STRING
+    variant
+      ops.length
+    do
+      if ops.length = 0 then
+        out
+      else
+        let op = ops.head
+        let t = time_of(op)
+        if op.equals("ok") then
+          let n = b.succeeded
+          breaking(n, ops.tail, then_word(out, state_text(n)))
+        else if op.starts_with("fail@") then
+          if t > 1000000000000000 then
+            then_word(out, "none")
+          else
+            let n = b.failed(t)
+            breaking(n, ops.tail, then_word(out, state_text(n)))
+          end
+        else if op.starts_with("call@") then
+          if b.allows(t) then
+            breaking(b.let_through(t), ops.tail, then_word(out, "+"))
+          else
+            breaking(b, ops.tail, then_word(out, "-"))
+          end
+        else
+          then_word(out, join("unknown: ", op))
+        end end end
+      end
+    end
+
+  got(input: STRING): STRING
+    do
+      let words = input.split(' ')
+      let command = word(words, 0)
+      let a = nat(word(words, 1))
+      let b = nat(word(words, 2))
+      let c = nat(word(words, 3))
+      if command.equals("limit") then
+        if a >= 1 and a <= 1000000 and b <= 1000000 then
+          limiting(RATE_LIMITER.make(a, b, c), from(words, 4), "")
+        else
+          "none"
+        end
+      else if command.equals("retry") then
+        if a >= 1 and a <= 1000 and b <= c and c <= 86400000 then backoffs(RETRY.make(a, b, c), "") else "none" end
+      else if command.equals("delay") then
+        if a >= 1 and a <= 1000 and b <= c and c <= 86400000 then
+          let r = after(RETRY.make(a, b, c), nat(word(words, 4)))
+          let hex = word(words, 5)
+          if hex.equals("-") then
+            NUMBER_TEXT.nat_to_text(r.delay(BYTES.empty))
+          else
+            match HEX.decode(hex)
+              case Ok(noise) then NUMBER_TEXT.nat_to_text(r.delay(noise))
+              case Error(_) then "none"
+            end
+          end
+        else
+          "none"
+        end
+      else if command.equals("breaker") then
+        if a >= 1 and a <= 1000000 and b <= 1000000000000 then
+          breaking(CIRCUIT_BREAKER.make(a, b), from(words, 3), "")
+        else
+          "none"
+        end
+      else
+        join("unknown command: ", command)
+      end end end end
+    end
+
+end

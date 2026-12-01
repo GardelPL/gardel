@@ -177,3 +177,14 @@ wire GET / => HTTP/1.1 200|Content-Type: text/plain; charset=utf-8|Content-Lengt
 wire DELETE /users/7 => HTTP/1.1 204|Content-Length: 0||
 wire GET /taken => HTTP/1.1 409|Content-Type: application/json|Content-Length: 17||{"error":"taken"}
 request GET /taken => 409 json {"error":"taken"}
+
+# A rate limit (Task H.16): `GET /limited` by the caller `X-Key` names. Each caller gets its
+# burst at once, then `429` until a refill; a request with no key, and `/open`, are not limited.
+limited 2 1 10 a a a a => 200 200 429 429
+limited 2 1 10 a a a | a a | | a a a => 200 200 429 | 200 429 | | 200 200 429
+limited 1 1 10 a b a b c => 200 200 429 429 200
+limited 1 1 10 a - - - open open a => 200 200 200 200 200 200 429
+limited 3 0 10 a a a a | a => 200 200 200 429 | 429
+# Room for two callers: a third waits until a refill fills a bucket, which frees its place.
+limited 1 1 2 a b c | c => 200 200 429 | 200
+limited 3 1 2 a a a b c | c d => 200 200 200 200 429 | 200 429

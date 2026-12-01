@@ -10,10 +10,15 @@ representation {NONE}
   link: OPTION[CONN_ID]
   wire: BYTES
   client: HTTP_CLIENT_CONNECTION
+  asked: HTTP_REQUEST
+  schedule: RETRY
 
 invariant
   waits: not client.is_free
   tag_fits: id < 1000000000
+  sendable: HTTP_REQUEST_WRITER.sendable(asked)
+  capped: schedule.cap <= 400
+  three: schedule.tries = 3
 
 create {ANY}
 
@@ -31,10 +36,19 @@ create {ANY}
       sendable: HTTP_REQUEST_WRITER.sendable(req)
       tag_fits: t < 1000000000
     do
-      { id = t, link = None, wire = HTTP_REQUEST_WRITER.serialize(req), client = HTTP_CLIENT_CONNECTION.fresh.sending(req) }
+      { id = t, link = None, wire = HTTP_REQUEST_WRITER.serialize(req), client = HTTP_CLIENT_CONNECTION.fresh.sending(req),
+        asked = req, schedule = RETRY.make(3, 100, 400).tried }
     ensure
       tag_set: Result.tag = t
       not_yet: Result.connection.is_none
+    end
+
+  -- The timer that ends a wait before a try again: never the sweep's, nor a call's `timer`.
+  first_retry_timer: NAT
+    do
+      1000000001
+    ensure
+      def: Result = 1000000001
     end
 
 feature {ANY}
@@ -50,6 +64,40 @@ feature {ANY}
       Current.id + 1
     ensure
       not_sweep: Result >= 1
+    end
+
+  -- The timer that ends the wait before this call is tried again.
+  retry_timer: NAT
+    do
+      Current.id + 1000000001
+    ensure
+      def: Result = Current.tag + 1000000001
+    end
+
+  -- Whether the call may be tried again.
+  can_retry: BOOL
+    do
+      Current.schedule.can_try
+    end
+
+  -- How long to wait before the call is tried again, in milliseconds: 100 before the second
+  -- try, 200 before the third.
+  retry_delay: NAT
+    do
+      Current.schedule.backoff
+    ensure
+      capped: Result <= 400
+    end
+
+  -- The call, to be tried again: no connection, and the exchange as it was before it was sent.
+  retried: GATEWAY_CALL
+    require
+      left: Current.can_retry
+    do
+      { Current with link = None, client = HTTP_CLIENT_CONNECTION.fresh.sending(Current.asked), schedule = Current.schedule.tried }
+    ensure
+      same_tag: Result.tag = Current.tag
+      not_yet: Result.connection.is_none
     end
 
   -- The connection, once it is made.

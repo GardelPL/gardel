@@ -9,6 +9,7 @@
 --   await <tag> <METHOD> <target> ... => waits <tag> <sweeps>, or as for `request`
 --   wire <METHOD> <target> ... => the response as sent, each CRLF written `|`
 --   routes api|broken => valid  or  => invalid [<pattern>]
+--   limited <burst> <rate> <callers> <op>... => the status of each request; see GREST_LIMITED
 functions GREST_TEXT
 
 feature {ANY}
@@ -260,9 +261,11 @@ feature {ANY}
           end
         else if kind.equals("routes") and words.length = 2 then
           routes(first)
+        else if kind.equals("limited") then
+          GREST_LIMITED.run_case(words.tail)
         else
           "bad case"
-        end end end end end end end end
+        end end end end end end end end end
       end
     end
 

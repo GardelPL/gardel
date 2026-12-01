@@ -12,6 +12,7 @@ request waits for the upstream, the gateway goes on serving every other request.
 | ... when the upstream cannot be reached, closes with no answer, or answers what cannot be read | `502`, `{"error":"upstream unavailable"}` |
 | ... when the upstream has not answered in 4 to 5 seconds | `504`, `{"error":"upstream timed out"}` |
 | ... when 32 requests already wait | `503`, `{"error":"busy"}` |
+| ... when the last 3 calls upstream failed, less than 10 s ago | `503`, `{"error":"upstream unavailable"}`, without asking the upstream |
 | `GET /todos/:id` with an id that is not a number | `404`, without asking the upstream |
 
 ## How it works
@@ -37,8 +38,20 @@ The gateway's other events go to `wake`:
   answered `504` by then, so the answer given here is dropped by the server, as any answer to a
   request that no longer waits is.
 
-The state, [`GATEWAY_CALLS`](src/gateway_calls.gdl), is the upstream's port and the calls in
-flight.
+The state, [`GATEWAY_CALLS`](src/gateway_calls.gdl), is the upstream's port, the calls in
+flight, a clock and a circuit breaker.
+
+## Limits on the upstream (Task H.16)
+
+- **A circuit breaker,** `glimit`'s `CIRCUIT_BREAKER`: a call that ends with no answer relayed
+  (a failed connect, an answer that cannot be read, a timeout) is a failure, and any answer
+  relayed a success. After 3 failures in a row, `fetch_todo` answers `503` with no call for 10
+  seconds; then one trial call is made, and its success closes the breaker. Its clock counts
+  the gateway's heartbeat, timer 2000000001, set by `init` and again each second by `wake`.
+- **A retry,** `glimit`'s `RETRY`: an upstream that closes with no answer (`Unanswered`) is
+  asked again, as the gateway sends only `GET`, at most three times in all, 100 ms and then
+  200 ms later, on the timer `1000000001 + tag`. The waits take no jitter, as one request makes
+  one call.
 
 ## What is proven
 
@@ -55,6 +68,8 @@ flight.
 - **A closed upstream connection ends its call** (`wake`'s `freed`).
 - **Each call's client side waits for its answer** (`GATEWAY_CALL`'s invariant), as
   `HTTP_CLIENT.receive` requires.
+- **From `glimit`:** while the breaker is open, no call is made before its time; a call is
+  tried at most three times, and no wait before a try is longer than 400 ms.
 - From `grest`: the waiting table's limit, a closed client connection that frees its wait,
   a late answer that reaches no one, and the server's safety.
 
@@ -77,6 +92,11 @@ which is also the first socket test of `ghttp`'s client:
   connection is closed at 8 s;
 - the request the upstream gets is the writer's, with the gateway's `Host` and a close;
 - a dead upstream is a `502` at once.
+
+Scripts of events (`GARDEL_EVENTS`) check the limits: with a dead upstream, three failed
+connects are three `502`s, the next two requests are `503`s with no connect, and after ten
+heartbeats a trial call connects; an upstream that closes with no answer is asked three times,
+each after its timer, and the request is then answered `502`.
 
 ## Verify, build and run
 

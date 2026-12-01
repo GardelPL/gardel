@@ -1,0 +1,10 @@
+-- Where a `CIRCUIT_BREAKER` is: closed, after `failures` failures in a row; open until the
+-- time `until`; or half open, with a trial call out or not.
+module BREAKER_PHASE
+
+representation {ANY}
+  | BreakerClosed(failures: NAT)
+  | BreakerOpen(until: NAT)
+  | BreakerHalfOpen(trying: BOOL)
+
+end

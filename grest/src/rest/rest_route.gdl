@@ -76,6 +76,73 @@ create {ANY}
       method_set: Result.method = m
     end
 
+  -- `r`, with a rate limit (Task H.16). `key` names the caller of a request, as by a header
+  -- that holds an API key or, behind a proxy, the client's address; `load` and `store` read and
+  -- write a `RATE_LIMITER` in the state. A request of a caller the limiter does not admit is
+  -- answered `REST_RESPONSE.too_many_requests`, a `429`, the state is kept, and `r` is not
+  -- called (`limited_refuses`); one it admits is counted in the state `r` is given
+  -- (`limited_admits`). A request `key` names no caller for is not limited. The client
+  -- refills the limiter, as on a timer of its own.
+  limited(r: REST_ROUTE[S], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
+          store: (s: S, l: RATE_LIMITER[STRING]) -> S): REST_ROUTE[S]
+    do
+      { verb = r.verb, path = r.path, pattern = r.pattern,
+        run = fn(s: S, q: REST_REQUEST, w: OPTION[NAT]): REST_OUTCOME[S] do
+          if REST_ROUTE.refuses(key, load, s, q) then
+            REST_OUTCOME.make(s, REST_RESPONSE.too_many_requests)
+          else
+            r.run(REST_ROUTE.counted(key, load, store, s, q), q, w)
+          end
+        end }
+    ensure
+      method_set: Result.method = r.method
+      path_set: Result.path_text.equals(r.path_text)
+    end
+
+create {ANY}
+
+  -- Whether `l` admits the caller `k`.
+  admits(l: RATE_LIMITER[STRING], k: STRING): BOOL
+    do
+      l.admits(k)
+    ensure
+      def: Result = l.admits(k)
+    end
+
+  -- `l` after a request of `k` is granted.
+  taking(l: RATE_LIMITER[STRING], k: STRING): RATE_LIMITER[STRING]
+    require
+      admitted: l.admits(k)
+    do
+      l.take(k)
+    ensure
+      def: Result.granted(k) = l.granted(k) + 1
+    end
+
+  -- Whether `key` names the caller of `q` and the limiter in `s` does not admit it.
+  refuses(key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING], s: S, q: REST_REQUEST): BOOL
+    do
+      let who: OPTION[STRING] = key(q)
+      match who
+        case Some(k) then not REST_ROUTE.admits(load(s), k)
+        case None then False
+      end
+    end
+
+  -- The state `s` with a request of the caller of `q` counted, when it is admitted; `s` when
+  -- `key` names no caller.
+  counted(key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
+          store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST): S
+    do
+      let who: OPTION[STRING] = key(q)
+      match who
+        case Some(k) then
+          let l = load(s)
+          if REST_ROUTE.admits(l, k) then store(s, REST_ROUTE.taking(l, k)) else s end
+        case None then s
+      end
+    end
+
 feature {ANY}
 
   method: HTTP_METHOD
@@ -108,6 +175,33 @@ feature {ANY}
   respond_as(s: S, r: REST_REQUEST, w: OPTION[NAT]): REST_OUTCOME[S]
     do
       Current.run(s, r, w)
+    end
+
+specify {ANY}
+
+  -- A caller the limiter does not admit is answered `429`, and the state is kept.
+  law limited_refuses(r: REST_ROUTE[S], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
+                      store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST, w: OPTION[NAT])
+    require
+      refused: REST_ROUTE.refuses(key, load, s, q)
+    trigger
+      REST_ROUTE.limited(r, key, load, store).respond_as(s, q, w)
+    ensure
+      too_many: REST_ROUTE.limited(r, key, load, store).respond_as(s, q, w).response.response_status_code = 429
+      kept: REST_ROUTE.limited(r, key, load, store).respond_as(s, q, w).state = s
+      not_waiting: not REST_ROUTE.limited(r, key, load, store).respond_as(s, q, w).waits
+    end
+
+  -- A caller the limiter admits is counted in the state the route is given.
+  law limited_admits(r: REST_ROUTE[S], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
+                     store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST, w: OPTION[NAT])
+    require
+      admitted: not REST_ROUTE.refuses(key, load, s, q)
+    trigger
+      REST_ROUTE.limited(r, key, load, store).respond_as(s, q, w)
+    ensure
+      counted: REST_ROUTE.limited(r, key, load, store).respond_as(s, q, w).state =
+        r.respond_as(REST_ROUTE.counted(key, load, store, s, q), q, w).state
     end
 
 end

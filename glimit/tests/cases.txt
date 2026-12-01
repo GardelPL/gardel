@@ -1,0 +1,162 @@
+# Cases for GLIMIT_TEST, which `gardelc test glimit` sends on standard input.
+#
+# Each line is a command, ` => `, and what `glimit` gives for it (see `src/glimit_text.gdl`).
+# The expected values were computed by a model in `gen_cases.py`, not by `glimit`.
+
+# A token bucket per key: the burst at once, then nothing until a refill.
+limit 3 1 10 a a a a a => + + + - - size 1
+limit 3 1 10 a a a a | a a => + + + - | + - size 1
+limit 3 1 10 a a a | | | a a a a => + + + | | | + + + - size 1
+limit 1 1 10 a a | a a | | a => + - | + - | | + size 1
+limit 2 2 10 a b a b a b | a a a => + + + + - - | + + - size 1
+limit 5 0 10 a a a a a a | a | a => + + + + + - | - | - size 1
+limit 1000000 1000000 1 a | a => + | + size 1
+
+# The table's limit: a new key waits for a refill to free a place.
+limit 2 1 2 a b c a | c | | c => + + - + | + | | + size 1
+limit 2 2 2 a b c | c d => + + - | + + size 2
+limit 1 0 0 a b => - - size 0
+limit 3 1 1 a | | b => + | | + size 1
+
+# Refused: a burst of 0, or more than a million.
+limit 0 1 10 a => none
+limit 1000001 1 10 a => none
+limit 1 1000001 10 a => none
+
+# Random runs of three keys.
+limit 3 3 3 a b a a a | | c b | => + + + + - | | + + | size 0
+limit 2 0 2 c | b | b c a b b c => + | + | + + - - - - size 2
+limit 1 1 0 a b | | c b c c c a a c a a b => - - | | - - - - - - - - - - - size 0
+limit 2 2 0 a a b c b a b c c c => - - - - - - - - - - size 0
+limit 4 3 0 | a | a a a => | - | - - - size 0
+limit 1 3 0 b a a | a b | b a c a b a | | => - - - | - - | - - - - - - | | size 0
+limit 4 2 3 | | | a b c a | a b a b a a | a a => | | | + + + + | + + + + + + | + + size 1
+limit 1 3 1 b b b a b b b a a => + - - - - - - - - size 1
+limit 2 2 3 a a a | a a c a a a | b a | => + + - | + + + - - - | + + | size 0
+limit 3 3 0 a a | a c a a => - - | - - - - size 0
+limit 4 1 3 b b a a b b a b => + + + + + + + - size 2
+limit 3 3 1 b | a a a c b c a a c | a b => + | + + + - - - - - - | + - size 1
+limit 4 1 3 b a b a | | a | | c a a a a | a b => + + + + | | + | | + + + + + | + + size 2
+limit 3 1 0 a c a a b b a b | a | a => - - - - - - - - | - | - size 0
+limit 2 2 3 b b a c | a a | a b | b | b b b | b | | => + + + + | + + | + + | + | + + - | + | | size 0
+limit 3 0 1 b a c b | a | | b a b a a c | c => + - - + | - | | + - - - - - | - size 1
+limit 1 1 0 b | | a | b => - | | - | - size 0
+limit 3 1 3 b a a => + + + size 2
+limit 1 0 1 | | b b a => | | + - - size 1
+limit 1 2 0 a c a b a b b c | a c a a => - - - - - - - - | - - - - size 0
+limit 3 1 0 a a a b b a | => - - - - - - | size 0
+limit 3 0 3 a | b a b c b a a a a a => + | + + + + + + - - - - size 3
+limit 4 0 1 b => + size 1
+limit 2 2 3 a => + size 1
+limit 1 0 1 b b a b b c a b b a c => + - - - - - - - - - - size 1
+limit 4 0 1 a c c c | | a | c a | c a c | b a a a a => + - - - | | + | - + | - + - | - - - - - size 1
+limit 3 3 2 c b c a a | a | b a a b b b c => + + + - - | + | + + + + + - - size 2
+limit 4 0 2 c => + size 1
+limit 2 2 3 c c b b | b | b a b a c a | a b a | c => + + + + | + | + + + + + - | + + + | + size 1
+limit 2 0 0 a c a a a | c | a a c a b a a b => - - - - - | - | - - - - - - - - size 0
+limit 2 2 1 | b b a | c a b => | + + - | + - - size 1
+limit 1 1 1 a | c c a c | c a b c b a a => + | + - - - | + - - - - - - size 1
+limit 1 2 0 b a b a b a b b | b b b a b a => - - - - - - - - | - - - - - - size 0
+limit 2 2 1 a a a b b c a a | c | c => + + - - - - - - | + | + size 1
+limit 2 2 3 a => + size 1
+limit 1 1 3 a b b b | => + + - - | size 0
+limit 2 0 0 b b b a c a a a c | c c | c b b a => - - - - - - - - - | - - | - - - - size 0
+limit 3 1 2 c a b a a a c | b c a => + + - + + - + | - + + size 2
+limit 2 2 0 a a b c a | c c c a b c => - - - - - | - - - - - - size 0
+limit 2 0 1 | b | a b b a b b | b b b b b b b | | b => | + | - + - - - - | - - - - - - - | | - size 1
+
+# Backoff: none before the first attempt, then the base, doubled up to the cap.
+retry 1 100 1000 => 0 end
+retry 5 100 1000 => 0 100 200 400 800 end
+retry 8 100 1000 => 0 100 200 400 800 1000 1000 1000 end
+retry 6 100 250 => 0 100 200 250 250 250 end
+retry 4 0 0 => 0 0 0 0 end
+retry 4 0 100 => 0 0 0 0 end
+retry 3 1000 1000 => 0 1000 1000 end
+retry 40 1 86400000 => 0 1 2 4 8 16 32 64 128 256 512 1024 2048 4096 8192 16384 32768 65536 131072 262144 524288 1048576 2097152 4194304 8388608 16777216 33554432 67108864 86400000 86400000 86400000 86400000 86400000 86400000 86400000 86400000 86400000 86400000 86400000 86400000 end
+retry 3 86400000 86400000 => 0 86400000 86400000 end
+retry 12 3 7000 => 0 3 6 12 24 48 96 192 384 768 1536 3072 end
+retry 0 100 1000 => none
+retry 1001 1 1 => none
+retry 3 200 100 => none
+retry 3 1 86400001 => none
+
+# Jitter: up to half the backoff taken off, by the noise bytes.
+delay 5 100 1000 0 - => 0
+delay 5 100 1000 1 - => 100
+delay 5 100 1000 1 00 => 100
+delay 5 100 1000 1 ff => 100
+delay 5 100 1000 3 0102 => 343
+delay 5 100 1000 3 010203 => 277
+delay 5 100 1000 3 ff0000 => 262
+delay 5 100 1000 3 0000c8 => 200
+delay 5 100 1000 3 00c800 => 254
+delay 5 100 1000 3 ffffffff => 301
+delay 5 100 1000 3 ffffffffff => 301
+delay 5 100 1000 9 33 => 949
+delay 5 100 1000 4 - => 800
+delay 5 1 1000 1 01 => 1
+delay 5 1 1000 1 02 => 1
+delay 5 0 0 3 ff => 0
+delay 3 86400000 86400000 2 12345678 => 83380111
+delay 4 3781 73301 3 d9 => 14907
+delay 2 2363 6774 3 bf96771c3507 => 2738
+delay 2 709 87490 2 11 => 1401
+delay 6 3180 60475 4 52 => 25358
+delay 6 1470 46449 10 cad6799a => 36108
+delay 3 3353 97323 5 37d6c3fbb6 => 12003
+delay 4 1165 50667 6 df5c64de => 9103
+delay 10 4497 13108 6 d334057c => 8276
+delay 6 3806 90272 5 eb225d912830 => 44052
+delay 10 3026 47541 8 1f6a => 39499
+delay 5 3571 17682 6 a5 => 17517
+delay 8 604 55962 3 bd8db8a1 => 2158
+delay 2 3642 70740 3 ad047f2ce199 => 3902
+delay 3 4309 50773 10 2cc5 => 14394
+delay 10 2812 86052 7 4f => 85973
+delay 9 794 49596 6 976013aa9481 => 22572
+delay 9 1299 46543 12 9d47 => 29552
+delay 7 3516 60571 12 00899d91e4bc => 36744
+delay 9 4089 43762 5 981b => 26705
+delay 8 3813 25385 8 d56c => 21521
+
+# The breaker: open after the threshold, shut until its time, one trial half open.
+breaker 3 10 call@0 fail@0 call@1 fail@1 call@2 fail@2 call@3 call@11 call@12 call@13 ok call@14 => + closed:1 + closed:2 + open:12 - - + - closed:0 +
+breaker 3 10 fail@0 fail@1 ok fail@2 fail@3 call@4 => closed:1 closed:2 closed:0 closed:1 closed:2 +
+breaker 1 5 call@0 fail@0 call@4 call@5 call@5 fail@6 call@10 call@11 ok call@11 => + open:5 - + - open:11 - + closed:0 +
+breaker 2 0 fail@7 fail@7 call@7 call@7 fail@7 call@7 => closed:1 open:7 + - open:7 +
+breaker 2 100 fail@0 fail@0 fail@50 call@99 call@100 => closed:1 open:100 open:100 - +
+breaker 1 1000000000000 fail@1000000000000000 call@1000000000000000 call@1001000000000000 => open:1001000000000000 - +
+breaker 1 1 call@1000000000000001 fail@1000000000000001 => + none
+breaker 0 5 call@0 => none
+breaker 1 1000000000001 call@0 => none
+breaker 1 1 call@3 call@5 ok ok fail@11 fail@14 fail@17 fail@19 call@20 fail@21 call@23 => + + closed:0 closed:0 open:12 open:12 open:12 open:12 + open:22 +
+breaker 1 8 fail@3 => open:11
+breaker 3 7 call@2 ok ok call@6 ok ok call@13 call@15 call@18 ok call@22 fail@26 => + closed:0 closed:0 + closed:0 closed:0 + + + closed:0 + closed:1
+breaker 1 3 ok call@6 ok call@10 fail@10 fail@14 call@16 => closed:0 + closed:0 + open:13 open:13 +
+breaker 2 4 ok call@2 call@5 => closed:0 + +
+breaker 1 4 call@1 => +
+breaker 1 8 ok call@4 call@6 call@10 => closed:0 + + +
+breaker 1 0 call@0 ok call@3 => + closed:0 +
+breaker 2 5 call@3 => +
+breaker 1 1 ok call@2 call@3 fail@7 call@9 fail@13 call@13 => closed:0 + + open:8 + open:14 -
+breaker 3 8 call@4 call@5 => + +
+breaker 3 9 ok ok fail@8 fail@11 call@15 call@16 fail@20 fail@23 => closed:0 closed:0 closed:1 closed:2 + + open:29 open:29
+breaker 3 4 call@3 ok ok fail@7 call@11 => + closed:0 closed:0 closed:1 +
+breaker 2 2 fail@2 ok call@6 => closed:1 closed:0 +
+breaker 2 8 call@4 fail@7 ok call@10 fail@10 fail@12 ok fail@13 ok call@15 fail@19 call@20 => + closed:1 closed:0 + closed:1 open:20 closed:0 closed:1 closed:0 + closed:1 +
+breaker 3 9 ok call@3 call@5 call@6 call@8 fail@11 fail@11 fail@14 => closed:0 + + + + closed:1 closed:2 open:23
+breaker 1 3 fail@0 call@1 call@2 ok call@4 call@5 fail@7 call@10 call@14 call@17 fail@18 => open:3 - - closed:0 + + open:10 + - - open:21
+breaker 3 5 call@4 call@8 ok ok fail@16 fail@19 => + + closed:0 closed:0 closed:1 closed:2
+breaker 3 10 call@4 call@7 ok fail@10 call@11 call@15 call@17 ok call@17 call@18 ok => + + closed:0 closed:1 + + + closed:0 + + closed:0
+breaker 3 9 ok call@4 call@8 ok ok => closed:0 + + closed:0 closed:0
+breaker 2 0 call@2 call@4 call@6 ok call@14 => + + + closed:0 +
+breaker 2 2 ok ok fail@8 ok call@13 call@15 call@18 fail@19 fail@23 ok call@28 call@31 fail@33 ok call@41 => closed:0 closed:0 closed:1 closed:0 + + + closed:1 open:25 closed:0 + + closed:1 closed:0 +
+breaker 2 4 call@3 fail@7 ok ok call@14 ok call@18 call@20 ok call@25 call@29 call@30 => + closed:1 closed:0 closed:0 + closed:0 + + closed:0 + + +
+breaker 1 7 fail@2 call@2 call@2 call@2 call@4 call@8 call@11 call@14 call@16 call@16 ok fail@22 fail@24 ok => open:9 - - - - - + - - - closed:0 open:29 open:29 closed:0
+breaker 3 7 call@2 call@5 ok => + + closed:0
+breaker 3 7 ok => closed:0
+breaker 3 10 call@0 call@1 ok => + + closed:0
+breaker 3 8 call@1 => +
+breaker 2 0 call@2 ok call@5 call@9 fail@9 ok fail@15 call@15 ok call@17 call@19 call@23 => + closed:0 + + closed:1 closed:0 closed:1 + closed:0 + + +
+breaker 1 6 call@1 fail@3 call@5 ok ok => + open:9 - closed:0 closed:0

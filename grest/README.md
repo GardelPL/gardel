@@ -87,14 +87,14 @@ gjson = { path = "../gjson" }
 | :--- | :--- |
 | `REST_SERVER[S]` | The connections, the router, the state and the waiting requests of a service. `start` checks the routes and the port and listens, and `start_waking` also takes the service's handler for the events that are not the server's own; `serve` is the step for one event, and `state` the service's state. Up to 64 connections are open at once, a request is answered when its bytes are complete, and the state becomes the one its handler gave back. A connection stays open for the next request until a request asks to close it, an HTTP/1.0 request, or its 100th request. |
 | `REST_ROUTER[S]` | Up to 64 routes, tried in the order they were added. `on(m, p, h)` adds one whose handler gives the next state, `on_json` one whose handler is also given the body as `JSON`, `on_view` a `GET` route that reads the state, `on_await` one whose handler may wait for its answer, and `on_get`, `on_post`, `on_put` and `on_delete` routes whose handlers do not look at it. `dispatch` answers a request in a state, and `invalid_route` names the first pattern that is not valid. |
-| `REST_ROUTE[S]` | A method, a pattern and a handler, `(s: S, r: REST_REQUEST) -> REST_OUTCOME[S]`. `plain`, `viewing` and `with_json` make one from a handler of another shape. |
+| `REST_ROUTE[S]` | A method, a pattern and a handler, `(s: S, r: REST_REQUEST) -> REST_OUTCOME[S]`. `plain`, `viewing` and `with_json` make one from a handler of another shape, and `limited` puts a rate limit in front of a route (see below). |
 | `REST_OUTCOME[S]` | What a handler gives back: the next `state` and the `response`; or, from `waiting(s, tag, cmds, sweeps, late)`, a request that waits for its answer, with the commands that start the work, its tag, its timeout in sweeps (1 to 30), and the answer sent when the time runs out. |
 | `REST_WAKE[S]` | What a service gives back for an event that is not the server's own: the next state, commands, and perhaps an answer to a waiting request by its tag (`answering`). `unknown` is the handler of a service that waits for nothing. |
 | `REST_WAITING`, `REST_WAIT` | The requests that wait, at most 32, in a `MAP` by tag, each with its connection and timeout, and what a sweep keeps and times out. |
 | `REST_REPLIES[S]` | The answers to a batch of requests on one connection, the state after them, and the request held to wait, if one is. |
 | `REST_COMMANDS` | The commands a server step may give (`for_conn`, `for_none`, `shaped`), and what `start` reads from its arguments. They do not depend on the state, so they are apart from the generic server. |
 | `REST_REQUEST` | What a handler sees: `method`, `param` and `param_nat` (path parameters), `query`, `header` (ignoring the case of the name), `body`, `json_body`, and the `http` request itself. |
-| `REST_RESPONSE` | `json`, `ok_json`, `created_json`, `text`, `ok_text` and `no_content`, and errors as a JSON object: `error(status, message)`, `bad_request`, `not_found`, `method_not_allowed`, `bad_target` and `bad_body`. A JSON body is sent with `Content-Type: application/json`, and text with `text/plain; charset=utf-8`. |
+| `REST_RESPONSE` | `json`, `ok_json`, `created_json`, `text`, `ok_text` and `no_content`, and errors as a JSON object: `error(status, message)`, `bad_request`, `not_found`, `method_not_allowed`, `too_many_requests`, `bad_target` and `bad_body`. A JSON body is sent with `Content-Type: application/json`, and text with `text/plain; charset=utf-8`. |
 | `URL_TEXT` | Percent decoding (RFC 3986 section 2.1). In a query, `+` is also a space. A `%` with no two hex digits is `BadEscape`, and bytes that are not UTF-8 are `NotUtf8`. It reads with `gparse`'s `CURSOR`. |
 | `REQUEST_TARGET` | `/users/42?q=a+b` as segments `users`, `42` and the field `q` = `a b`. A segment is decoded after the split, so `%2F` stays inside it. Empty query fields are skipped, and a field with no `=` has an empty value. |
 | `PATH_PATTERN`, `PATH_SEGMENT` | `/users/:id`: a segment that starts with `:` is a parameter, and the others must equal the request's decoded segment. |
@@ -162,6 +162,23 @@ connections and leave timer 0 alone.
 A pattern is split as a target is: `/` is one empty segment, and `/users/` has two, `users` and an
 empty one, so it does not match `/users`. Patterns are written decoded.
 
+## Rate limits
+
+`REST_ROUTE.limited(r, key, load, store)` is `r` with a rate limit (Task H.16), by `glimit`'s
+`RATE_LIMITER[STRING]`. `key` names the caller of a request, as by a header that holds an API key
+or, behind a proxy, the client's address; `load` and `store` read and write the limiter in the
+state. A caller the limiter does not admit is answered `429`, `{"error":"too many requests"}`, and
+the state is kept; one it admits is counted, and `r` answers it. A request `key` names no caller
+for is not limited.
+
+```eiffel
+REST_ROUTER.empty.add(REST_ROUTE.limited(REST_ROUTE.plain(Get, "/search", search), api_key, limiter_of, with_limiter))
+```
+
+The service refills the limiter, as on a timer of its own that its `wake` handler sets again
+each time. The runtime does not tell a program a connection's address, so a limit by address
+waits for it.
+
 ## What is proven
 
 `gardelc --project grest --strict` proves:
@@ -205,6 +222,10 @@ empty one, so it does not match `/users`. Patterns are written decoded.
   routes answers `404`. `bad_body` and `bad_target` are `400`. `error(st, m)` has the status `st`,
   even when its body cannot be built. `ok_json(v)` is a `200`, or a `500` if `v`'s text is larger
   than a response can hold (64 KiB).
+- **Rate limits.** A limited route answers a caller the limiter refuses `429`, keeps the state
+  and does not wait (`REST_ROUTE.limited_refuses`); one it admits reaches the route in the state
+  with its request counted (`limited_admits`). With `glimit`'s contracts, no caller is granted
+  more than the burst between two refills.
 - **Decoding never grows text,** and text with no `%` (nor `+`, in a query) decodes to itself,
   with no copy.
 - **Only a valid pattern matches.** Any text gives a `PATH_PATTERN`, so a route can be written
@@ -230,10 +251,10 @@ waiting one, bytes while waiting, and a `503` when 32 wait.
 
 ## Tests
 
-`grest/tests` is a package that depends on `grest`, `ghttp`, `gjson` and `gtest`. `GREST_API` is a small API
+`grest/tests` is a package that depends on `grest`, `ghttp`, `gjson`, `glimit` and `gtest`. `GREST_API` is a small API
 of nine routes, and its program reads the cases of `grest/tests/cases.txt` on standard input. Each
 line is a decoding, a target, a pattern, a match, a request to that API (or the bytes of its
-answer), and what it must give:
+answer), or requests to a limited route and refills of its limiter, and what it must give:
 
 ```text
 gardelc --project grest/tests --strict

@@ -39,6 +39,20 @@ feature {ANY}
       8000
     end
 
+  -- The timer of the heartbeat, a second, which the breaker's clock counts: no call's.
+  heartbeat: NAT
+    do
+      2000000001
+    ensure
+      def: Result = 2000000001
+    end
+
+  -- The breaker is open: the upstream failed 3 times in a row, less than 10 s ago.
+  circuit_open: HTTP_RESPONSE
+    do
+      REST_RESPONSE.error(HTTP_STATUS.make(503), "upstream unavailable")
+    end
+
   upstream_unavailable: HTTP_RESPONSE
     do
       REST_RESPONSE.error(HTTP_STATUS.make(502), "upstream unavailable")
@@ -131,23 +145,27 @@ feature {ANY}
                 REST_OUTCOME.make(s, REST_RESPONSE.unavailable)
               else if not HTTP_REQUEST_WRITER.sendable(req) then
                 REST_OUTCOME.make(s, REST_RESPONSE.not_found)
+              else if not s.breaker.allows(s.now) then
+                REST_OUTCOME.make(s, circuit_open)
               else
                 let k = GATEWAY_CALL.make(tag, req)
-                calling(s, k)
-              end end
+                calling(s.guarded(s.breaker.let_through(s.now)), k)
+              end end end
           end
       end
     ensure
       -- The request waits only under the tag it was given, and the call is made under it.
       own_tag: Result.waits implies (Result.wait_tag = tag and Result.state.holds(tag))
       one_more: Result.state.count <= s.count + 1
+      -- While the breaker is open, no call is made before its time.
+      shut: (s.breaker.is_open and s.now < s.breaker.reopens_at) implies not Result.waits
     end
 
   -- The answer `resp` to the call `k` on `c`, which ends it: `c` is closed and the timer
-  -- cancelled.
-  finished(s: GATEWAY_CALLS, k: GATEWAY_CALL, c: CONN_ID, resp: HTTP_RESPONSE): REST_WAKE[GATEWAY_CALLS]
+  -- cancelled. The breaker counts it a success when `ok`, a failure else.
+  finished(s: GATEWAY_CALLS, k: GATEWAY_CALL, c: CONN_ID, resp: HTTP_RESPONSE, ok: BOOL): REST_WAKE[GATEWAY_CALLS]
     do
-      REST_WAKE.answering(s.ending(k.tag).closing(c), LIST.empty.prepend(CancelTimer(k.timer)).prepend(Close(c)), k.tag, resp)
+      REST_WAKE.answering(s.reporting(ok).ending(k.tag).closing(c), LIST.empty.prepend(CancelTimer(k.timer)).prepend(Close(c)), k.tag, resp)
     ensure
       tag_set: Result.answer_tag = k.tag
       freed: not Result.state.holds_on(c)
@@ -167,12 +185,64 @@ feature {ANY}
       same_count: Result.state.count = s.count
     end
 
+  -- The upstream closed `c`, the connection of the call `k`, with no answer: `c` is closed,
+  -- and the call is tried again after its delay.
+  retrying(s: GATEWAY_CALLS, k: GATEWAY_CALL, c: CONN_ID): REST_WAKE[GATEWAY_CALLS]
+    require
+      left: k.can_retry
+    do
+      let next = k.retried
+      REST_WAKE.make(s.updating(next).closing(c), LIST.empty.prepend(SetTimer(next.retry_timer, k.retry_delay)).prepend(Close(c)))
+    ensure
+      no_answer: Result.answer.is_none
+      freed: not Result.state.holds_on(c)
+      not_more: Result.state.count <= s.count
+    end
+
+  -- The upstream closed `c`, the connection of the call `k`, with no answer: tried again,
+  -- or `502` when it was tried three times.
+  unanswered(s: GATEWAY_CALLS, k: GATEWAY_CALL, c: CONN_ID): REST_WAKE[GATEWAY_CALLS]
+    do
+      if k.can_retry then retrying(s, k, c) else finished(s, k, c, upstream_unavailable, False) end
+    ensure
+      held: Result.answer.is_some implies Result.answer_tag = k.tag
+      freed: not Result.state.holds_on(c)
+      not_more: Result.state.count <= s.count
+    end
+
+  -- The timer before a try again of the call tagged `t` ran out: it connects again, unless it
+  -- has ended or has a connection.
+  reconnect(s: GATEWAY_CALLS, t: NAT): REST_WAKE[GATEWAY_CALLS]
+    do
+      match s.call(t)
+        case None then REST_WAKE.make(s, LIST.empty)
+        case Some(k) then
+          if k.connection.is_none then
+            REST_WAKE.make(s, LIST.empty.prepend(Connect(k.tag, "127.0.0.1", s.upstream_port)))
+          else
+            REST_WAKE.make(s, LIST.empty)
+          end
+      end
+    ensure
+      no_answer: Result.answer.is_none
+      same_count: Result.state.count = s.count
+    end
+
+  -- A second of the heartbeat: the clock counts it, and the next is set.
+  beat(s: GATEWAY_CALLS): REST_WAKE[GATEWAY_CALLS]
+    do
+      REST_WAKE.make(s.ticked, LIST.empty.prepend(SetTimer(heartbeat, 1000)))
+    ensure
+      no_answer: Result.answer.is_none
+      same_count: Result.state.count = s.count
+    end
+
   -- The connect of the call tagged `t` failed: `502`.
   connect_failed(s: GATEWAY_CALLS, t: NAT): REST_WAKE[GATEWAY_CALLS]
     do
       match s.call(t)
         case None then REST_WAKE.make(s, LIST.empty)
-        case Some(k) then REST_WAKE.answering(s.ending(t), LIST.empty.prepend(CancelTimer(k.timer)), t, upstream_unavailable)
+        case Some(k) then REST_WAKE.answering(s.reporting(False).ending(t), LIST.empty.prepend(CancelTimer(k.timer)), t, upstream_unavailable)
       end
     ensure
       held: Result.answer.is_some implies s.holds(Result.answer_tag)
@@ -189,10 +259,10 @@ feature {ANY}
         case Some(k) then
           match HTTP_CLIENT.receive(k.exchange, data)
             case Waiting(n) then REST_WAKE.make(s.updating(k.reading(n)), LIST.empty)
-            case Reuse(_, q) then finished(s, k, c, relayed(q))
-            case Done(q) then finished(s, k, c, relayed(q))
-            case Broken(_) then finished(s, k, c, upstream_unavailable)
-            case Unanswered then finished(s, k, c, upstream_unavailable)
+            case Reuse(_, q) then finished(s, k, c, relayed(q), True)
+            case Done(q) then finished(s, k, c, relayed(q), True)
+            case Broken(_) then finished(s, k, c, upstream_unavailable, False)
+            case Unanswered then unanswered(s, k, c)
           end
       end
     ensure
@@ -209,8 +279,9 @@ feature {ANY}
           REST_WAKE.make(s.closing(c), LIST.empty)
         case Some(k) then
           match HTTP_CLIENT.closed(k.exchange)
-            case Done(q) then finished(s, k, c, relayed(q))
-            case _ then finished(s, k, c, upstream_unavailable)
+            case Done(q) then finished(s, k, c, relayed(q), True)
+            case Unanswered then unanswered(s, k, c)
+            case _ then finished(s, k, c, upstream_unavailable, False)
           end
       end
     ensure
@@ -231,8 +302,8 @@ feature {ANY}
             REST_WAKE.make(s, LIST.empty)
           case Some(k) then
             match k.connection
-              case None then REST_WAKE.answering(s.ending(k.tag), LIST.empty, k.tag, upstream_timed_out)
-              case Some(c) then finished(s, k, c, upstream_timed_out)
+              case None then REST_WAKE.answering(s.reporting(False).ending(k.tag), LIST.empty, k.tag, upstream_timed_out)
+              case Some(c) then finished(s, k, c, upstream_timed_out, False)
             end
         end
       end
@@ -250,7 +321,14 @@ feature {ANY}
         case Received(c, data) then received(s, c, data)
         case Closed(c) then ended(s, c)
         case SendFailed(c, _) then ended(s, c)
-        case Tick(id) then expired(s, id)
+        case Tick(id) then
+          if id = heartbeat then
+            beat(s)
+          else if id >= GATEWAY_CALL.first_retry_timer then
+            reconnect(s, id - GATEWAY_CALL.first_retry_timer)
+          else
+            expired(s, id)
+          end end
         case _ then REST_WAKE.make(s, LIST.empty)
       end
     ensure
@@ -269,14 +347,23 @@ feature {ANY}
         .on_await(Get, "/todos/:id", fetch_todo)
     end
 
+  -- `st`, with the first heartbeat set when it starts.
+  beating(st: STEP[REST_SERVER[GATEWAY_CALLS]]): STEP[REST_SERVER[GATEWAY_CALLS]]
+    do
+      match st
+        case Continue(x, cmds) then Continue(x, cmds.prepend(SetTimer(heartbeat, 1000)))
+        case Stop(code, cmds) then Stop(code, cmds)
+      end
+    end
+
   init(args: SEQ[STRING]): STEP[REST_SERVER[GATEWAY_CALLS]]
     do
       let a = arg(args.to_list, 1)
       if a.byte_length = 0 then
-        REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(8091))
+        beating(REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(8091)))
       else
         match REST_COMMANDS.port_of(a)
-          case Some(p) then REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(p))
+          case Some(p) then beating(REST_SERVER.start_waking(args, 8092, routes, wake, GATEWAY_CALLS.empty(p)))
           case None then Stop(2, LIST.empty.prepend(Print(REST_COMMANDS.complaint("api_gateway: not an upstream port: ", a))))
         end
       end

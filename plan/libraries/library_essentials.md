@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.13, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.12 and H.14 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.13, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.12, H.14, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -984,12 +984,28 @@ Client: any service not behind a proxy, and any client of a public API. Needs de
 
 Client: `grest` and `api_gateway`. Needs H.0c, H.1 and H.4. These are small state machines with invariants, which is what the language is best at.
 
-- [ ] `RATE_LIMITER`: a token bucket per key, in a bounded `MAP`. Proven: no key is granted more than its burst between two refills, and the table stays within its limit.
-- [ ] `RETRY`: a schedule with exponential backoff and a cap. Proven: at most `n` tries, and each delay within the cap. Jitter takes its random bytes as an argument.
-- [ ] `CIRCUIT_BREAKER`: closed, open, half-open. Proven: when open, no call is let through before its time.
-- [ ] `grest`: a rate limit per connection address as a route wrapper, answering `429`.
-- [ ] `api_gateway`: a retry of an idempotent request after `Unanswered` (F.8, stage D), and a breaker on its upstream.
-- Acceptance: each property is proven, and a mutation of each is refused by the verifier. A scripted run of `api_gateway` with a dead upstream shows the breaker open after the configured failures.
+**Status:** ✅ Completed (2026-12-01). A new package, `glimit`, with its cases run by `gardelc test`; `grest` 0.9.0 with `REST_ROUTE.limited`; and `api_gateway` with a breaker and a retry. Decided with the user on 2026-12-01: the limit's key comes from the request, as the runtime does not give a connection's address (a limit by address waits for it); the three live in a package of their own; and none reads a clock, as time is a number the client counts.
+
+- [x] `RATE_LIMITER`: a token bucket per key, in a bounded table. Proven: no key is granted more than its burst between two refills, and the table stays within its limit.
+  - `RATE_LIMITER[K: EQ]`: `admits(k)` implies `granted(k) < burst` (`under_burst`), `take(k)` adds one to `granted(k)` (`one_more`) and to no other key's (`granted_take_other`), and `refill` sets every count to 0 (`granted_refill`). `size <= limit` is an invariant; a refill drops full buckets, which frees their places. The table is a list of its own, not a `MAP`: `MAP`'s size laws need `equals` to agree with `=` (`agrees`), which `STRING` does not promise. Each fact is by induction over the list, and the package verifies in under a minute.
+- [x] `RETRY`: a schedule with exponential backoff and a cap. Proven: at most `n` tries, and each delay within the cap. Jitter takes its random bytes as an argument.
+  - `tried` requires `can_try`, and `attempts <= tries` is an invariant. `delay(noise)` takes up to half of `backoff` off by the first four bytes of `noise`, and is at most `cap` and at least half of `backoff`.
+- [x] `CIRCUIT_BREAKER`: closed, open, half-open. Proven: when open, no call is let through before its time.
+  - `allows(now)`'s `shut`: open and `now < reopens_at` implies not allowed; `let_through`'s `on_time`; `failed`'s `opens` sets `reopens_at` to `now + pause`; half open, one trial at a time (`one_trial`). The states are `BreakerClosed`, `BreakerOpen` and `BreakerHalfOpen`: a dependency's `Closed` shadowed `EVENT.Closed` in every package that depends on it.
+- [x] `grest`: a rate limit as a route wrapper, answering `429`.
+  - `REST_ROUTE.limited(r, key, load, store)` and `REST_RESPONSE.too_many_requests`. `key` names the caller of a request, as an API key or, behind a proxy, the client's address; `load` and `store` read and write the limiter in the state. Laws `limited_refuses` (a `429`, the state kept, no wait) and `limited_admits` (the route runs in the state with the request counted). The service refills on a timer of its own. Not per connection address: the runtime does not give one.
+- [x] `api_gateway`: a retry of an idempotent request after `Unanswered` (F.8, stage D), and a breaker on its upstream.
+  - After 3 failed calls in a row it answers `503` with no call for 10 seconds of its own heartbeat (timer 2000000001), then makes one trial call: `fetch_todo`'s `shut`. An upstream that closes with no answer is asked again, at most three times, 100 ms and 200 ms later, on the timer `1000000001 + tag`, with no jitter. A call ends a success when an answer is relayed, and a failure otherwise.
+- Acceptance: met. Each property is proven, and no mutant of `glimit` survives (`gardelc mutate glimit`: 378 mutants, 177 killed by the verifier, 52 by a case, 149 not a program, 1 marked equivalent in `glimit/Gardel.mutants`). A scripted run of `api_gateway` with a dead upstream shows three `502`s, then `503`s with no connect, then after ten heartbeats a trial connect.
+
+**Tests.** `glimit/tests/cases.txt`: 145 cases, each computed by a model in `gen_cases.py`, not by `glimit`. `gardelc/tests/glimit.rs`: the cases; a client that proves the limits through the contracts; four false claims refused (a third grant of a burst of three, a refill that must free a place, a third try no later than the base, a breaker open after one failure of two). `gardelc/tests/grest.rs`: a client of `limited`'s laws, and a claim that an admitted caller keeps the state refused. `grest/tests/cases.txt`: `limited` cases over burst, refill and the table's room. `gardelc/tests/api_gateway.rs`: the scripts of the breaker and of the retry; the socket test's upstream now gets 8 requests, as one that closes with no answer is asked three times. `hello_api` (119 s) and `todo_api` (131 s) verify again with no error.
+
+**Mutations.** The first run left 14 of 380: eleven in `RETRY.noise_of`'s three-byte branch, which no case used (four cases added); `let_through` with its precondition dropped, as no `ensure` needed it (`on_time` added); `taken`'s bound `small`, which was not needed (removed); and `>=` to `>` in `RETRY.doubled`, equivalent when `2 * d = c` (marked).
+
+**Compiler limits found, worked around, not fixed.**
+
+- A match binder of what a function parameter gives, `match key(q) case Some(k) then ...`, has no type in the Boogie translation: `k.byte_length` is `E0199` (undeclared `fn_byte_length`), and `.get` on that `OPTION` in a law too. Inside a lambda, a binder passed to a routine with a precondition gets a checking local of type `A`, `OPTION`'s parameter ("undeclared type: A"). `REST_ROUTE` does the match in `refuses` and `counted`, which the lambda and the laws call.
+- A constructor of a dependency with a prelude constructor's name shadows it in packages that depend on it, as `E0117` on their matches.
 
 ### Step 7: Data
 

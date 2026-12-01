@@ -1,0 +1,99 @@
+-- A service whose state is a `RATE_LIMITER`, for the `limited` cases (Task H.16):
+-- `GET /limited` is limited by the caller its `X-Key` header names, and `GET /open` is not.
+--
+--   limited B R L OP...   with a limiter of burst B, rate R and room for L callers, each OP is
+--                         a key, a `GET /limited` with `X-Key: <key>` that shows its status;
+--                         `-`, one with no `X-Key`; `open`, a `GET /open`; or `|`, a refill
+functions GREST_LIMITED
+
+feature {ANY}
+
+  join(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length <= 100000000 and b.byte_length <= 100000000 then a.concat(b) else a end
+    end
+
+  hi(r: REST_REQUEST): HTTP_RESPONSE
+    do
+      REST_RESPONSE.ok_text("hi")
+    end
+
+  caller(q: REST_REQUEST): OPTION[STRING]
+    do
+      q.header("x-key")
+    end
+
+  limiter(l: RATE_LIMITER[STRING]): RATE_LIMITER[STRING]
+    do
+      l
+    end
+
+  keep(l: RATE_LIMITER[STRING], m: RATE_LIMITER[STRING]): RATE_LIMITER[STRING]
+    do
+      m
+    end
+
+  router: REST_ROUTER[RATE_LIMITER[STRING]]
+    do
+      REST_ROUTER.empty
+        .add(REST_ROUTE.limited(REST_ROUTE.plain(Get, "/limited", hi), caller, limiter, keep))
+        .on_get("/open", hi)
+    end
+
+  -- The request an operation stands for.
+  request(op: STRING): HTTP_REQUEST
+    do
+      if op.equals("open") then
+        HTTP_REQUEST.make_simple(Get, "/open")
+      else if op.equals("-") or op.byte_length < 1 or op.byte_length > 1024 then
+        HTTP_REQUEST.make_simple(Get, "/limited")
+      else
+        HTTP_REQUEST.make_simple(Get, "/limited").with_headers(HTTP_HEADERS.default_empty.add(HTTP_HEADER.make("X-Key", op)))
+      end end
+    end
+
+  -- The statuses the operations `ops` give, from the limiter `l`.
+  run(l: RATE_LIMITER[STRING], ops: LIST[STRING], out: STRING): STRING
+    variant
+      ops.length
+    do
+      if ops.length = 0 then
+        out
+      else
+        let sep = if out.byte_length = 0 then "" else " " end
+        if ops.head.equals("|") then
+          run(l.refill, ops.tail, GREST_LIMITED.join(GREST_LIMITED.join(out, sep), "|"))
+        else
+          let o = GREST_LIMITED.router.dispatch(l, GREST_LIMITED.request(ops.head))
+          run(o.state, ops.tail, GREST_LIMITED.join(GREST_LIMITED.join(out, sep), NUMBER_TEXT.nat_to_text(o.response.response_status_code)))
+        end
+      end
+    end
+
+  -- A `limited` case's words, past `limited`.
+  run_case(ws: LIST[STRING]): STRING
+    do
+      if ws.length < 3 then
+        "bad case"
+      else
+        match NUMBER_TEXT.parse_nat(ws.head)
+          case Error(_) then "bad case"
+          case Ok(b) then
+            match NUMBER_TEXT.parse_nat(ws.tail.head)
+              case Error(_) then "bad case"
+              case Ok(r) then
+                match NUMBER_TEXT.parse_nat(ws.tail.tail.head)
+                  case Error(_) then "bad case"
+                  case Ok(n) then
+                    if b >= 1 and b <= 1000000 and r <= 1000000 then
+                      run(RATE_LIMITER.make(b, r, n), ws.tail.tail.tail, "")
+                    else
+                      "bad case"
+                    end
+                end
+            end
+        end
+      end
+    end
+
+end
