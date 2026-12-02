@@ -1,0 +1,47 @@
+-- Bytes in and out of SHA-2 (Task H.12): the zeros and the length of its padding, and the
+-- digest from the final state.
+functions SHA2_TEXT
+
+feature {ANY}
+
+  -- `o` and `n` zero bytes.
+  zeros(o: BYTES_BUILDER, n: NAT): BYTES_BUILDER
+    require
+      small: o.length + n <= 1000
+    variant
+      n
+    do
+      if n = 0 then o else SHA2_TEXT.zeros(o.add_byte(0), n - 1) end
+    ensure
+      len: Result.length = o.length + n
+    end
+
+  -- `o` and the last `count` bytes of `x`, the most significant first.
+  big_endian(o: BYTES_BUILDER, x: U64, count: NAT): BYTES_BUILDER
+    require
+      small: o.length + count <= 1000
+      word: count <= 8
+    variant
+      count
+    do
+      if count = 0 then
+        o
+      else
+        SHA2_TEXT.big_endian(o.add_byte((x >> (8 * (count - 1))) % 256), x, count - 1)
+      end
+    ensure
+      len: Result.length = o.length + count
+    end
+
+  -- The eight words of `s`, `size` bytes each, the most significant first.
+  words_bytes(s: SHA_WORDS, size: NAT): BYTES
+    require
+      word: size <= 8
+    do
+      let o = SHA2_TEXT.big_endian(SHA2_TEXT.big_endian(SHA2_TEXT.big_endian(SHA2_TEXT.big_endian(BYTES_BUILDER.empty, s.a, size), s.b, size), s.c, size), s.d, size)
+      SHA2_TEXT.big_endian(SHA2_TEXT.big_endian(SHA2_TEXT.big_endian(SHA2_TEXT.big_endian(o, s.e, size), s.f, size), s.g, size), s.h, size).to_bytes
+    ensure
+      len: Result.length = 8 * size
+    end
+
+end

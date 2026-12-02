@@ -1,0 +1,96 @@
+-- SipHash-2-4 (Aumasson and Bernstein, 2012), in Gardel (Task H.12): a keyed hash of 64 bits,
+-- for tables whose keys come from outside. Two rounds for each word of eight bytes, read with
+-- the least significant byte first, and four at the end. Tested against the reference
+-- vectors.
+functions SIPHASH
+
+feature {ANY}
+
+  hash(key: SIP_KEY, b: BYTES): U64
+    do
+      let s = SIP_STATE.make(key.k0 ^ 0x736f6d6570736575, key.k1 ^ 0x646f72616e646f6d, key.k0 ^ 0x6c7967656e657261, key.k1 ^ 0x7465646279746573)
+      let full = b.length - b.length % 8
+      let last = ((b.length % 256) << 56) | SIPHASH.tail_word(b, full, 0, 0)
+      let ending = SIPHASH.absorb(SIPHASH.words(b, 0, full, s), last)
+      let f = SIPHASH.round(SIPHASH.round(SIPHASH.round(SIPHASH.round(SIP_STATE.make(ending.v0, ending.v1, ending.v2 ^ 0xff, ending.v3)))))
+      f.v0 ^ f.v1 ^ f.v2 ^ f.v3
+    end
+
+  -- The key of 16 bytes, each half read with its least significant byte first, as the
+  -- reference code reads it.
+  key(b: BYTES): SIP_KEY
+    require
+      sixteen: b.length = 16
+    do
+      SIP_KEY.make(SIPHASH.word_at(b, 0), SIPHASH.word_at(b, 8))
+    end
+
+  -- The eight bytes of `b` at `i`, the least significant first.
+  word_at(b: BYTES, i: NAT): U64
+    require
+      inside: i + 8 <= b.length
+    do
+      let low = b.at(i) | (b.at(i + 1) << 8) | (b.at(i + 2) << 16) | (b.at(i + 3) << 24)
+      let high = (b.at(i + 4) << 32) | (b.at(i + 5) << 40) | (b.at(i + 6) << 48) | (b.at(i + 7) << 56)
+      low | high
+    end
+
+  -- The bytes of `b` from `from + j` to its end, fewer than eight, the least significant
+  -- first, after `w`.
+  tail_word(b: BYTES, from: NAT, j: NAT, w: U64): U64
+    require
+      short: from <= b.length and b.length - from < 8
+    variant
+      8 - j
+    do
+      if j < 8 and j < b.length - from then
+        SIPHASH.tail_word(b, from, j + 1, w | (b.at(from + j) << (8 * j)))
+      else
+        w
+      end
+    end
+
+  -- The words of `b` from `i` to `full` into `s`.
+  words(b: BYTES, i: NAT, full: NAT, s: SIP_STATE): SIP_STATE
+    require
+      inside: full <= b.length
+    variant
+      full - i
+    do
+      if i < full and full - i >= 8 then
+        SIPHASH.words(b, i + 8, full, SIPHASH.absorb(s, SIPHASH.word_at(b, i)))
+      else
+        s
+      end
+    end
+
+  -- One word into the state: two rounds between exclusive ors.
+  absorb(s: SIP_STATE, m: U64): SIP_STATE
+    do
+      let r = SIPHASH.round(SIPHASH.round(SIP_STATE.make(s.v0, s.v1, s.v2, s.v3 ^ m)))
+      SIP_STATE.make(r.v0 ^ m, r.v1, r.v2, r.v3)
+    end
+
+  -- SipRound.
+  round(s: SIP_STATE): SIP_STATE
+    do
+      let v0 = s.v0 +% s.v1
+      let v1 = SIPHASH.rotate(s.v1, 13, 51) ^ v0
+      let v2 = s.v2 +% s.v3
+      let v3 = SIPHASH.rotate(s.v3, 16, 48) ^ v2
+      let w0 = SIPHASH.rotate(v0, 32, 32) +% v3
+      let w3 = SIPHASH.rotate(v3, 21, 43) ^ w0
+      let w2 = v2 +% v1
+      let w1 = SIPHASH.rotate(v1, 17, 47) ^ w2
+      SIP_STATE.make(w0, w1, SIPHASH.rotate(w2, 32, 32), w3)
+    end
+
+  -- `x` rotated left by `n`, where `m` is `64 - n`.
+  rotate(x: U64, n: U64, m: U64): U64
+    require
+      amount: n >= 1 and n <= 63 and m = 64 - n
+    do
+      (x << n) | (x >> m)
+    end
+
+end

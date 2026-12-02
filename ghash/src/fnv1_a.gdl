@@ -1,0 +1,52 @@
+-- FNV-1a (Task H.12): a fast hash of bytes for tables, not for security. Each byte is mixed
+-- in by exclusive or, then the hash is multiplied by the FNV prime, wrapping. `hash32` keeps
+-- 32 bits and `hash64` all 64.
+functions FNV1A
+
+feature {ANY}
+
+  hash32(b: BYTES): U64
+    do
+      FNV1A.run32(b, 0, 2166136261)
+    ensure
+      word: Result < 4294967296
+    end
+
+  hash64(b: BYTES): U64
+    do
+      FNV1A.run64(b, 0, 14695981039346656037)
+    end
+
+  -- One byte into a 32-bit hash.
+  step32(h: U64, x: U64): U64
+    do
+      ((h ^ x) *% 16777619) & 4294967295
+    end
+
+  -- One byte into a 64-bit hash.
+  step64(h: U64, x: U64): U64
+    do
+      (h ^ x) *% 1099511628211
+    end
+
+  run32(b: BYTES, i: NAT, h: U64): U64
+    variant
+      b.length - i
+    do
+      if i < b.length then
+        FNV1A.run32(b, i + 1, FNV1A.step32(h, b.at(i)))
+      else
+        h % 4294967296
+      end
+    ensure
+      word: Result < 4294967296
+    end
+
+  run64(b: BYTES, i: NAT, h: U64): U64
+    variant
+      b.length - i
+    do
+      if i < b.length then FNV1A.run64(b, i + 1, FNV1A.step64(h, b.at(i))) else h end
+    end
+
+end

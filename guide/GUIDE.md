@@ -351,6 +351,24 @@ midpoint(lo: NAT, hi: NAT): NAT
 When implementing cryptographic algorithms, hashing, or low-level encodings where overflow is intentional:
 - Use wrapping operators: `+%`, `-%`, `*%`. These are total and defined modulo $2^{64}$, and on `I64` they are two's complement.
 - Use bitwise operators: `&`, `|`, `^`, `<<`, `>>`. They are defined on `U64` only, and rejected on `I64` (`bitwise_on_signed`). Shifts require proving `shift_amount < 64`.
+- Write constants in hex when the standard does: `0x6a09e667`, or `0xedb8_8320` with `_` between digits.
+
+To prove something about bits, put the bit work in small routines of `U64` parameters made only of these operators, literals, the parameters, `if` on a comparison of bits, and calls of other such routines. The verifier states each one over bit vectors too, and an `=` between two of them is proven over bits, where the solver is quick. `ghash`'s CRC-32 proves its table this way:
+
+```eiffel
+bit_step(c: U64): U64
+  do
+    if c & 1 = 1 then (c >> 1) ^ 0xedb88320 else c >> 1 end
+  end
+
+-- In a BOOL fact routine whose contract the loop relies on:
+ensure
+  same: CRC32.by_table(CRC32.bits8(CRC32.index(c, b)), c) = CRC32.by_bits(c, b)
+```
+
+Give such a fact the ranges it holds in: the step above is proven in seconds for a byte and a 32-bit register (`require b < 256 and c < 4294967296`), and runs out of time over all 64 bits. Call it from a routine of the form `fact(...): BOOL ... ensure holds: Result` rather than as a `law` in a `check`: a law named in a `check` is proven again there, and a routine's contract is assumed.
+
+A routine is stated over bits only if all of it is bits: `x << (64 - n)` is not, as `64 - n` is ordinary arithmetic. Pass both amounts instead, `rotate(x: U64, n: U64, m: U64)` with `require m = 64 - n`, and call it with literals, `rotate(x, 13, 51)`, as `ghash`'s SHA-2 and SipHash do. A module with such routines is proven with Z3's older arithmetic solver, which suits bits; one without keeps the default, which suits arithmetic.
 
 ### Deterministic Floating Point (`F64`)
 

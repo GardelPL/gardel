@@ -1,0 +1,7 @@
+[project]
+name = "ghash-tests"
+version = "0.1.0"
+
+[dependencies]
+ghash = { path = ".." }
+gtest = { path = "../../gtest" }

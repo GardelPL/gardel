@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.12, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -923,12 +923,29 @@ Client: an HTTP `Date` header, timestamps in `todo_api`, log lines. Needs H.0c, 
 
 Client: `HASH_MAP` (H.4), ETags in `grest`, signed tokens, TLS tests. Needs H.0b and P5.
 
-- [ ] In Gardel, with wrapping and bitwise operators: FNV-1a, CRC32 and SipHash-2-4. Each tested against published vectors.
-- [ ] CRC32: prove that the table-driven routine equals the bit-by-bit definition. It is small, and it is the first proof in the tree to use the bitvector theory in earnest, so it tests that path.
-- [ ] Through pure foreign routines (G.5's `sha2` example): SHA-256, SHA-512, HMAC, and a constant-time comparison. Each `ensure` states the digest length, and is checked at run time (G-D5).
-- [ ] `HASH` instances for `STRING` and `BYTES` by SipHash, with a key from `Random` (H.1), so a client cannot choose colliding keys.
-- [ ] UUID version 4 from 16 random bytes, formatted by `HEX`.
-- Acceptance: all vectors pass on both platforms. The CRC32 law is proven. The trust report lists the four foreign symbols and no `trusted` clause.
+**Status:** ✅ Completed (2026-12-01), but for `HASH`, which waits for `HASH_MAP` to have a client. A new package, `ghash`, with its cases run by `gardelc test`. Decided with the user on 2026-12-01: P5 (Phase G's foreign routines) does not exist, so SHA-2, HMAC and the comparison are written in Gardel, and a foreign version may later take their place behind the same contracts; the `HASH` concept is not added to the prelude, which would start every proof cache again, until `HASH_MAP` has a client; and the compiler's encoding of bit operators is fixed so that the CRC-32 law can be proven (below).
+
+- [x] In Gardel, with wrapping and bitwise operators: FNV-1a, CRC32 and SipHash-2-4. Each tested against published vectors.
+  - `FNV1A.hash32` and `hash64`; `CRC32.checksum`; `SIPHASH.hash(key, b)` with `SIPHASH.key(b)` reading a `SIP_KEY` from 16 bytes.
+- [x] CRC32: prove that the table-driven routine equals the bit-by-bit definition. It is small, and it is the first proof in the tree to use the bitvector theory in earnest, so it tests that path.
+  - `checksum`'s `bits`: `Result = CRC32.of_bits(b)` for every `b`. The loop over the bytes is proven by induction; at each byte, the table's entry is `bits8` of its index (`table_entry`, by induction over the list the table is made from), and a table step equals eight bit steps for a byte and a 32-bit register (`table_step`, over bit vectors), which keeps the register within 32 bits (`bits_word`). `CRC32` verifies in about 10 s.
+- [x] SHA-256, SHA-512, HMAC, and a constant-time comparison, in Gardel, not through pure foreign routines (decision above). Each `ensure` states the digest length, proven.
+  - `SHA256.digest`, `SHA512.digest`, `HMAC.sha256` and `HMAC.sha512`; `CONSTANT_TIME.equal` reads every byte and gathers the differences with `|`, and its contract states only that equal strings have equal lengths.
+- [ ] `HASH` instances for `STRING` and `BYTES` by SipHash, with a key from `Random` (H.1), so a client cannot choose colliding keys. Not done, by the decision above; `SIPHASH` and `SIP_KEY` are what they will use.
+- [x] UUID version 4 from 16 random bytes, formatted by `HEX`: `UUID.v4`, 36 characters, proven.
+- Acceptance: met. Every vector passes on Windows and on Linux (`scripts/linux/test.sh --test ghash`). The CRC32 law is proven. With no foreign code, the trust report has nothing of `ghash` to list.
+
+**What the CRC proof needed in the compiler.** Each bit operator went to Boogie as `bv2int(op(int2bv x, int2bv y))`, and Z3 4.12.1 does not cancel `int2bv(bv2int(b))`: it could not prove even that one CRC step halves an even register, at 30 million resources, while the whole table-equals-bits step, written by hand in `bv64`, took 3 s.
+
+- A tree of bit operators is now one `bv64` term (`bv_term`), converted at its root and leaves.
+- A routine of `U64` or `NAT` parameters whose body is made of bit operators, literals, its parameters, branches on comparisons of bits, and calls of such routines gets a twin `bvfn_<name>` over `bv64` (`bv_twin_routines`). An expression of bits calls the twin, and `=` between two expressions of bits, or one and a literal, compares bits (`emit_bv_binop`). An axiom ties each routine to its twin at every fuel.
+- In a module with twins, the number a term of bits stands for is read through `bv_inv64`, equal to `bv2int64` but declared, with a triggered range, and the module is proven with Z3's older arithmetic solver, `smt.arith.solver=2`. Through `bv2int64`, even a step of congruence (two calls with equal bits are equal) ran out of time, and every range obligation on a bit operator's value cost a search, so that SipHash's round did not finish; on the congruence, the default solver ran out of time and the older one took 88 ms.
+- A module without twins keeps `bv2int64` and the default solver. The older solver, and `bv_inv64` under the default one, did not prove `0 +% (x +% 5) = x + 5` for `x < 100`, a compiler unit test (`test_c3_lifted_lambdas_are_proven_not_assumed`), which the default solver with `bv2int64` proves in 3 s. So SHA-2's and SipHash's rotations take both shift amounts, `rotate(x, 2, 30)`, which makes them twins.
+- A module with no bit operator is emitted as before, so its proofs and their cache are unchanged. Of the rest of the tree, only `gtest`'s `SPLIT_MIX`, the body of the stdlib's `GENERATOR`, the three `seq_*` examples and some test programs change, each to nested `bv64` terms; none has twins.
+- Two things learned on the way: a law named in a `check` is proven again there (it unrolled the table's 256 entries), so a proof that relies on a fact calls a `BOOL` routine whose contract states it; and a bit fact over all 64 bits can run out where the same with the ranges it is used in (a byte, a 32-bit register) takes seconds.
+- Hexadecimal literals, `0xedb8_8320`, as the grammar (§15) had them, so the SHA-2 constants are written as the standard prints them. `0b` literals and `_` in decimals, also in the grammar, are still not read.
+
+**Tests.** `ghash/tests/cases.txt`: 695 cases, computed by `gen_cases.py` with Python's `hashlib`, `zlib`, `hmac` and `uuid` and its own SipHash and FNV-1a, each checked against the published values first: the CRC check value, FNV-1a's published values, NIST's SHA-2 examples up to a million bytes, padding at every block boundary, RFC 4231's cases 1 to 4, 6 and 7, SipHash's 64 reference vectors, and random messages of every length to 300. They run in 0.2 s. `gardelc/tests/ghash.rs`: the cases; a client proving what the contracts promise; three false claims refused; a law about bits proven, and a false one refused with a counterexample. The package verifies from an empty cache in about 45 s.
 
 #### Task H.13: `gtoml` and `gcli`
 

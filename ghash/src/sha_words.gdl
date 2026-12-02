@@ -1,0 +1,22 @@
+-- Eight words of a SHA-2 state, or of its working variables (Task H.12). SHA-256 keeps 32 bits
+-- in each, SHA-512 all 64.
+module SHA_WORDS
+
+representation {ANY}
+  a: U64
+  b: U64
+  c: U64
+  d: U64
+  e: U64
+  f: U64
+  g: U64
+  h: U64
+
+create {ANY}
+
+  make(a: U64, b: U64, c: U64, d: U64, e: U64, f: U64, g: U64, h: U64): SHA_WORDS
+    do
+      { a = a, b = b, c = c, d = d, e = e, f = f, g = g, h = h }
+    end
+
+end

@@ -1,0 +1,17 @@
+-- The four words of SipHash's state (Task H.12).
+module SIP_STATE
+
+representation {ANY}
+  v0: U64
+  v1: U64
+  v2: U64
+  v3: U64
+
+create {ANY}
+
+  make(v0: U64, v1: U64, v2: U64, v3: U64): SIP_STATE
+    do
+      { v0 = v0, v1 = v1, v2 = v2, v3 = v3 }
+    end
+
+end

@@ -1,0 +1,142 @@
+-- What `ghash` makes of a case's input, as one line of lowercase hex. An input is a command
+-- and its words, each message in hex, `-` for none, or hex `*` a count for that many copies:
+--
+--   crc32 M        CRC32.checksum, 4 bytes        crcbits M   CRC32.of_bits
+--   fnv32 M        FNV1A.hash32, 4 bytes          fnv64 M     FNV1A.hash64, 8 bytes
+--   sha256 M       SHA256.digest                  sha512 M    SHA512.digest
+--   hmac256 K M    HMAC.sha256                    hmac512 K M HMAC.sha512
+--   sip K M        SIPHASH.hash with the key K of 16 bytes, 8 bytes, least significant first
+--   same A B       CONSTANT_TIME.equal: `true` or `false`
+--   uuid R         UUID.v4 of 16 bytes
+--
+-- An input that does not fit gives `none`.
+functions GHASH_TEXT
+
+feature {ANY}
+
+  word(words: LIST[STRING], i: NAT): STRING
+    do
+      if i < words.length then LIST_OPS.at(words, i) else "" end
+    end
+
+  -- `b` `n` more times after `o`.
+  repeated(b: BYTES, n: NAT, o: BYTES_BUILDER): BYTES
+    variant
+      n
+    do
+      if n = 0 or o.length > 100000000 or b.length > 100000000 then
+        o.to_bytes
+      else
+        GHASH_TEXT.repeated(b, n - 1, o.add(b))
+      end
+    end
+
+  -- The bytes a word names.
+  message(s: STRING): OPTION[BYTES]
+    do
+      if s.equals("-") then
+        Some(BYTES.empty)
+      else
+        let parts = s.split('*')
+        match HEX.decode(GHASH_TEXT.word(parts, 0))
+          case Error(_) then
+            None
+          case Ok(b) then
+            if parts.length = 1 then
+              Some(b)
+            else
+              match NUMBER_TEXT.parse_nat(GHASH_TEXT.word(parts, 1))
+                case Ok(n) then Some(GHASH_TEXT.repeated(b, n, BYTES_BUILDER.empty))
+                case Error(_) then None
+              end
+            end
+        end
+      end
+    end
+
+  -- The last `count` bytes of `x` in hex, the most significant first.
+  hex(x: U64, count: NAT): STRING
+    require
+      word: count <= 8
+    do
+      HEX.encode(SHA2_TEXT.big_endian(BYTES_BUILDER.empty, x, count).to_bytes)
+    end
+
+  -- `x` in hex, the least significant byte first, as SipHash's vectors print it.
+  little(x: U64, count: NAT, o: BYTES_BUILDER): STRING
+    require
+      small: o.length + count <= 8
+    variant
+      count
+    do
+      if count = 0 then
+        HEX.encode(o.to_bytes)
+      else
+        GHASH_TEXT.little(x >> 8, count - 1, o.add_byte(x % 256))
+      end
+    end
+
+  -- A command of one message.
+  one(command: STRING, m: BYTES): STRING
+    do
+      if m.length > 1000000000 then
+        "none"
+      else if command.equals("crc32") then
+        GHASH_TEXT.hex(CRC32.checksum(m), 4)
+      else if command.equals("crcbits") then
+        GHASH_TEXT.hex(CRC32.of_bits(m), 4)
+      else if command.equals("fnv32") then
+        GHASH_TEXT.hex(FNV1A.hash32(m), 4)
+      else if command.equals("fnv64") then
+        GHASH_TEXT.hex(FNV1A.hash64(m), 8)
+      else if command.equals("sha256") then
+        HEX.encode(SHA256.digest(m))
+      else if command.equals("sha512") then
+        HEX.encode(SHA512.digest(m))
+      else if command.equals("uuid") then
+        if m.length = 16 then UUID.v4(m) else "none" end
+      else
+        "none"
+      end end end end end end end end
+    end
+
+  -- A command of two messages.
+  two(command: STRING, a: BYTES, b: BYTES): STRING
+    do
+      if a.length > 1000000000 or b.length > 1000000000 then
+        "none"
+      else if command.equals("hmac256") then
+        HEX.encode(HMAC.sha256(a, b))
+      else if command.equals("hmac512") then
+        HEX.encode(HMAC.sha512(a, b))
+      else if command.equals("sip") then
+        if a.length = 16 then GHASH_TEXT.little(SIPHASH.hash(SIPHASH.key(a), b), 8, BYTES_BUILDER.empty) else "none" end
+      else if command.equals("same") then
+        if CONSTANT_TIME.equal(a, b) then "true" else "false" end
+      else
+        "none"
+      end end end end end
+    end
+
+  got(input: STRING): STRING
+    do
+      let words = input.split(' ')
+      let command = GHASH_TEXT.word(words, 0)
+      match GHASH_TEXT.message(GHASH_TEXT.word(words, 1))
+        case None then
+          "none"
+        case Some(a) then
+          if words.length = 2 then
+            GHASH_TEXT.one(command, a)
+          else if words.length = 3 then
+            match GHASH_TEXT.message(GHASH_TEXT.word(words, 2))
+              case None then "none"
+              case Some(b) then GHASH_TEXT.two(command, a, b)
+            end
+          else
+            "none"
+          end end
+      end
+    end
+
+end

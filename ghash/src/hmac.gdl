@@ -1,0 +1,59 @@
+-- HMAC (RFC 2104) over SHA-256 and SHA-512, in Gardel (Task H.12): the hash of the key padded
+-- and mixed with `0x5c`, then of the key mixed with `0x36` and the message. A key longer than
+-- a block is hashed first. Tested against the vectors of RFC 4231.
+functions HMAC
+
+feature {ANY}
+
+  sha256(key: BYTES, message: BYTES): BYTES
+    require
+      key_fits: key.length < 2305843009213693952
+      fits: message.length < 2305843009213693952 - 64
+    do
+      let k = if key.length > 64 then SHA256.digest(key) else key end
+      let inner = SHA256.digest(HMAC.mixed(k, 0x36, 64).concat(message))
+      SHA256.digest(HMAC.mixed(k, 0x5c, 64).concat(inner))
+    ensure
+      len: Result.length = 32
+    end
+
+  sha512(key: BYTES, message: BYTES): BYTES
+    require
+      key_fits: key.length < 2305843009213693952
+      fits: message.length < 2305843009213693952 - 128
+    do
+      let k = if key.length > 128 then SHA512.digest(key) else key end
+      let inner = SHA512.digest(HMAC.mixed(k, 0x36, 128).concat(message))
+      SHA512.digest(HMAC.mixed(k, 0x5c, 128).concat(inner))
+    ensure
+      len: Result.length = 64
+    end
+
+  -- The key, with zeros up to `size` bytes, each byte mixed with `pad`.
+  mixed(k: BYTES, pad: U64, size: NAT): BYTES
+    require
+      fits: k.length <= size and size <= 128
+    do
+      HMAC.mix_from(k, pad, size, 0, BYTES_BUILDER.empty).to_bytes
+    ensure
+      len: Result.length = size
+    end
+
+  mix_from(k: BYTES, pad: U64, size: NAT, i: NAT, o: BYTES_BUILDER): BYTES_BUILDER
+    require
+      fits: size <= 128
+      done: o.length = i and i <= size
+    variant
+      size - i
+    do
+      if i < size then
+        let x = if i < k.length then k.at(i) else 0 end
+        HMAC.mix_from(k, pad, size, i + 1, o.add_byte((x ^ pad) % 256))
+      else
+        o
+      end
+    ensure
+      len: Result.length = size
+    end
+
+end
