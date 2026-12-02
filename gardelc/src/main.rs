@@ -18,6 +18,7 @@ mod boogie_reserved;
 mod c11_typed;
 mod host_files;
 mod compat;
+mod check_log_cmd;
 mod doc_cmd;
 mod fmt_cmd;
 pub mod manifest;
@@ -17492,6 +17493,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("boogie_params.rs", include_str!("boogie_params.rs")),
     ("boogie_reserved.rs", include_str!("boogie_reserved.rs")),
     ("c11_typed.rs", include_str!("c11_typed.rs")),
+    ("check_log_cmd.rs", include_str!("check_log_cmd.rs")),
     ("compat.rs", include_str!("compat.rs")),
     ("doc_cmd.rs", include_str!("doc_cmd.rs")),
     ("fmt_cmd.rs", include_str!("fmt_cmd.rs")),
@@ -23038,6 +23040,9 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "mutate") {
         std::process::exit(mutate_cmd::run(&args[2..]));
     }
+    if args.get(1).is_some_and(|a| a == "check-log") {
+        std::process::exit(check_log_cmd::run(&args[2..]));
+    }
     if args.get(1).is_some_and(|a| a == "doc") {
         std::process::exit(doc_cmd::run(&args[2..]));
     }
@@ -23049,6 +23054,7 @@ fn main() {
             "Usage: gardelc <input.gdl ... | DIR | --project <DIR> | --stdlib> [--no-prelude] [--inspect [MODULE]] [--emit-stdlib [DIR]] [--json-diagnostics] [--fuel <N>] [--z3-seed <N>] [--z3-rlimit <N>] [--audit] [--strict] [--bounded-check] [--verify-deps] [--run] [--no-verify]"
         );
         eprintln!("       gardelc test [DIR] [--filter <NAME>]  verify, build and run each program of DIR/tests (§4.2)");
+        eprintln!("       gardelc check-log <LOG> <MODULE.routine> [--project <DIR>]  run a trace property of the package in DIR over an event log (§11.6)");
         eprintln!("       gardelc doc [DIR] [--out <DIR>]  write a Markdown page for each module of the package, with its contracts, to DIR/build/doc");
         eprintln!("       gardelc fmt [PATH ...] [--check]  give .gdl files the one style; --check lists those that differ from it");
         eprintln!("       gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--list]  change the package's code in small ways, and report the changes that neither its proofs nor its tests refuse (§4.2)");

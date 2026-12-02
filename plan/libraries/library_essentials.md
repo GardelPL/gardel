@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-02): H.0a to H.0e, H.1 to H.7, H.6b, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.18, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.8, H.15, H.17, H.19 and H.20. Decisions 1 to 6, 10, 11, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-02): H.0a to H.0e, H.1 to H.7, H.6b, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.18, H.20, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.8, H.15, H.17 and H.19. Decisions 1 to 6, 10 to 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -170,7 +170,7 @@ flowchart TD
 9. **Where TLS lives.** Proposed: in the host, as `ListenTls` and `ConnectTls`, so a program sees plain bytes and the same `Received` and `Send`. In Gardel code it would need a native command per record, and the keys would pass through the event log.
 10. **Test discovery.** Proposed: a package's `tests/` directory is a client package, as `ghttp/tests` and `gjson/tests` already are, and `gardelc test` runs each `program` in it.
 11. **Formatter style.** Proposed: one style, no options. Taken as proposed (H.18, 2026-12-02); the style is spec §4.2.5.
-12. **Trace property language.** Proposed: a pure Gardel routine over a list of log entries, so no new language is needed.
+12. **Trace property language.** Proposed: a pure Gardel routine over a list of log entries, so no new language is needed. Taken as proposed (H.20, 2026-12-02).
 13. **Derived instances for enumerations (H.0c).** Proposed: a sum whose variants all have no fields may write `satisfies CANONICAL_EQ` or `satisfies ORD` with no method bodies, and the compiler supplies them, ordered by declaration as in B&W §8.1. No new syntax. A sum with fields still writes its own.
 14. **`LIST_OPS` calling style.** `LIST` uses `LIST_OPS.map(xs, f)`, while `SEQ`, `OPTION` and `RESULT` use `s.map(f)`. Proposed: keep both, since `LIST` is also the ghost model, but give every law the same name on every type (`map_fusion`, `filter_append`, ...), as there is no functor concept to share them.
 15. **A generator at the end of a bounded type (H.22).** A step over `NAT` overflows after 2^64 items, and the verifier refuses `s + 1` in a step's lambda. Proposed: the library offers both forms, `GENERATOR` with a step that never ends (the client wraps with `+%` or uses `BIGNAT`) and `UNFOLD` with a step that returns `OPTION`, as Elixir's `Stream.unfold` returns `nil`. It does not pick wrapping for the client.
@@ -1094,13 +1094,25 @@ Client: an editor. The verification browser of F.11 is the first step; this is t
 
 Client: the properties Phase F lists as "not proven, checked by the scripted run", and liveness, which decision 8 of Phase F excludes. Needs decision 12 and H.2.
 
-- [ ] Package `gtrace`: `LOG_ENTRY` (an event, a command or the exit) and a reader of the log format of spec §11.6 into a list.
-- [ ] A property is a pure routine `holds(log: LIST[LOG_ENTRY]): BOOL`. Helpers: `every_request_answered`, `no_send_after_close`, `answered_within(n_events)`.
-- [ ] `gardelc check-log <file> <property>` runs it over a recorded log.
-- [ ] Apply it to `grest`: that each complete request gets the router's answer, and that `Connection: close` closes, both unproven in F.6 and F.8.
-- [ ] One table in `verified_libraries.md` of every unproven property and the test or trace property that covers it.
-- Acceptance: the two `grest` properties are checked over the logs of the socket tests, and a mutation of each fails its check.
-- This proves nothing about runs that were not recorded. It is a test, and the documents must say so.
+**Status:** ✅ Completed (2026-12-02). Decision 12 taken as proposed: a property is a pure Gardel routine. A new package, `gtrace`; `gardelc check-log`; and `grest` 0.10.0 with `REST_TRACE`.
+
+- [x] Package `gtrace`: `LOG_ENTRY` (an event, a command or the exit) and a reader of the log format of spec §11.6 into a list.
+- [x] A property is a pure routine `holds(log: LIST[LOG_ENTRY]): BOOL`. Helpers: `every_request_answered`, `no_send_after_close`, `answered_within(n_events)`.
+- [x] `gardelc check-log <file> <property>` runs it over a recorded log.
+- [x] Apply it to `grest`: that each complete request gets the router's answer, and that `Connection: close` closes, both unproven in F.6 and F.8.
+- [x] One table in `verified_libraries.md` of every unproven property and the test or trace property that covers it.
+- Acceptance: the two `grest` properties are checked over the logs of the socket tests, and a mutation of each fails its check. Met: see below.
+- This proves nothing about runs that were not recorded. It is a test, and the documents must say so. They do: `gtrace`'s README, `TRACE`'s comment, spec §11.6, the guide and `verified_libraries.md`.
+
+**Design.** `LOG_ENTRY` is `LogHeader(program)`, `LogArg(text)`, `LogEvent(name, fields)`, `LogCommand(name, fields)` or `LogExit(code)`, with each field as bytes, its `%XX` escapes read. Entries are names and bytes, not `EVENT` and `COMMAND` values, as only the host can make a `CONN_ID`; a connection is the number the log gives it (`connection`, `event_on`, `command_on`). `LOG_READER.read` gives the entries or `NotALog` or `BadLine(n)`. `TRACE` has the three helpers of the plan, with "a request" as what one `Received` brings, and the pieces for a protocol's own: `connections`, `received(log, c)` and `sent(log, c)`, the bytes of a connection joined, and `closed_after_sends`. `gardelc check-log <LOG> <MODULE.routine> [--project DIR]` writes a client package in `DIR/build/check_log`, depending on the package in `DIR` and on `gtrace` (from `DIR`'s manifest), whose program reads the log on standard input with `IO.read_line` and calls the property; it verifies and builds it as any client, and runs it: exit status 0, 1, or 2 for a text that is not a log, a package with no `gtrace`, or a build that fails. `REST_TRACE`, in `grest`, reads the bytes of each connection with `HTTP_PARSER` and the answers with `HTTP_RESPONSE_PARSER`, each answer read for its request's method, so a `HEAD` answer has no body; neither depends on where TCP cut them. `each_request_answered`: each complete request gets an answer, in order, up to one that asks to close or an answer that closes; a request never complete is owed nothing, and bytes that are not a request get one answer. `closes_when_asked`: the answer to a request that asks to close, an HTTP/1.0 one, or bytes that are not a request is the last thing sent, and the program's `Close` follows it. Both walk the requests with a count that falls by one per request, so they terminate without a proof that the parser consumes bytes.
+
+**Tests.** `gardelc/tests/gtrace.rs`: a hand-written log of two connections, over which a client's properties hold (the bytes of a connection with escapes read, the header, the argument, the exit) or fail (`answered_within(log, 2)`, `no_send_after_close` after a `Close`); a text with no header and one with a bad escape refused with its line; a package with no `gtrace`, a property that is not `MODULE.routine` and a log that is not there refused. `gardelc/tests/packages.rs`: `hello_api`'s socket session is recorded (split requests, a chunked body, a `501`, pipelined requests with a `HEAD`, HTTP/1.0, idle connections and half a request), and `REST_TRACE`'s two properties and `no_send_after_close` hold over it; with the first answer taken out of the log, `each_request_answered` fails and `closes_when_asked` holds, and with no `Close`, the reverse. `gardelc/tests/todo_api.rs`: both hold over the recording of its run with the port from the environment.
+
+**Mutations.** Each property fails over the log mutated for it (above). And in code, on a copy: `ghttp`'s `HTTP_PIPELINE.split` reading on after a request that asks to close, which the verifier allows (F.8 found it with the scripted run). `hello_api` built on it verifies with no error; a recording of a request asking to close and an HTTP/1.0 one, each left open by the server, fails `closes_when_asked`, and `each_request_answered` holds over it.
+
+**Time.** The packages and tests verified cold, as the new source file changed the verifier id: `grest`'s tests 44 minutes, `hello_api`'s 15, `todo_api`'s 12. `gtrace` verifies in 42 s, and a `check-log` after its first build in under a minute, most of it `gcc`.
+
+**Limits.** A property says nothing of runs that were not recorded. Liveness is not covered beyond what a finite log shows: `answered_within(n)` counts entries, not time. `REST_TRACE` parses with `ghttp`'s default limits, which a service with others may not share. The generic `every_request_answered` counts a `Received`, not a request, so it is for line or message protocols; HTTP has `REST_TRACE`'s. `check-log` writes into `DIR/build/check_log`, so two runs on one package at once share it. That an answer is the router's, rather than any answer, is checked by the socket tests' expected texts, not by `REST_TRACE`. No code mutation was tried for `each_request_answered`: only its log was mutated.
 
 ---
 

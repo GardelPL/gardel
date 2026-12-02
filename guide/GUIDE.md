@@ -82,6 +82,7 @@ This guide is written for two audiences:
   - [The State Proves Itself](#the-state-proves-itself)
   - [What Is and Is Not Guaranteed](#what-is-and-is-not-guaranteed)
   - [Scripted Runs, Record and Replay](#scripted-runs-record-and-replay)
+  - [Properties of a Recorded Run: `gtrace` and `gardelc check-log`](#properties-of-a-recorded-run-gtrace-and-gardelc-check-log)
 - [15. SMT Proofs & AI Agent Verification Workflow](#15-smt-proofs--ai-agent-verification-workflow)
   - [The Boogie / Z3 Verification Engine](#the-boogie--z3-verification-engine)
   - [The AI Autonomous Repair Loop (`--json-diagnostics`)](#the-ai-autonomous-repair-loop---json-diagnostics)
@@ -1738,6 +1739,35 @@ The log holds the commands and the exit code as well as the events. A replay com
 
 A log holds everything the program received, in the clear, and has no size limit: random bytes too, and the times read, so a replay on another day gives the same output, and a log of a program that makes keys from `Random` is as secret as the keys. In a script, `Clock:1:1795000000000:42` and `RandomBytes:2:%00%FF` give a time and two bytes, and `EnvRead:3:8080` and `EnvMissing:3` a variable's value and its absence. The value of a variable read is in the log too. A replay shows that the commands repeat, not that their real effects did.
 
+### Properties of a Recorded Run: `gtrace` and `gardelc check-log`
+
+Some things a server does are not proven: `grest`'s contract bounds what a step sends, not what it says, so that each request gets an answer, and not only a `Close`, is not a theorem. A log can still be checked for it. The package `gtrace` reads a log into a list of `LOG_ENTRY`, and a property is a pure Gardel routine over that list, written in a package that depends on `gtrace`:
+
+```eiffel
+-- Properties of an echo server's runs.
+functions ECHO_TRACE
+
+feature {ANY}
+
+  -- Each `Received` is answered within the next two entries of the log.
+  quick(log: LIST[LOG_ENTRY]): BOOL
+    do
+      TRACE.answered_within(log, 2)
+    end
+
+end
+```
+
+```bash
+$ GARDEL_RECORD=run.log ./build/echo_server_bin
+$ gardelc check-log run.log ECHO_TRACE.quick
+[check-log] ECHO_TRACE.quick holds over `run.log`
+```
+
+`check-log` writes a small client package in `build/check_log`, whose program reads the log with `LOG_READER` and calls the property, and verifies and builds it as any other: exit status 0 when the property holds, 1 when it fails, 2 when the log is not a log. An entry is `LogHeader`, `LogArg`, `LogEvent(name, fields)`, `LogCommand(name, fields)` or `LogExit(code)`, with its fields as bytes, `%XX` escapes read; `TRACE` has `no_send_after_close`, `every_request_answered` and `answered_within(n)`, and the pieces to write others: the connections of a run, the bytes received and sent on one, and whether it was closed after its last `Send`. `grest`'s `REST_TRACE.each_request_answered` and `closes_when_asked` read those bytes as HTTP, and `gardelc`'s tests run them over the recordings of `hello_api` and `todo_api`.
+
+A property checked over a log says something about that run, and about no other. It is a test, not a proof.
+
 ---
 
 ## 15. SMT Proofs & AI Agent Verification Workflow
@@ -2910,6 +2940,10 @@ gardelc fmt [PATH ...] [--check]
 
 # Write a Markdown page for each module of the package, with its contracts, to DIR/build/doc
 gardelc doc [DIR] [--out <DIR>]
+
+# Run a trace property of the package in DIR (default .) over an event log: exit status 0
+# when it holds, 1 when it fails, 2 when the log is not one
+gardelc check-log <LOG> <MODULE.routine> [--project <DIR>]
 
 # Check MODULE first, and stop at the first module with an error
 gardelc <file.gdl> --fail-fast <MODULE>

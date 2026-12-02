@@ -1,9 +1,10 @@
 [project]
 name = "grest"
-version = "0.9.0"
+version = "0.10.0"
 
 [dependencies]
 glimit = { path = "../glimit" }
 ghttp = { path = "../ghttp" }
 gjson = { path = "../gjson" }
 gparse = { path = "../gparse" }
+gtrace = { path = "../gtrace" }

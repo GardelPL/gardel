@@ -1048,6 +1048,22 @@ Mutations: 18, each on a private copy, each turned a test red, through the tests
 
 Each milestone can ship alone, so the phase can stop at any of them with something finished.
 
+### What is not proven, and what checks it
+
+Collected in Task H.20 of [Phase H](library_essentials.md). A trace property (`gtrace`) runs over a recorded log with `gardelc check-log`; it, like a scripted run or a socket test, says something only of the runs it is given.
+
+| Library | Not proven | Checked by |
+| :--- | :--- | :--- |
+| `grest` (F.6) | A complete request gets the router's answer, and not only a `Close` | `REST_TRACE.each_request_answered` over the recordings of `hello_api` (`tests/packages.rs`) and `todo_api` (`tests/todo_api.rs`); `grest`'s scripted run |
+| `grest` (F.8) | `Connection: close` and HTTP/1.0 close the connection | `REST_TRACE.closes_when_asked` over the same recordings; `grest`'s scripted run |
+| `grest` (F.8) | A `HEAD` answer has no body | `grest`'s scripted run; `hello_api`'s socket test |
+| `grest` (F.8) | A late answer is the one sent when the time runs out, and an answered wait leaves the table | `grest`'s scripted relay |
+| `todo_api` (F.6) | A handler's change reaches the next request, and a delete deletes | `todo_api`'s socket session (`tests/todo_api.rs`) |
+| `api_gateway` (F.8) | Each call's timer is set and cancelled | The socket test (`tests/api_gateway.rs`) |
+| `api_gateway` (F.8) | Bytes on a connection are the answer of the call on it | Nothing yet |
+| `gtui` (F.10) | A view gives a screen of the size it was given | Nothing: `TUI` draws the blank screen when it does not (`SCREEN.fitted`) |
+| `gtui` (F.16) | `TEXT_AREA.of_text(t).text = t` for a `STRING`, through UTF-8 (proven for characters) | `tests/gtui.rs` |
+
 ---
 
 ## 7. Main risks

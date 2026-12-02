@@ -278,6 +278,18 @@ fn logs_each_request_on_the_port_from_the_environment(dir: &Dir) {
         .expect("the replay runs");
     assert_eq!(lines(&again), lines(&out), "{}", all(&again));
     assert!(!all(&again).contains("differs from the log"), "{}", all(&again));
+
+    // `grest`'s trace properties hold over the recording (Task H.20): both requests were
+    // answered, and the one that asked to close was the last, with the connection closed.
+    for property in ["REST_TRACE.each_request_answered", "REST_TRACE.closes_when_asked"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gardelc"))
+            .current_dir(&dir.0)
+            .env("GARDEL_CACHE_DIR", dir.0.join("cache"))
+            .args(["check-log", "env.log", property, "--project", &root().join("grest").to_string_lossy()])
+            .output()
+            .expect("gardelc runs");
+        assert!(out.status.success() && all(&out).contains(&format!("{property} holds")), "{}\n{log}", all(&out));
+    }
 }
 
 /// One answer from `socket`: its head, up to the blank line, and as many body bytes as its

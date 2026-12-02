@@ -1367,7 +1367,12 @@ fn a_service_on_grest_verifies_and_answers() {
     if std::net::TcpListener::bind(("127.0.0.1", 8090)).is_err() {
         return;
     }
-    let mut server = Command::new(world.dir.join(format!("build/hello_api_bin{EXE}"))).spawn().expect("the service starts");
+    // The run is recorded (spec §11.6), for the trace properties at the end (Task H.20).
+    let mut server = Command::new(world.dir.join(format!("build/hello_api_bin{EXE}")))
+        .current_dir(&world.dir)
+        .env("GARDEL_RECORD", "hello.log")
+        .spawn()
+        .expect("the service starts");
     // Each part is its own write, with a pause, so the server sees it as its own read.
     let ask = |parts: &[&str]| -> String {
         let mut socket = std::net::TcpStream::connect(("127.0.0.1", 8090)).expect("connect");
@@ -1476,6 +1481,52 @@ fn a_service_on_grest_verifies_and_answers() {
     let (closed, waited) = swept.expect("the service was up");
     assert_eq!(closed, ["", ""], "an idle connection is closed unanswered");
     assert!(waited >= std::time::Duration::from_secs(3) && waited <= std::time::Duration::from_secs(8), "closed after {waited:?}");
+
+    the_run_has_the_trace_properties(&world, &root);
+}
+
+/// Task H.20: `grest`'s trace properties hold over the recording of the run above, and
+/// `gtrace`'s `no_send_after_close` too. Each property fails over a log with a change it is
+/// there to catch: an answer that was never sent, and a close that never came.
+fn the_run_has_the_trace_properties(world: &World, root: &std::path::Path) {
+    let log = world.dir.join("hello.log");
+    let text = fs::read_to_string(&log).expect("the recording");
+    let check = |log: &std::path::Path, property: &str, package: &str| -> Output {
+        Command::new(env!("CARGO_BIN_EXE_gardelc"))
+            .current_dir(&world.dir)
+            .env("GARDEL_CACHE_DIR", world.dir.join("cache"))
+            .args(["check-log", &log.to_string_lossy(), property, "--project", &root.join(package).to_string_lossy()])
+            .output()
+            .expect("gardelc runs")
+    };
+    for (property, package) in [
+        ("REST_TRACE.each_request_answered", "grest"),
+        ("REST_TRACE.closes_when_asked", "grest"),
+        ("TRACE.no_send_after_close", "gtrace"),
+    ] {
+        let out = check(&log, property, package);
+        assert!(out.status.success() && all(&out).contains(&format!("{property} holds")), "{}
+{text}", all(&out));
+    }
+    // The first connection asked for `/hello` and was answered: without the answer, the
+    // request is unanswered. Without any `Close`, no connection that asked to close was closed.
+    let first_send = text.lines().find(|l| l.starts_with("command Send:")).expect("an answer");
+    let unanswered = text.replacen(&format!("{first_send}
+"), "", 1);
+    let unclosed: String = text.lines().filter(|l| !l.starts_with("command Close:")).map(|l| format!("{l}
+")).collect();
+    for (name, mutant, property, other) in [
+        ("unanswered.log", unanswered, "REST_TRACE.each_request_answered", "REST_TRACE.closes_when_asked"),
+        ("unclosed.log", unclosed, "REST_TRACE.closes_when_asked", "REST_TRACE.each_request_answered"),
+    ] {
+        let path = world.dir.join(name);
+        fs::write(&path, mutant).expect("the changed log");
+        let out = check(&path, property, "grest");
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", all(&out));
+        assert!(all(&out).contains(&format!("{property} FAILS")), "{name}: {}", all(&out));
+        let out = check(&path, other, "grest");
+        assert!(out.status.success(), "{name}, {other}: {}", all(&out));
+    }
 }
 
 /// One answer from `socket`: its head, up to the blank line, and as many body bytes as its
