@@ -1333,6 +1333,55 @@ The compiler writes `equals` as `Current = other`, which also makes `LOG_LEVEL` 
 
 All of it is verified, as if you had written it. A routine you write yourself is kept instead, and the laws are proven for yours. A sum with a field, or a record, must write `equals` and `less_than` (`E0323`).
 
+An enumeration that lists `SHOW` also gets `show`, its variant's name: `Warn.show` is `Warn`.
+
+### Showing a Value
+
+`concept SHOW` has one method, `show: STRING`, the value as text for a person: a log line, or a test that failed. Numbers, `BOOL`, `CHAR` and `STRING` have it, and so do `OPTION[A]` and `LIST[A]` when `A` does. Each is written as Gardel source writes the value:
+
+| Value | `show` |
+| :--- | :--- |
+| `42`, an `I64` of -7 | `42`, `-7` |
+| `True` | `True` |
+| `'a'`, a tab | `'a'`, `'\t'` |
+| the text `a "b"` and a line feed | `"a \"b\"\n"` |
+| `Some` of the list of 1 and 2 | `Some([1, 2])` |
+| `None`, an empty list | `None`, `[]` |
+
+A string and a character are quoted and escaped as a literal is, so what is shown reads back as the same value.
+
+Each instance states its text as scalars, and a client proves a text against a literal of its own:
+
+```gardel
+shown: STRING
+  do
+    Some(LIST.empty.prepend(2).prepend(1)).show
+  ensure
+    text: Result.chars = "Some([1, 2])".chars
+  end
+```
+
+`STRING_BUILDER` and the routines of `SHOW_TEXT`, `SHOW_OPTION` and `SHOW_LIST` hold the instances; `n.show` on a `NAT` is `SHOW_TEXT.nat(n)`. A text that would not fit a `STRING` is cut, and the contracts say when it is whole: always for a number, a truth value and a character, and for a string below a sixth of the longest text.
+
+Give your own type a `show` and list `SHOW`, and lists and options of it can be shown too. Through a bound `[T: SHOW]`, `x.show` is only some `STRING`:
+
+```gardel
+module TWICE[T: SHOW]
+
+create {ANY}
+
+  twice(x: T): STRING
+    require
+      fits: x.show.byte_length <= 9223372036854775807
+    do
+      x.show.concat(x.show)
+    end
+
+end
+```
+
+`TWICE.twice(7)` is `77`. Showing a list of a type with no `show` is `E0317`.
+
 ### Bounds on Type Parameters
 
 A bound gives a type parameter the methods of its concept, and the proof their laws:
@@ -2062,11 +2111,11 @@ Every program automatically sees the **Standard Prelude**:
 
 | Kind | Names |
 | :--- | :--- |
-| Concepts | `EQ`, `CANONICAL_EQ`, `ORD` |
+| Concepts | `EQ`, `CANONICAL_EQ`, `ORD`, `SHOW` |
 | Core types | `OPTION[A]`, `RESULT[E, A]`, `IO_ERROR` |
 | Collections | `SEQ[A]`, `LIST[A]`, `LIST_OPS`, `ARRAY[A]`, `MAP[K, V]`, `SET[K]`, `QUEUE[A]`, `HEAP[K]`, `KEY_ORDER[K]`, `HEAP_ORDER[K]`, `SORTING[K]`, `GENERATOR[S, A]`, `UNFOLD[S, A]` |
 | Numbers | `BIGNAT`, `NUMBER_TEXT`, `NUMBER_ERROR` |
-| Text | `STRING`, `STRING_ERROR`, `BYTES`, `BYTES_BUILDER`, `STRING_BUILDER`, `TEXT_FORMAT` |
+| Text | `STRING`, `STRING_ERROR`, `BYTES`, `BYTES_BUILDER`, `STRING_BUILDER`, `TEXT_FORMAT`, `SHOW_TEXT`, `SHOW_OPTION[A]`, `SHOW_LIST[A]` |
 | Encodings | `HEX`, `BASE64`, `PERCENT`, `CODEC_ERROR` |
 | Functions | `FUNCTION_OPS` |
 | Reactive programs | `STEP[S]`, `COMMAND`, `EVENT`, `KEY`, `CONN_ID` |

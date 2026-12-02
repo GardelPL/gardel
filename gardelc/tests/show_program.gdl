@@ -1,0 +1,54 @@
+-- Prints values through `show` (Task H.6b): numbers at their limits, text with escapes, nested
+-- options and lists, a derived instance, and one written by hand.
+program MAIN
+
+feature {ANY}
+
+  line(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length <= 1000000 and b.byte_length <= 1000000 then a.concat(" ").concat(b) else a end
+    end
+
+  nothing: OPTION[LIST[NAT]]
+    do
+      None
+    end
+
+  nested: LIST[OPTION[LIST[NAT]]]
+    do
+      LIST.empty.prepend(MAIN.nothing).prepend(Some(LIST.empty)).prepend(Some(LIST.empty.prepend(2).prepend(1)))
+    end
+
+  chars: LIST[CHAR]
+    do
+      LIST.empty.prepend('\u{7F}').prepend('\u{1}').prepend('\t').prepend('\'').prepend('é')
+    end
+
+  report: STRING
+    do
+      let a = line(Some(LIST.empty.prepend(2).prepend(1)).show, 18446744073709551615.show)
+      let b = line(a, False.show)
+      let c = line(b, "tab\there \"q\" back\\slash\n".show)
+      let d = line(c, High.show)
+      let e = line(d, TWICE.twice(Low))
+      let f = line(e, MAIN.nested.show)
+      let g = line(f, MAIN.chars.show)
+      line(line(g, LIST.empty.prepend(High).prepend(Low).show), Some(POINT.at(3, 4)).show)
+    end
+
+  negative(i: I64): STRING
+    do
+      i.show
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        IO.print_line(report)
+        IO.print_line(negative(-9223372036854775807 - 1))
+        IO.print_line(negative(0))
+        IO.exit(0)
+      end
+    end
+
+end

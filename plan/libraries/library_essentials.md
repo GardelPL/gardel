@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-02): H.0a to H.0e, H.1 to H.7, H.6b, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.8, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -730,11 +730,28 @@ Client: every program that prints. Today text is built with `concat`, and there 
 
 Client: every program that prints a value, and `gtest`'s failure messages (H.9). Needs H.0a and H.6. Split from H.6 on 2026-11-20: it is compiler work, where H.6 was a library.
 
-- [ ] `concept SHOW` in the prelude with `show: STRING`, and an `ensure` on its text a client can use, as H.0a's `LABEL.show` needed.
-- [ ] Built-in instances for the number types, `BOOL`, `CHAR` and `STRING`, in the type checker, Boogie and C, each stating its text with `NUMBER_TEXT` and `STRING_BUILDER`.
-- [ ] Instances for `OPTION[A]` and `LIST[A]` given `A: SHOW`.
-- [ ] A derived `SHOW` for an enumeration (H.0c), printing the variant's name.
+**Status:** ✅ Completed (2026-12-02). Acceptance met: a client proves `Some(xs).show.chars = "Some([1, 2])".chars`, the C program prints it, and eight false claims about shown values are refused, none by a timeout.
+
+- [x] `concept SHOW` in the prelude with `show: STRING` (`stdlib/concepts/show.gdl`). The concept itself has no `ensure`: no fact holds of every text. Each instance states its text in its contract instead, as scalars (`Result.chars = ...`). That is what H.0a's `LABEL.show` lacked: a client does not see what another module's string literal holds, so a contract that names one tells it nothing.
+- [x] Built-in instances for `NAT`, `U64`, `I64`, `BOOL`, `CHAR` and `STRING`, in the name checker, Boogie and C. `MATH_INT` has none, as it has no C form. They are Gardel, in the new prelude module `SHOW_TEXT`, built with `STRING_BUILDER`; `x.show` on a built-in type is a call of its routine.
+- [x] Instances for `OPTION[A]` and `LIST[A]` given `A: SHOW`: `SHOW_OPTION[A: SHOW]` and `SHOW_LIST[A: SHOW]`, bounded generics whose bound is linked at each use as H.0a links any user concept.
+- [x] A derived `SHOW` for an enumeration (H.0c), printing the variant's name.
 - Acceptance: a client prints `Some([1, 2])` through `SHOW` and proves its text. A false claim about a shown value is refused.
+
+**The texts.** Each is written as Gardel source writes the value: `42`, `-7`, `True`, `'a'`, `"a\"b"`, `Some([1, 2])`, `[Low, High]`. A string and a character are quoted and escaped as a literal is (`\"`, `\'`, `\\`, `\n`, `\r`, `\t`, `\0`, and `\u{1F}` for any other byte below 0x20 and for 0x7F), so a shown string reads back as itself. A text that would not fit a `STRING` is cut: a string longer than a sixth of the longest text is shown as `"..."`, as each scalar may take six bytes escaped, and a list stops after the last item that fits. Each contract says when its text is whole: always for a number, a truth value and a character; for a string of at most 3,074,457,345,618,258,602 bytes; for an option when the item's text leaves six bytes; for a list when `SHOW_LIST.size(xs)` fits.
+
+**The compiler.**
+- *The instance of a built-in type.* `builtin_show_routine(ty)` names the routine that shows a `NAT`, `U64`, `I64`, `BOOL`, `CHAR`, `STRING`, `OPTION[A]` or `LIST[A]`. The Boogie emitter, `ConceptWalk` (which finds each use of a bounded generic, so that its link is emitted) and the C backend turn `x.show` into that call when the receiver has one of these types. The name checker lets `show` through on them and types it `STRING`. `satisfies_concept` says they satisfy `SHOW`, and `OPTION[A]` and `LIST[A]` only when `A` does. Any `show` with no argument brings the three modules into a module's Boogie context, as the receiver's type is not known where the context is chosen.
+- *Nested instances.* `Some(xs).show` with `xs: LIST[NAT]` uses `SHOW_OPTION` at `LIST[NAT]`, whose link calls `SHOW_LIST.of`, which uses `SHOW_LIST` at `NAT`. That use is in no source, so `ConceptWalk` walks the call a `SHOW` link makes when it records a use, and the inner link is emitted too.
+- *Derived.* `DERIVABLE` gains `("SHOW", "show")`. The derived `show` matches on `Current` and gives the variant's name, with `shown_i: Current = V implies Result.chars = LIST.empty.prepend(..)` for each variant and `short` for the longest name; it is verified like any routine. A record that lists `SHOW` with no `show` is `E0323`.
+- *Clients see contracts.* A prelude routine's body is not given to a client, so each model (`decimal`, `escape`, `escaped`, `hex`, `items`, `items_size`, `separator`, `text`, `size`) states its body in a `def` ensure, as `gtime`'s do. The first try, with bodies only, proved only the texts of `BOOL` and of the enumeration. `SHOW_LIST.of` and `SHOW_OPTION.of` state their byte length too, as an option of a list needs the list's length for its own condition.
+
+**Result.** `gardelc/tests/show.rs` has four tests. A client proves eleven texts: a number, a negative `I64`, `False`, `'a'`, a string with a quote, `Some([1, 2])`, `None`, a derived `High`, `[Low, High]`, `TWICE.twice(7)` through a bound, and `Some(p)` of a record with its own `show`. Eight false claims, and one past what a bound promises, are refused. A program prints the texts in C, with the extremes of `U64` and `I64`, nested options and lists, and escapes. `xs.show` on a list of a type with no instance is `E0317`, and a record that lists `SHOW` with no `show` is `E0323`. A typo after a shown value (`n.show.nope`) is `E0108` at the name check. The stdlib verifies (40 modules, 0 errors), and the 247 unit tests pass. On Linux (Docker), `tests/show.rs` and `tests/derived.rs` pass. No existing code changed: the 8 example files and 15 projects (the 7 example projects, `gtest`, `gjson`, `grest`, `gtui`, `ghash`, `gtime`, `gcli` and `ghttp`) give byte-identical `.bpl` and `.c` files with H.12's compiler and this one, and all are 0/0. 7 of 7 mutations turn a test red: no nested link, a wrong derived name, scalars not `SHOW`, a wrong escape, a list without its space, `None` misspelt, and `show` not typed `STRING` for the name checker (which survived until the `E0108` case was added).
+
+**Known limits.**
+- `gtest`'s `CHECK.equal_shown` still takes a `show` function; a check bounded by `SHOW` waits for a test that needs one.
+- `MATH_INT`, `F64`, `SEQ`, tuples and functions have no instance.
+- `decimal`'s `def` names `decimal(n / 10)`, which a solver could unfold without end on an unknown number. Measured: the digit count of `n.show` for any `n`, and the first scalar of a list of two unknown numbers, verify in about 1 s.
 
 #### Task H.7: `gparse`
 

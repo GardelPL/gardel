@@ -1,0 +1,10 @@
+-- A value as text, for a person reading a log line or a failed test (Task H.6b), not for a
+-- parser. The prelude gives an instance to `NAT`, `U64`, `I64`, `BOOL`, `CHAR` and `STRING`
+-- (`SHOW_TEXT`), to `OPTION[A]` and `LIST[A]` when `A` satisfies `SHOW` (`SHOW_OPTION`,
+-- `SHOW_LIST`), and to an enumeration that lists it, as its variant's name. Each states its
+-- text in its contract; through a bound, a text is only some `STRING`.
+concept SHOW
+
+  show: STRING
+
+end

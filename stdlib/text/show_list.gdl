@@ -1,0 +1,106 @@
+-- `LIST[A].show` when `A` satisfies `SHOW` (Task H.6b): the items' texts between `[` and `]`,
+-- each after the first following `, `. The text is cut after the last item that fits when
+-- the whole would not; `size` says when it does.
+module SHOW_LIST[A: SHOW]
+
+create {ANY}
+
+  of(xs: LIST[A]): STRING
+    do
+      SHOW_LIST.add_items(STRING_BUILDER.empty.add_char('['), xs, True).add_char(']').to_string
+    ensure
+      text: SHOW_LIST.size(xs) <= 18446744073709551615 implies Result.chars = SHOW_LIST.text(xs)
+      len: SHOW_LIST.size(xs) <= 18446744073709551615 implies Result.byte_length = SHOW_LIST.size(xs)
+    end
+
+  -- The models. They are public because the contract above mentions them.
+
+  text(xs: LIST[A]): LIST[CHAR]
+    do
+      LIST.singleton('[').append(SHOW_LIST.items(xs, True)).append(LIST.singleton(']'))
+    ensure
+      def: Result = LIST.singleton('[').append(SHOW_LIST.items(xs, True)).append(LIST.singleton(']'))
+    end
+
+  -- The bytes of `text(xs)`, from the bytes of each item's text.
+  size(xs: LIST[A]): MATH_INT
+    do
+      SHOW_LIST.items_size(xs, True) + 2
+    ensure
+      def: Result = SHOW_LIST.items_size(xs, True) + 2
+    end
+
+  -- The items of `xs`, each but the `first` after `, `.
+  items(xs: LIST[A], first: BOOL): LIST[CHAR]
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        LIST.empty
+      else
+        SHOW_LIST.separator(first).append(xs.head.show.chars).append(SHOW_LIST.items(xs.tail, False))
+      end
+    ensure
+      def: Result = (if xs.length = 0 then LIST.empty
+        else SHOW_LIST.separator(first).append(xs.head.show.chars).append(SHOW_LIST.items(xs.tail, False)) end)
+    end
+
+  items_size(xs: LIST[A], first: BOOL): MATH_INT
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        0
+      else
+        (if first then 0 else 2 end) + xs.head.show.byte_length + SHOW_LIST.items_size(xs.tail, False)
+      end
+    ensure
+      def: Result = (if xs.length = 0 then 0
+        else (if first then 0 else 2 end) + xs.head.show.byte_length + SHOW_LIST.items_size(xs.tail, False) end)
+      natural: Result >= 0
+    end
+
+  separator(first: BOOL): LIST[CHAR]
+    do
+      if first then LIST.empty else LIST.empty.prepend(' ').prepend(',') end
+    ensure
+      def: Result = (if first then LIST.empty else LIST.empty.prepend(' ').prepend(',') end)
+    end
+
+  -- The items of `xs` after `b`, while each fits with a byte to spare for the `]`.
+  add_items(b: STRING_BUILDER, xs: LIST[A], first: BOOL): STRING_BUILDER
+    require
+      room: b.byte_length < 18446744073709551615
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        b
+      else
+        let s = xs.head.show
+        let k = if first then 0 else 2 end
+        if k < 18446744073709551615 - b.byte_length and s.byte_length < 18446744073709551615 - b.byte_length - k then
+          SHOW_LIST.add_items(SHOW_LIST.add_separator(b, first).add(s), xs.tail, False)
+        else
+          b
+        end
+      end
+    ensure
+      room: Result.byte_length < 18446744073709551615
+      model: b.byte_length + SHOW_LIST.items_size(xs, first) < 18446744073709551615 implies
+        Result.model = b.model.append(SHOW_LIST.items(xs, first))
+      len: b.byte_length + SHOW_LIST.items_size(xs, first) < 18446744073709551615 implies
+        Result.byte_length = b.byte_length + SHOW_LIST.items_size(xs, first)
+    end
+
+  add_separator(b: STRING_BUILDER, first: BOOL): STRING_BUILDER
+    require
+      fits: first or b.byte_length <= 18446744073709551613
+    do
+      if first then b else b.add_char(',').add_char(' ') end
+    ensure
+      model: Result.model = b.model.append(SHOW_LIST.separator(first))
+      len: Result.byte_length = b.byte_length + (if first then 0 else 2 end)
+    end
+
+end

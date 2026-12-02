@@ -320,6 +320,7 @@ The Standard Prelude provides an irreducible core of verified concepts, algebrai
   - `concept EQ`: Behavioral equivalence interface (`equals(other: Current): BOOL`) with reflexive, symmetric, and transitive algebraic laws.
   - `concept CANONICAL_EQ refines EQ`: Axiomatizes that behavioral equality coincides with structural Leibniz equality (`equals(other) = (Current = other)`).
   - `concept ORD refines EQ`: Strict total ordering interface (`less_than`, `less_or_equal`) with irreflexivity, asymmetry, transitivity, and totality laws.
+  - `concept SHOW`: A value as text, `show: STRING`, for a person reading a log line or a failed test, with no law (Task H.6b). See "Shown Values" below.
 
 - **Core Algebraic Data Types (§3, §5, §10, §11):**
   - `module OPTION[A]`: The canonical optionality sum type (`None | Some(val: A)`) providing total queries (`is_some`, `is_none`, `unwrap`) and monadic combinators (`map`, `and_then`).
@@ -1924,7 +1925,7 @@ end
 Because `less_or_equal` is defined as `Current.less_than(other) or Current.equals(other)`, antisymmetry (`a.less_or_equal(b) and b.less_or_equal(a) implies a.equals(b)`) follows automatically as a derived consequence of `irreflexive`, `transitive`, and `EQ.symmetric`.
 
 ##### Derived Instances for Enumerations
-An enumeration is a sum type with no type parameters whose variants have no fields. When an enumeration declares `satisfies EQ`, `CANONICAL_EQ` or `ORD` and leaves out `equals` or `less_than`, the compiler writes what is left out (B&W §8.1):
+An enumeration is a sum type with no type parameters whose variants have no fields. When an enumeration declares `satisfies EQ`, `CANONICAL_EQ`, `ORD` or `SHOW` and leaves out `equals`, `less_than` or `show`, the compiler writes what is left out (B&W §8.1):
 
 ```eiffel
 module LOG_LEVEL satisfies ORD
@@ -1945,7 +1946,26 @@ end
 - `LOG_LEVEL.all: LIST[LOG_LEVEL]` lists every variant in order (`ensure count: Result.length = n`).
 - The laws `ordinal_back` (`from_ordinal(t.ordinal) = Some(t)`), `all_listed` (`all.has(t)`) and `all_at_ordinal` (`LIST_OPS.at(all, t.ordinal) = t`), and every law of the concepts satisfied that the module does not state.
 
-Nothing derived is trusted: each routine and law is verified as if written by hand. A routine or law the module writes itself is kept in place of the derived one, and the laws are proven for it, so a hand-written `ordinal` that breaks the order is refused. A type that is not an enumeration and leaves out `equals` or `less_than` is `E0323: underivable_instance`.
+- `show` (when the enumeration satisfies `SHOW`) is the variant's name, with an `ensure` for each variant that states its scalars (`Current = High implies Result.chars = LIST.empty.prepend('h').prepend('g').prepend('i').prepend('H')`) and `short: Result.byte_length <= k` for the longest name.
+
+Nothing derived is trusted: each routine and law is verified as if written by hand. A routine or law the module writes itself is kept in place of the derived one, and the laws are proven for it, so a hand-written `ordinal` that breaks the order is refused. A type that is not an enumeration and leaves out `equals`, `less_than` or `show` is `E0323: underivable_instance`.
+
+##### Shown Values
+`concept SHOW` has one method, `show: STRING`, and no law. Through a bound `[T: SHOW]`, a text is only some `STRING`; what it holds is stated by each instance's contract. The prelude gives the instances that a built-in type has no module to hold (Task H.6b):
+
+| Type | `x.show` is | Text | Contract |
+| :--- | :--- | :--- | :--- |
+| `NAT`, `U64` | `SHOW_TEXT.nat(x)` | `42` | `Result.chars = SHOW_TEXT.decimal(x)`, at most 20 bytes |
+| `I64`, `INT` | `SHOW_TEXT.i64(x)` | `-7` | `decimal` of the magnitude, after `-` when negative |
+| `BOOL` | `SHOW_TEXT.bool(x)` | `True`, `False` | the scalars of each |
+| `CHAR` | `SHOW_TEXT.char(x)` | `'a'`, `'\''` | `escape(c, '\'')` between single quotes, at most 8 bytes |
+| `STRING` | `SHOW_TEXT.string(x)` | `"a\"b"` | `escaped(s.chars, '"')` between double quotes, when `s.byte_length <= 3074457345618258602` |
+| `OPTION[A]`, `A: SHOW` | `SHOW_OPTION.of(x)` | `None`, `Some(1)` | `Some(` and `)` around the item's text, when it leaves room for them |
+| `LIST[A]`, `A: SHOW` | `SHOW_LIST.of(x)` | `[1, 2]` | `text(xs)`, when `size(xs)` fits a `STRING` |
+
+A text is written as Gardel source writes the value, so a shown string or character reads back as itself: a quote, `\`, a line feed, a carriage return, a tab and NUL are escaped as `\"` (or `\'`), `\\`, `\n`, `\r`, `\t` and `\0`, and any other byte below 0x20 and 0x7F as `\u{1F}`. A text that would not fit in a `STRING` is cut: a string longer than a sixth of the longest text is shown as `"..."`, and a list stops after the last item that fits. The contracts state when a text is whole.
+
+Each contract states its text as scalars, as `Result.chars = ...`, since a client does not see what a string literal of another module holds. A client then proves a text against a literal of its own: `Some(xs).show.chars = "Some([1, 2])".chars`. `STRING`, and `OPTION[A]` and `LIST[A]` when `A` does, satisfy `SHOW` for a bound, so `SHOW_LIST[A]` is used at `NAT`, at an enumeration that lists `SHOW`, or at a user's record with its own `show`. A list of a type with no instance is `E0317: unsatisfied_bound` at `xs.show`.
 
 #### 3. Ghost Model Equality (`a.model = b.model`)
 Ghost model equality is the verification mechanism of Dual-Layer Model Refinement (§2 Principle 9). Non-canonical runtime data structures project their state into canonical inductive mathematical models in `specify`:
