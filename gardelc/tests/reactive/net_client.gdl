@@ -2,7 +2,7 @@
 -- comes back, and stops when the connection closes or the connect fails. Timer 7 is set and
 -- cancelled at once, so its Tick never comes; timer 8 ends the run.
 --
---   net_client <host> <port>
+--   net_client <host> <port> [<millis>]
 reactive program NET_CLIENT
 
 feature {ANY}
@@ -33,8 +33,13 @@ feature {ANY}
         case Error(_) then
           Stop(2, LIST.empty.prepend(Print("usage: net_client <host> <port>")))
         case Ok(port) then
+          -- A third argument is a time limit of the Connect's own (Task H.14).
+          let connect = match NUMBER_TEXT.parse_nat(arg(args.to_list, 2))
+            case Ok(ms) then ConnectWithin(5, arg(args.to_list, 0), port, ms)
+            case Error(_) then Connect(5, arg(args.to_list, 0), port)
+          end
           Continue(0, LIST.empty
-            .prepend(Connect(5, arg(args.to_list, 0), port))
+            .prepend(connect)
             .prepend(CancelTimer(7))
             .prepend(SetTimer(7, 30)))
       end

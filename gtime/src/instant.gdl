@@ -1,0 +1,127 @@
+-- A point in time: milliseconds since 1970-01-01T00:00:00Z, as `IO.now` and the `Clock`
+-- event give it, with no leap seconds, as POSIX counts them. It lies from
+-- 0001-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z, so every instant has a `DATE_TIME`.
+-- `TIME.instant` checks a clock's reading.
+module INSTANT satisfies CANONICAL_EQ
+
+representation {NONE}
+  ms: I64
+
+invariant
+  in_range: ms >= CALENDAR.first_millis and ms <= CALENDAR.last_millis
+
+create {ANY}
+
+  from_millis(n: I64): INSTANT
+    require
+      in_range: n >= CALENDAR.first_millis and n <= CALENDAR.last_millis
+    do
+      { ms = n }
+    ensure
+      kept: Result.millis = n
+    end
+
+  -- 1970-01-01T00:00:00Z.
+  epoch: INSTANT
+    do
+      { ms = 0 }
+    ensure
+      zero: Result.millis = 0
+    end
+
+feature {ANY}
+
+  equals(other: INSTANT): BOOL
+    do
+      Current = other
+    ensure
+      def: Result = (Current = other)
+    end
+
+  millis: I64
+    do
+      Current.ms
+    ensure
+      in_range: Result >= CALENDAR.first_millis and Result <= CALENDAR.last_millis
+    end
+
+  -- The milliseconds since 0001-01-01T00:00:00Z, which are never negative.
+  since_first: NAT
+    do
+      NAT.from_i64(Current.ms + 62135596800000)
+    ensure
+      def: Result = Current.millis + 62135596800000
+      in_range: Result <= 315537897599999
+    end
+
+  before(other: INSTANT): BOOL
+    do
+      Current.ms < other.ms
+    ensure
+      def: Result = (Current.millis < other.millis)
+    end
+
+  -- This instant moved by `d`, or `None` past either end of the calendar.
+  plus(d: DURATION): OPTION[INSTANT]
+    do
+      let n = Current.ms + d.millis
+      if n >= CALENDAR.first_millis and n <= CALENDAR.last_millis then Some({ ms = n }) else None end
+    ensure
+      fits: Result.is_some = (Current.millis + d.millis >= CALENDAR.first_millis and Current.millis + d.millis <= CALENDAR.last_millis)
+      moved: Result.is_some implies Result.get.millis = Current.millis + d.millis
+    end
+
+  -- The span from this instant to `later`, negative when `later` is before it.
+  until(later: INSTANT): DURATION
+    do
+      DURATION.make(later.ms - Current.ms)
+    ensure
+      def: Result.millis = later.millis - Current.millis
+    end
+
+specify {ANY}
+
+  -- Two instants with the same milliseconds are one.
+  law by_millis(a: INSTANT, b: INSTANT)
+    require
+      same_millis: a.millis = b.millis
+    do
+      check
+        a_whole: a = INSTANT.from_millis(a.ms)
+        b_whole: b = INSTANT.from_millis(b.ms)
+      end
+      True
+    ensure
+      same: a = b
+    end
+
+specify {CANONICAL_EQ}
+
+  law agrees_with_structural(a: INSTANT, b: INSTANT)
+    ensure
+      sound: a.equals(b) = (a = b)
+    end
+
+specify {EQ}
+
+  law reflexive(a: INSTANT)
+    ensure
+      refl: a.equals(a)
+    end
+
+  law symmetric(a: INSTANT, b: INSTANT)
+    require
+      ab: a.equals(b)
+    ensure
+      ba: b.equals(a)
+    end
+
+  law transitive(a: INSTANT, b: INSTANT, c: INSTANT)
+    require
+      ab: a.equals(b)
+      bc: b.equals(c)
+    ensure
+      ac: a.equals(c)
+    end
+
+end

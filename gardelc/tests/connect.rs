@@ -1,7 +1,8 @@
 //! `Connect`, `Connected`, `ConnectFailed` and `CancelTimer` (Task F.7), over real TCP: a
 //! connect that succeeds, one refused, one that times out and a host that is not an address
 //! each give the right event, a cancelled timer never ticks, and a recorded run replays with
-//! the same commands.
+//! the same commands. Task H.14: a name is looked up, an IPv6 address is reached, a name with
+//! no address fails, and `ConnectWithin` has a time limit of its own.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -63,7 +64,10 @@ fn run(bin: &PathBuf, args: &[&str], env: &[(&str, &str)]) -> Output {
 
 /// A server for one client: it reads a line, answers `pong` and closes.
 fn pong_server() -> (u16, std::thread::JoinHandle<String>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+    pong_server_on(TcpListener::bind(("127.0.0.1", 0)).expect("a port"))
+}
+
+fn pong_server_on(listener: TcpListener) -> (u16, std::thread::JoinHandle<String>) {
     let port = listener.local_addr().expect("its address").port();
     let served = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().expect("the client connects");
@@ -87,10 +91,22 @@ fn closed_port() -> u16 {
 #[test]
 fn a_connect_reaches_a_server_and_replays() {
     let (dir, bin) = client("ok");
-    for host in ["127.0.0.1", "localhost"] {
-        let (port, served) = pong_server();
-        let log = dir.0.join(format!("{host}.log"));
+    // `localhost` is looked up. Where it gives ::1 first, that address is refused, as the
+    // server listens on 127.0.0.1 alone, and the next one is tried. `[::1]` needs IPv6.
+    let v6 = TcpListener::bind("[::1]:0").ok();
+    let hosts: &[&str] = if v6.is_some() { &["127.0.0.1", "localhost", "[::1]", "::1"] } else { &["127.0.0.1", "localhost"] };
+    drop(v6);
+    for (i, host) in hosts.iter().copied().enumerate() {
+        let (port, served) = if host.contains(':') {
+            pong_server_on(TcpListener::bind("[::1]:0").expect("a port on ::1"))
+        } else {
+            pong_server()
+        };
+        // Named by its place in the list, as `:` is no part of a file name on Windows.
+        let log = dir.0.join(format!("run{i}.log"));
         let out = run(&bin, &[host, &port.to_string()], &[("GARDEL_RECORD", &log.to_string_lossy())]);
+        // A client that never connected leaves the server waiting: fail before joining it.
+        assert_eq!(lines(&out).first().map(String::as_str), Some("connected 5"), "{host}\n{}", all(&out));
         assert_eq!(served.join().expect("the server"), "ping\n", "{}", all(&out));
         assert!(out.status.success(), "{}", all(&out));
         assert_eq!(lines(&out), ["connected 5", "received pong", "closed", "done"], "{}", all(&out));
@@ -148,12 +164,24 @@ fn a_connect_with_no_answer_times_out() {
     }
 }
 
-/// A host that is not an IPv4 address nor `localhost` is not looked up, and a port out of
-/// range is refused, both before any socket.
+/// A host that is neither an address nor a name is not looked up, and a port out of range is
+/// refused, both before any socket. A name's last label is not all digits, so that `127.0.0`
+/// is not read as an address in an odd form.
 #[test]
 fn a_connect_to_what_is_not_an_address_fails() {
     let (_dir, bin) = client("invalid");
-    for (host, port) in [("example.com", "80"), ("127.0.0", "80"), ("256.1.1.1", "80"), ("127.0.0.1", "0"), ("127.0.0.1", "70000")] {
+    for (host, port) in [
+        ("127.0.0", "80"),
+        ("256.1.1.1", "80"),
+        ("1.2.3.4.5", "80"),
+        ("bad name", "80"),
+        ("a_b.example", "80"),
+        ("-a.example", "80"),
+        ("::g", "80"),
+        ("[127.0.0.1]", "80"),
+        ("127.0.0.1", "0"),
+        ("127.0.0.1", "70000"),
+    ] {
         let out = run(&bin, &[host, port], &[]);
         assert!(out.status.success(), "{host}:{port}\n{}", all(&out));
         assert_eq!(lines(&out), ["connect failed 5", "done"], "{host}:{port}\n{}", all(&out));
@@ -177,4 +205,43 @@ fn a_script_gives_connect_events() {
         let out = run(&bin, &["127.0.0.1", "4000"], &[("GARDEL_EVENTS", bad)]);
         assert_eq!(out.status.code(), Some(2), "`{bad}` must be refused:\n{}", all(&out));
     }
+}
+
+/// A name with no address fails: `.invalid` is never given one (RFC 6761), whether or not
+/// the resolver can reach the network.
+#[test]
+fn a_name_with_no_address_fails() {
+    let (dir, bin) = client("noname");
+    let log = dir.0.join("noname.log");
+    let out = run(&bin, &["nothing.invalid", "80"], &[("GARDEL_RECORD", &log.to_string_lossy())]);
+    assert!(out.status.success(), "{}", all(&out));
+    assert_eq!(lines(&out), ["connect failed 5", "done"], "{}", all(&out));
+    let text = fs::read_to_string(&log).expect("the log");
+    assert!(text.lines().any(|l| l == "command Connect:5:nothing%2Einvalid:80"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("event ConnectFailed:5:") && l != "event ConnectFailed:5:0"), "{text}");
+}
+
+/// `ConnectWithin` has a time limit of its own, which `GARDEL_CONNECT_TIMEOUT_MS` does not
+/// change, and is written in a script and a log with it.
+#[test]
+fn a_connect_within_its_own_time_times_out() {
+    let (dir, bin) = client("within");
+    let log = dir.0.join("within.log");
+    let start = Instant::now();
+    let out = run(
+        &bin,
+        &["10.255.255.1", "9", "300"],
+        &[("GARDEL_CONNECT_TIMEOUT_MS", "60000"), ("GARDEL_RECORD", &log.to_string_lossy())],
+    );
+    let took = start.elapsed();
+    assert!(out.status.success(), "{}", all(&out));
+    assert_eq!(lines(&out), ["connect failed 5", "done"], "{}", all(&out));
+    assert!(took < Duration::from_secs(8), "the connect took {took:?}");
+    let text = fs::read_to_string(&log).expect("the log");
+    assert!(text.lines().any(|l| l == "command ConnectWithin:5:10%2E255%2E255%2E1:9:300"), "{text}");
+
+    let script = run(&bin, &["example.com", "80", "250"], &[("GARDEL_EVENTS", "ConnectFailed:5:10060 Tick:8")]);
+    assert_eq!(lines(&script), ["connect failed 5", "done"], "{}", all(&script));
+    let err = String::from_utf8_lossy(&script.stderr);
+    assert!(err.contains("net: Connect 5 example%2Ecom 80 within 250"), "{err}");
 }

@@ -26,11 +26,12 @@ impl Project {
             full.to_string_lossy().replace('\\', "/").replace("//?/", "")
         };
         let manifest = format!(
-            "[project]\nname = \"{}\"\nversion = \"0.1.0\"\n\n[dependencies]\ngrest = {{ path = \"{}\" }}\nghttp = {{ path = \"{}\" }}\ngjson = {{ path = \"{}\" }}\n",
+            "[project]\nname = \"{}\"\nversion = \"0.1.0\"\n\n[dependencies]\ngrest = {{ path = \"{}\" }}\nghttp = {{ path = \"{}\" }}\ngjson = {{ path = \"{}\" }}\nglimit = {{ path = \"{}\" }}\n",
             name.replace('_', "-"),
             path("grest"),
             path("ghttp"),
-            path("gjson")
+            path("gjson"),
+            path("glimit")
         );
         fs::write(dir.join("Gardel.toml"), manifest).expect("manifest");
         fs::write(dir.join("src").join("client.gdl"), source).expect("source file");
@@ -200,6 +201,46 @@ fn a_claim_past_the_statuses_does_not_verify() {
         assert!(!out.status.success(), "{name} must fail:\n{}", all(&out));
         assert!(all(&out).contains("condition `claim` failed"), "{name} must refuse the claim:\n{}", all(&out));
     }
+}
+
+fn limit_client(claims: &str) -> String {
+    format!(
+        "functions CLIENT
+
+feature {{ANY}}
+
+  f(r: REST_ROUTE[NAT], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: NAT) -> RATE_LIMITER[STRING],
+    store: (s: NAT, l: RATE_LIMITER[STRING]) -> NAT, n: NAT, q: REST_REQUEST, w: OPTION[NAT]): BOOL
+    do
+      True
+    ensure
+{claims}
+    end
+
+end
+"
+    )
+}
+
+/// What a client knows of a limited route (Task H.16): a caller the limiter refuses is a
+/// `429` and the state is kept; one it admits is counted in the state the route is given.
+#[test]
+fn a_client_proves_the_rate_limit_through_the_contracts() {
+    let facts = limit_client(
+        "      refused: REST_ROUTE.refuses(key, load, n, q) implies
+        (REST_ROUTE.limited(r, key, load, store).respond_as(n, q, w).response.response_status_code = 429 and
+          REST_ROUTE.limited(r, key, load, store).respond_as(n, q, w).state = n)
+      admitted: not REST_ROUTE.refuses(key, load, n, q) implies
+        REST_ROUTE.limited(r, key, load, store).respond_as(n, q, w).state = r.respond_as(REST_ROUTE.counted(key, load, store, n, q), q, w).state
+      status: REST_RESPONSE.too_many_requests.response_status_code = 429
+      same_method: REST_ROUTE.limited(r, key, load, store).method = r.method",
+    );
+    assert_ok(&Project::new("limited", &facts).check());
+    // A caller the limiter admits reaches the route, which may change the state.
+    let lie = limit_client("      claim: REST_ROUTE.limited(r, key, load, store).respond_as(n, q, w).state = n");
+    let out = Project::new("limited_lie", &lie).check();
+    assert!(!out.status.success(), "the claim must fail:\n{}", all(&out));
+    assert!(all(&out).contains("condition `claim` failed"), "the claim must be refused:\n{}", all(&out));
 }
 
 fn server_client(claims: &str) -> String {

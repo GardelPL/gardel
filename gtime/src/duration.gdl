@@ -1,0 +1,111 @@
+-- A span of time in milliseconds, negative when it goes back. It is never longer than the
+-- span from 0001-01-01 to 9999-12-31, so the span between any two instants is one, and
+-- adding two spans is checked: `plus` and `minus` give `None` past that bound.
+module DURATION satisfies CANONICAL_EQ
+
+representation {NONE}
+  ms: I64
+
+invariant
+  bounded: ms >= 0 - CALENDAR.longest and ms <= CALENDAR.longest
+
+create {ANY}
+
+  make(n: I64): DURATION
+    require
+      bounded: n >= 0 - CALENDAR.longest and n <= CALENDAR.longest
+    do
+      { ms = n }
+    ensure
+      kept: Result.millis = n
+    end
+
+  zero: DURATION
+    do
+      { ms = 0 }
+    ensure
+      none: Result.millis = 0
+    end
+
+feature {ANY}
+
+  equals(other: DURATION): BOOL
+    do
+      Current = other
+    ensure
+      def: Result = (Current = other)
+    end
+
+  millis: I64
+    do
+      Current.ms
+    ensure
+      bounded: Result >= 0 - CALENDAR.longest and Result <= CALENDAR.longest
+    end
+
+  -- The whole seconds of this span, rounded toward zero.
+  seconds: I64
+    do
+      Current.ms / 1000
+    end
+
+  is_negative: BOOL
+    do
+      Current.ms < 0
+    end
+
+  negated: DURATION
+    do
+      { ms = 0 - Current.ms }
+    ensure
+      def: Result.millis = 0 - Current.millis
+    end
+
+  -- This span and `other` together, or `None` past the longest span.
+  plus(other: DURATION): OPTION[DURATION]
+    do
+      let n = Current.ms + other.ms
+      if n >= 0 - CALENDAR.longest and n <= CALENDAR.longest then Some({ ms = n }) else None end
+    ensure
+      fits: Result.is_some = (Current.millis + other.millis >= 0 - CALENDAR.longest and Current.millis + other.millis <= CALENDAR.longest)
+      sum: Result.is_some implies Result.get.millis = Current.millis + other.millis
+    end
+
+  minus(other: DURATION): OPTION[DURATION]
+    do
+      Current.plus(other.negated)
+    ensure
+      fits: Result.is_some = (Current.millis - other.millis >= 0 - CALENDAR.longest and Current.millis - other.millis <= CALENDAR.longest)
+      difference: Result.is_some implies Result.get.millis = Current.millis - other.millis
+    end
+
+specify {CANONICAL_EQ}
+
+  law agrees_with_structural(a: DURATION, b: DURATION)
+    ensure
+      sound: a.equals(b) = (a = b)
+    end
+
+specify {EQ}
+
+  law reflexive(a: DURATION)
+    ensure
+      refl: a.equals(a)
+    end
+
+  law symmetric(a: DURATION, b: DURATION)
+    require
+      ab: a.equals(b)
+    ensure
+      ba: b.equals(a)
+    end
+
+  law transitive(a: DURATION, b: DURATION, c: DURATION)
+    require
+      ab: a.equals(b)
+      bc: b.equals(c)
+    ensure
+      ac: a.equals(c)
+    end
+
+end

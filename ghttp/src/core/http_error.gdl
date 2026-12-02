@@ -20,6 +20,8 @@ representation {ANY}
   | MalformedStatusLine
   -- The connection closed before the response was complete.
   | IncompleteResponse
+  -- A chunked body whose size line, chunk end or trailer is not as RFC 9112 section 7.1 says.
+  | MalformedChunk
 
 feature {ANY}
 

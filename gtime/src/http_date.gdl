@@ -1,0 +1,87 @@
+-- Instants as HTTP writes them in `Date` and `Last-Modified` (RFC 9110, section 5.6.7,
+-- IMF-fixdate), always 29 bytes in GMT:
+--
+--   Sun, 06 Nov 1994 08:49:37 GMT
+--
+-- Format only: a server sends this form and need not read it.
+functions HTTP_DATE
+
+feature {ANY}
+
+  format(t: INSTANT): STRING
+    do
+      TIME_TEXT.text(HTTP_DATE.text(t))
+    ensure
+      bytes: Result.byte_model = HTTP_DATE.text(t)
+      length: Result.byte_length = 29
+    end
+
+  -- The text of `t`, as ASCII codes.
+  text(t: INSTANT): LIST[U64]
+    do
+      let x = DATE_TIME.of(t)
+      let gmt = TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.nothing, 84), 77), 71), 32)
+      let clock = TIME_TEXT.two(TIME_TEXT.put(TIME_TEXT.two(TIME_TEXT.put(TIME_TEXT.two(gmt, x.second), 58), x.minute), 58), x.hour)
+      let year = TIME_TEXT.put(TIME_TEXT.four(TIME_TEXT.put(clock, 32), x.date.year), 32)
+      let month = HTTP_DATE.month_name(year, x.date.month)
+      let day = TIME_TEXT.put(TIME_TEXT.two(TIME_TEXT.put(month, 32), x.date.day), 32)
+      HTTP_DATE.day_name(TIME_TEXT.put(day, 44), x.date.weekday)
+    ensure
+      ascii: NUMBER_TEXT.ascii(Result)
+      length: Result.length = 29
+    end
+
+  -- `xs` with three ASCII codes before it.
+  word(xs: LIST[U64], a: U64, b: U64, c: U64): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+      small: a < 128 and b < 128 and c < 128
+    do
+      TIME_TEXT.put(TIME_TEXT.put(TIME_TEXT.put(xs, c), b), a)
+    ensure
+      ascii: NUMBER_TEXT.ascii(Result)
+      length: Result.length = xs.length + 3
+    end
+
+  -- `xs` with the name of day `d` of the week before it, from 1 for Monday.
+  day_name(xs: LIST[U64], d: NAT): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+    do
+      if d = 1 then HTTP_DATE.word(xs, 77, 111, 110)
+      else if d = 2 then HTTP_DATE.word(xs, 84, 117, 101)
+      else if d = 3 then HTTP_DATE.word(xs, 87, 101, 100)
+      else if d = 4 then HTTP_DATE.word(xs, 84, 104, 117)
+      else if d = 5 then HTTP_DATE.word(xs, 70, 114, 105)
+      else if d = 6 then HTTP_DATE.word(xs, 83, 97, 116)
+      else HTTP_DATE.word(xs, 83, 117, 110)
+      end end end end end end
+    ensure
+      ascii: NUMBER_TEXT.ascii(Result)
+      length: Result.length = xs.length + 3
+    end
+
+  -- `xs` with the name of month `m` before it.
+  month_name(xs: LIST[U64], m: NAT): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+    do
+      if m = 1 then HTTP_DATE.word(xs, 74, 97, 110)
+      else if m = 2 then HTTP_DATE.word(xs, 70, 101, 98)
+      else if m = 3 then HTTP_DATE.word(xs, 77, 97, 114)
+      else if m = 4 then HTTP_DATE.word(xs, 65, 112, 114)
+      else if m = 5 then HTTP_DATE.word(xs, 77, 97, 121)
+      else if m = 6 then HTTP_DATE.word(xs, 74, 117, 110)
+      else if m = 7 then HTTP_DATE.word(xs, 74, 117, 108)
+      else if m = 8 then HTTP_DATE.word(xs, 65, 117, 103)
+      else if m = 9 then HTTP_DATE.word(xs, 83, 101, 112)
+      else if m = 10 then HTTP_DATE.word(xs, 79, 99, 116)
+      else if m = 11 then HTTP_DATE.word(xs, 78, 111, 118)
+      else HTTP_DATE.word(xs, 68, 101, 99)
+      end end end end end end end end end end end
+    ensure
+      ascii: NUMBER_TEXT.ascii(Result)
+      length: Result.length = xs.length + 3
+    end
+
+end

@@ -1,0 +1,69 @@
+-- Why a text is not a time.
+module TIME_ERROR satisfies CANONICAL_EQ
+
+representation {ANY}
+  -- The text does not have the form, from the byte at `offset`.
+  | Malformed(offset: NAT)
+  -- The year, month and day are not a day of years 1 to 9999.
+  | NoSuchDate
+  -- An hour past 23, or a minute or a second past 59 other than a leap second.
+  | NoSuchTime
+  -- A leap second, `:60`, which an instant does not count.
+  | LeapSecond
+  -- An offset from UTC with hours past 23 or minutes past 59.
+  | BadOffset
+  -- A time whose instant in UTC is before year 1 or after year 9999.
+  | OutOfRange
+
+feature {ANY}
+
+  equals(other: TIME_ERROR): BOOL
+    do
+      Current = other
+    ensure
+      def: Result = (Current = other)
+    end
+
+  -- What went wrong, in a few words.
+  describe: STRING
+    do
+      match Current
+        case Malformed(_) then "not a time"
+        case NoSuchDate then "no such date"
+        case NoSuchTime then "no such time of day"
+        case LeapSecond then "a leap second"
+        case BadOffset then "no such offset from UTC"
+        case OutOfRange then "outside years 1 to 9999"
+      end
+    end
+
+specify {CANONICAL_EQ}
+
+  law agrees_with_structural(a: TIME_ERROR, b: TIME_ERROR)
+    ensure
+      sound: a.equals(b) = (a = b)
+    end
+
+specify {EQ}
+
+  law reflexive(a: TIME_ERROR)
+    ensure
+      refl: a.equals(a)
+    end
+
+  law symmetric(a: TIME_ERROR, b: TIME_ERROR)
+    require
+      ab: a.equals(b)
+    ensure
+      ba: b.equals(a)
+    end
+
+  law transitive(a: TIME_ERROR, b: TIME_ERROR, c: TIME_ERROR)
+    require
+      ab: a.equals(b)
+      bc: b.equals(c)
+    ensure
+      ac: a.equals(c)
+    end
+
+end

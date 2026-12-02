@@ -71,4 +71,63 @@ feature {ANY}
       bounded_wire: Result.length <= 65640
     end
 
+  -- Whether `s` may be sent as a field value: 1 to 64 bytes, each a visible ASCII character
+  -- or a space, so that no line break ends the field early (RFC 9110, section 5.5).
+  plain_value(s: STRING): BOOL
+    do
+      s.byte_length >= 1 and s.byte_length <= 64 and HTTP_SERIALIZER.plain_from(s.to_utf8, 0)
+    ensure
+      short: Result implies (s.byte_length >= 1 and s.byte_length <= 64)
+    end
+
+  -- Whether every byte of `b` from `i` on is a visible ASCII character or a space.
+  plain_from(b: BYTES, i: NAT): BOOL
+    variant
+      b.length - i
+    do
+      if i >= b.length then True
+      else if b.at(i) >= 32 and b.at(i) <= 126 then HTTP_SERIALIZER.plain_from(b, i + 1)
+      else False
+      end end
+    end
+
+  -- The head of `resp` as `answer_head` writes it, with `Date: date` after the status line.
+  dated_head(resp: HTTP_RESPONSE, closing: BOOL, date: STRING): STRING
+    require
+      short: date.byte_length >= 1 and date.byte_length <= 64
+    do
+      let status_line = "HTTP/1.1 ".concat(resp.status_digits_string).concat("\r\n")
+      let date_line = "Date: ".concat(date).concat("\r\n")
+      let type_line = resp.content_type.header_line
+      let cl_hdr = "Content-Length: ".concat(resp.content_length_header_value).concat("\r\n\r\n")
+      if closing then
+        status_line.concat(date_line).concat(type_line).concat("Connection: close\r\n").concat(cl_hdr)
+      else
+        status_line.concat(date_line).concat(type_line).concat(cl_hdr)
+      end
+    ensure
+      min_hdr_len: Result.byte_length >= 35
+      bounded_hdr: Result.byte_length <= 176
+    end
+
+  -- `resp` as `serialize_answer` sends it, with a `Date` field after the status line when
+  -- `date` is a plain value, and with none otherwise (RFC 9110, section 6.6.1). A server
+  -- gives the time as `HTTP_DATE.format(now)` of `gtime`, from a clock it has read.
+  serialize_dated(resp: HTTP_RESPONSE, head_only: BOOL, closing: BOOL, date: STRING): BYTES
+    do
+      if not HTTP_SERIALIZER.plain_value(date) then
+        HTTP_SERIALIZER.serialize_answer(resp, head_only, closing)
+      else
+        let hdr_str = HTTP_SERIALIZER.dated_head(resp, closing, date)
+        if head_only or resp.response_body_length = 0 then
+          hdr_str.to_utf8
+        else
+          hdr_str.concat(resp.body_string).to_utf8
+        end
+      end
+    ensure
+      min_wire_len: Result.length >= 35
+      bounded_wire: Result.length <= 65712
+    end
+
 end

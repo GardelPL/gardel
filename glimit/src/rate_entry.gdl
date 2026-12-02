@@ -1,0 +1,38 @@
+-- A key's bucket in a `RATE_LIMITER`: the tokens it has left, and how many it was granted
+-- since the last refill.
+module RATE_ENTRY[K]
+
+representation {NONE}
+  id: K
+  left: NAT
+  used: NAT
+
+create {ANY}
+
+  make(k: K, t: NAT, u: NAT): RATE_ENTRY[K]
+    do
+      { id = k, left = t, used = u }
+    ensure
+      key_set: Result.key = k
+      tokens_set: Result.tokens = t
+      spent_set: Result.spent = u
+    end
+
+feature {ANY}
+
+  key: K
+    do
+      Current.id
+    end
+
+  tokens: NAT
+    do
+      Current.left
+    end
+
+  spent: NAT
+    do
+      Current.used
+    end
+
+end

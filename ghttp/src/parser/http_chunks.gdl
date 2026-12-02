@@ -1,0 +1,11 @@
+-- What reading a chunked body gives (RFC 9112 section 7.1).
+module HTTP_CHUNKS
+
+representation {ANY}
+  -- The body does not end in the bytes received yet.
+  | ChunksPartial
+  -- The body, and the offset just past the blank line that ends it.
+  | ChunksRead(body: BYTES, next: NAT)
+  | ChunksFailed(err: HTTP_ERROR)
+
+end

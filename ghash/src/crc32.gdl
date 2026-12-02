@@ -1,0 +1,178 @@
+-- CRC-32 (Task H.12), as Ethernet, gzip and PNG use it: the reflected polynomial 0xEDB88320,
+-- the register starting at all ones and inverted at the end.
+--
+-- `checksum` reads a byte at a time through a table of 256 entries, as fast CRC code does.
+-- `of_bits` is the definition, eight steps of one bit for each byte. Proven: the two agree
+-- on every input (`checksum`'s `bits`). Each table entry is the eight bit steps of its index
+-- (`table_entry`), and a table step equals eight bit steps (`table_step`), which the solver
+-- proves over bit vectors.
+functions CRC32
+
+feature {ANY}
+
+  -- The CRC-32 of `b`, through the table.
+  checksum(b: BYTES): U64
+    do
+      CRC32.finish(CRC32.register_table(CRC32.table, b, 0, 4294967295))
+    ensure
+      bits: Result = CRC32.of_bits(b)
+    end
+
+  -- The CRC-32 of `b` by its definition, a bit at a time.
+  of_bits(b: BYTES): U64
+    do
+      CRC32.finish(CRC32.register_bits(b, 0, 4294967295))
+    end
+
+  -- The register inverted, at the end.
+  finish(c: U64): U64
+    do
+      c ^ 0xffffffff
+    end
+
+  -- One step of the register by one bit.
+  bit_step(c: U64): U64
+    do
+      if c & 1 = 1 then (c >> 1) ^ 3988292384 else c >> 1 end
+    end
+
+  -- Eight steps by one bit: a byte's worth, and the table's entry for `c`.
+  bits8(c: U64): U64
+    do
+      CRC32.bit_step(CRC32.bit_step(CRC32.bit_step(CRC32.bit_step(CRC32.bit_step(CRC32.bit_step(CRC32.bit_step(CRC32.bit_step(c))))))))
+    end
+
+  -- Where the table is read for the register `c` and the byte `b`.
+  index(c: U64, b: U64): U64
+    do
+      (c ^ b) & 255
+    end
+
+  -- The register after the byte `b`, a bit at a time.
+  by_bits(c: U64, b: U64): U64
+    do
+      CRC32.bits8(c ^ b)
+    end
+
+  -- The register after a byte, given the table's entry `e` for it.
+  by_table(e: U64, c: U64): U64
+    do
+      e ^ (c >> 8)
+    end
+
+  -- The entries of the table from `i` on.
+  table_from(i: NAT): LIST[U64]
+    require
+      inside: i <= 256
+    variant
+      256 - i
+    do
+      if i = 256 then LIST.empty else CRC32.table_from(i + 1).prepend(CRC32.bits8(i)) end
+    ensure
+      len: Result.length = 256 - i
+    end
+
+  -- The table: the entry at `k` is `bits8(k)`.
+  table: ARRAY[U64]
+    do
+      ARRAY.from_list(CRC32.table_from(0))
+    ensure
+      len: Result.length = 256
+      entries: Result.model = CRC32.table_from(0)
+    end
+
+  -- The register after the bytes of `b` from `i` on, a bit at a time.
+  register_bits(b: BYTES, i: NAT, c: U64): U64
+    variant
+      b.length - i
+    do
+      if i < b.length then CRC32.register_bits(b, i + 1, CRC32.by_bits(c, b.at(i))) else c end
+    end
+
+  -- The same through the table `t`.
+  register_table(t: ARRAY[U64], b: BYTES, i: NAT, c: U64): U64
+    require
+      is_table: t.model = CRC32.table_from(0)
+      word: c < 4294967296
+    variant
+      b.length - i
+    do
+      if i < b.length then
+        let x = b.at(i)
+        check
+          small: CRC32.index(c, x) < 256
+          entry: CRC32.table_entry(CRC32.index(c, x))
+          stays: CRC32.bits_word(c, x)
+          step: CRC32.table_step(t.at(CRC32.index(c, x)), c, x)
+        end
+        CRC32.register_table(t, b, i + 1, CRC32.by_table(t.at(CRC32.index(c, x)), c))
+      else
+        c
+      end
+    ensure
+      bits: Result = CRC32.register_bits(b, i, c)
+    end
+
+feature {NONE}
+
+  -- A table step is eight bit steps, for a register of 32 bits.
+  same_step(c: U64, b: U64): BOOL
+    require
+      byte: b < 256
+      word: c < 4294967296
+    do
+      True
+    ensure
+      holds: Result
+      same: CRC32.by_table(CRC32.bits8(CRC32.index(c, b)), c) = CRC32.by_bits(c, b)
+    end
+
+  -- The same, with the entry read from a table.
+  table_step(e: U64, c: U64, b: U64): BOOL
+    require
+      byte: b < 256
+      word: c < 4294967296
+      entry: e = CRC32.bits8(CRC32.index(c, b))
+    do
+      CRC32.same_step(c, b)
+    ensure
+      holds: Result
+      step: CRC32.by_table(e, c) = CRC32.by_bits(c, b)
+    end
+
+  -- The register stays within 32 bits.
+  bits_word(c: U64, b: U64): BOOL
+    require
+      byte: b < 256
+      word: c < 4294967296
+    do
+      True
+    ensure
+      holds: Result
+      word: CRC32.by_bits(c, b) < 4294967296
+    end
+
+  table_entry(k: NAT): BOOL
+    require
+      within: k < 256
+    do
+      CRC32.at_table(0, k)
+    ensure
+      holds: Result
+      entry: LIST_OPS.at(CRC32.table_from(0), k) = CRC32.bits8(k)
+    end
+
+  at_table(i: NAT, k: NAT): BOOL
+    require
+      inside: i <= 256
+      within: k < 256 - i
+    variant
+      k
+    do
+      if k = 0 then True else CRC32.at_table(i + 1, k - 1) end
+    ensure
+      holds: Result
+      entry: LIST_OPS.at(CRC32.table_from(i), k) = CRC32.bits8(i + k)
+    end
+
+end

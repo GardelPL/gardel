@@ -1,0 +1,168 @@
+-- A circuit breaker in front of a service that may be down (Task H.16).
+--
+-- Closed, it lets every call through and counts the failures in a row. The `threshold`th
+-- opens it for `pause`: until then it lets no call through (`allows`'s `shut`). Then it is
+-- half open, and lets one trial call through: a success closes it, a failure opens it again.
+--
+-- Time is a number the client counts in a unit of its own, such as seconds of a timer of
+-- its own, or milliseconds of `Clock`; `pause` is in the same unit. The client asks `allows`
+-- before a call, says `let_through` when it makes one, and `succeeded` or `failed` when the
+-- call ends.
+module CIRCUIT_BREAKER
+
+representation {NONE}
+  most: NAT
+  wait: NAT
+  phase: BREAKER_PHASE
+
+invariant
+  some_failures: most >= 1 and most <= 1000000
+  short_pause: wait <= 1000000000000
+  counted: match phase case BreakerClosed(f) then f < most case _ then True end
+
+create {ANY}
+
+  -- A closed breaker that opens after `threshold` failures in a row, for `pause`.
+  make(threshold: NAT, pause: NAT): CIRCUIT_BREAKER
+    require
+      some_failures: threshold >= 1 and threshold <= 1000000
+      short_pause: pause <= 1000000000000
+    do
+      { most = threshold, wait = pause, phase = BreakerClosed(0) }
+    ensure
+      threshold_set: Result.threshold = threshold
+      pause_set: Result.pause = pause
+      closed: Result.is_closed and Result.failures = 0
+    end
+
+feature {ANY}
+
+  -- How many failures in a row open the breaker.
+  threshold: NAT
+    do
+      Current.most
+    ensure
+      some: Result >= 1
+    end
+
+  -- How long the breaker stays open.
+  pause: NAT
+    do
+      Current.wait
+    ensure
+      short: Result <= 1000000000000
+    end
+
+  -- Where the breaker is.
+  state: BREAKER_PHASE
+    do
+      Current.phase
+    end
+
+  is_closed: BOOL
+    do
+      match Current.phase case BreakerClosed(_) then True case _ then False end
+    ensure
+      def: Result = (match Current.state case BreakerClosed(_) then True case _ then False end)
+    end
+
+  is_open: BOOL
+    do
+      match Current.phase case BreakerOpen(_) then True case _ then False end
+    ensure
+      def: Result = (match Current.state case BreakerOpen(_) then True case _ then False end)
+    end
+
+  is_half_open: BOOL
+    do
+      match Current.phase case BreakerHalfOpen(_) then True case _ then False end
+    ensure
+      def: Result = (match Current.state case BreakerHalfOpen(_) then True case _ then False end)
+    end
+
+  -- The failures in a row so far, when closed.
+  failures: NAT
+    do
+      match Current.phase case BreakerClosed(f) then f case _ then 0 end
+    ensure
+      def: Result = (match Current.state case BreakerClosed(f) then f case _ then 0 end)
+      below: Result < Current.threshold
+    end
+
+  -- When an open breaker lets a trial call through; 0 when it is not open.
+  reopens_at: NAT
+    do
+      match Current.phase case BreakerOpen(u) then u case _ then 0 end
+    ensure
+      def: Result = (match Current.state case BreakerOpen(u) then u case _ then 0 end)
+    end
+
+  -- Whether a call may be made at the time `now`.
+  allows(now: NAT): BOOL
+    do
+      match Current.phase
+        case BreakerClosed(_) then True
+        case BreakerOpen(u) then now >= u
+        case BreakerHalfOpen(t) then not t
+      end
+    ensure
+      -- When open, no call is let through before its time.
+      shut: (Current.is_open and now < Current.reopens_at) implies not Result
+      closed_lets: Current.is_closed implies Result
+      -- Half open, one trial call at a time.
+      one_trial: Current.state = BreakerHalfOpen(True) implies not Result
+    end
+
+  -- The breaker after a call is made at the time `now`. An open breaker whose time has come
+  -- is half open, with its trial call out.
+  let_through(now: NAT): CIRCUIT_BREAKER
+    require
+      allowed: Current.allows(now)
+    do
+      match Current.phase
+        case BreakerClosed(_) then Current
+        case BreakerOpen(_) then { Current with phase = BreakerHalfOpen(True) }
+        case BreakerHalfOpen(_) then { Current with phase = BreakerHalfOpen(True) }
+      end
+    ensure
+      -- An open breaker lets a call through only at its time.
+      on_time: Current.is_open implies now >= Current.reopens_at
+      kept_closed: Current.is_closed implies Result.state = Current.state
+      trial: not Current.is_closed implies Result.state = BreakerHalfOpen(True)
+      same_threshold: Result.threshold = Current.threshold
+      same_pause: Result.pause = Current.pause
+    end
+
+  -- The breaker after a call succeeded: closed, with no failures.
+  succeeded: CIRCUIT_BREAKER
+    do
+      { Current with phase = BreakerClosed(0) }
+    ensure
+      closed: Result.is_closed and Result.failures = 0
+      same_threshold: Result.threshold = Current.threshold
+      same_pause: Result.pause = Current.pause
+    end
+
+  -- The breaker after a call failed at the time `now`. The `threshold`th failure in a row,
+  -- or a failed trial call, opens it until `now + pause`.
+  failed(now: NAT): CIRCUIT_BREAKER
+    require
+      in_time: now <= 1000000000000000
+    do
+      match Current.phase
+        case BreakerClosed(f) then
+          if f + 1 >= Current.most then { Current with phase = BreakerOpen(now + Current.wait) } else { Current with phase = BreakerClosed(f + 1) } end
+        case BreakerOpen(_) then Current
+        case BreakerHalfOpen(_) then { Current with phase = BreakerOpen(now + Current.wait) }
+      end
+    ensure
+      counts: (Current.is_closed and Current.failures + 1 < Current.threshold) implies
+        (Result.is_closed and Result.failures = Current.failures + 1)
+      opens: ((Current.is_closed and Current.failures + 1 >= Current.threshold) or Current.is_half_open) implies
+        (Result.is_open and Result.reopens_at = now + Current.pause)
+      stays_open: Current.is_open implies Result.state = Current.state
+      same_threshold: Result.threshold = Current.threshold
+      same_pause: Result.pause = Current.pause
+    end
+
+end

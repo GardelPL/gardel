@@ -1,0 +1,5 @@
+-- The mutants of glimit that mean the same as the original: `gardelc mutate glimit` does not try
+-- them.
+
+-- When `2 * d = c`, both branches give `c`.
+RETRY.doubled: if n = 0 then d else RETRY.doubled(if 2 * d >= c then c else 2 * d end, n - 1, c) end => if n = 0 then d else RETRY.doubled(if 2 * d > c then c else 2 * d end, n - 1, c) end

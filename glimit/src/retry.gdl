@@ -1,0 +1,148 @@
+-- A schedule of retries with exponential backoff (Task H.16).
+--
+-- At most `tries` attempts are made in all (`tried` requires `can_try`), the first one at
+-- once. After the `n`th fails, the next waits `backoff`: `base` milliseconds, doubled after
+-- each failure, but never more than `cap`. `delay(noise)` spreads the waits of many clients
+-- that failed together: it takes up to half of `backoff` off, by the random bytes `noise` the
+-- client read with the `Random` command. No bytes, no jitter. Every delay is at most `cap`
+-- (`delay`'s `capped`).
+module RETRY
+
+representation {NONE}
+  most: NAT
+  first: NAT
+  top: NAT
+  made: NAT
+
+invariant
+  some_tries: most >= 1 and most <= 1000
+  made_within: made <= most
+  capped: first <= top and top <= 86400000
+
+create {ANY}
+
+  -- A schedule of at most `tries` attempts, waiting `base` milliseconds after the first
+  -- failure, doubled after each, up to `cap`, at most a day.
+  make(tries: NAT, base: NAT, cap: NAT): RETRY
+    require
+      some_tries: tries >= 1 and tries <= 1000
+      capped: base <= cap and cap <= 86400000
+    do
+      { most = tries, first = base, top = cap, made = 0 }
+    ensure
+      tries_set: Result.tries = tries
+      base_set: Result.base = base
+      cap_set: Result.cap = cap
+      none_made: Result.attempts = 0
+    end
+
+create {NONE}
+
+  -- `d` doubled `n` times, but never past `c`.
+  doubled(d: NAT, n: NAT, c: NAT): NAT
+    require
+      capped: d <= c and c <= 86400000
+    variant
+      n
+    do
+      if n = 0 then d else RETRY.doubled(if 2 * d >= c then c else 2 * d end, n - 1, c) end
+    ensure
+      capped: Result <= c
+      grows: Result >= d
+    end
+
+create {ANY}
+
+  -- A number from the first four bytes of `b`, or fewer when there are fewer.
+  noise_of(b: BYTES): NAT
+    do
+      if b.length = 0 then 0
+      else if b.length = 1 then b.at(0)
+      else if b.length = 2 then b.at(0) * 256 + b.at(1)
+      else if b.length = 3 then (b.at(0) * 256 + b.at(1)) * 256 + b.at(2)
+      else ((b.at(0) * 256 + b.at(1)) * 256 + b.at(2)) * 256 + b.at(3)
+      end end end end
+    ensure
+      none: b.length = 0 implies Result = 0
+    end
+
+feature {ANY}
+
+  -- How many attempts may be made in all.
+  tries: NAT
+    do
+      Current.most
+    ensure
+      some: Result >= 1
+    end
+
+  -- The wait after the first failure, in milliseconds.
+  base: NAT
+    do
+      Current.first
+    ensure
+      capped: Result <= Current.cap
+    end
+
+  -- The longest wait, in milliseconds.
+  cap: NAT
+    do
+      Current.top
+    end
+
+  -- How many attempts were made.
+  attempts: NAT
+    do
+      Current.made
+    ensure
+      -- At most `tries` attempts are made.
+      within: Result <= Current.tries
+    end
+
+  -- Whether one more attempt may be made.
+  can_try: BOOL
+    do
+      Current.made < Current.most
+    ensure
+      def: Result = (Current.attempts < Current.tries)
+    end
+
+  -- The schedule after one more attempt.
+  tried: RETRY
+    require
+      left: Current.can_try
+    do
+      { Current with made = Current.made + 1 }
+    ensure
+      one_more: Result.attempts = Current.attempts + 1
+      same_tries: Result.tries = Current.tries
+      same_base: Result.base = Current.base
+      same_cap: Result.cap = Current.cap
+    end
+
+  -- The wait before the next attempt, with no jitter: none before the first, `base` before the
+  -- second, twice that before the third, and so on, up to `cap`.
+  backoff: NAT
+    do
+      if Current.made = 0 then 0 else RETRY.doubled(Current.first, Current.made - 1, Current.top) end
+    ensure
+      capped: Result <= Current.cap
+      first_at_once: Current.attempts = 0 implies Result = 0
+      base_then: Current.attempts = 1 implies Result = Current.base
+      at_least_base: Current.attempts >= 1 implies Result >= Current.base
+    end
+
+  -- The wait before the next attempt, `backoff` less up to half of it as `noise` gives.
+  delay(noise: BYTES): NAT
+    do
+      let d = Current.backoff
+      let half = d / 2
+      d - RETRY.noise_of(noise) % (half + 1)
+    ensure
+      -- Each delay is within the cap.
+      capped: Result <= Current.cap
+      at_least_half: Result >= Current.backoff - Current.backoff / 2
+      no_jitter: noise.length = 0 implies Result = Current.backoff
+    end
+
+end

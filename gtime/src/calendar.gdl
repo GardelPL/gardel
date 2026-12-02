@@ -1,0 +1,231 @@
+-- The arithmetic of the proleptic Gregorian calendar, years 1 to 9999: leap years, the
+-- lengths of months and years, and the days before a year and before a month.
+--
+-- Every routine is a closed form with division by constants only, so the solver reasons
+-- about each as linear arithmetic. The facts below are what `DATE`'s proofs use: the days
+-- before a year counted in cycles of 400, 100, 4 and 1 years, and the order of years and
+-- of months.
+functions CALENDAR
+
+feature {ANY}
+
+  -- The ordinal of 9999-12-31: the days from 0001-01-01 to it.
+  last_ordinal: NAT
+    do
+      3652058
+    ensure
+      def: Result = 3652058
+    end
+
+  -- The ordinal of 1970-01-01, the Unix epoch.
+  epoch_ordinal: NAT
+    do
+      719162
+    ensure
+      def: Result = 719162
+    end
+
+  -- The days of 0001-01-01 and of 9999-12-31, counted from 1970-01-01.
+  first_day: I64
+    do
+      -719162
+    ensure
+      def: Result = -719162
+    end
+
+  last_day: I64
+    do
+      2932896
+    ensure
+      def: Result = 2932896
+    end
+
+  -- The milliseconds of 0001-01-01T00:00:00.000Z and of 9999-12-31T23:59:59.999Z,
+  -- counted from 1970-01-01T00:00:00Z.
+  first_millis: I64
+    do
+      -62135596800000
+    ensure
+      def: Result = -62135596800000
+    end
+
+  last_millis: I64
+    do
+      253402300799999
+    ensure
+      def: Result = 253402300799999
+    end
+
+  -- The longest span between two instants, in milliseconds.
+  longest: I64
+    do
+      315537897599999
+    ensure
+      def: Result = 315537897599999
+    end
+
+  is_leap(year: NAT): BOOL
+    do
+      year % 4 = 0 and (year % 100 != 0 or year % 400 = 0)
+    ensure
+      def: Result = (year % 4 = 0 and (year % 100 != 0 or year % 400 = 0))
+    end
+
+  year_length(year: NAT): NAT
+    do
+      if CALENDAR.is_leap(year) then 366 else 365 end
+    ensure
+      def: Result = (if CALENDAR.is_leap(year) then 366 else 365 end)
+    end
+
+  month_length(year: NAT, month: NAT): NAT
+    require
+      month_real: month >= 1 and month <= 12
+    do
+      if month = 2 then (if CALENDAR.is_leap(year) then 29 else 28 end)
+      else if month = 4 or month = 6 or month = 9 or month = 11 then 30
+      else 31
+      end end
+    ensure
+      def: Result = (if month = 2 then (if CALENDAR.is_leap(year) then 29 else 28 end)
+        else if month = 4 or month = 6 or month = 9 or month = 11 then 30 else 31 end end)
+    end
+
+  -- Whether `year`-`month`-`day` is a day of the calendar, in years 1 to 9999.
+  valid(year: NAT, month: NAT, day: NAT): BOOL
+    do
+      year >= 1 and year <= 9999 and month >= 1 and month <= 12 and day >= 1
+        and day <= CALENDAR.month_length(year, month)
+    ensure
+      def: Result = (year >= 1 and year <= 9999 and month >= 1 and month <= 12 and day >= 1
+        and day <= CALENDAR.month_length(year, month))
+    end
+
+  -- The days of the years before `year`.
+  days_before_year(year: NAT): NAT
+    require
+      year_real: year >= 1 and year <= 10000
+    do
+      let p = year - 1
+      p * 365 + p / 4 - p / 100 + p / 400
+    end
+
+  -- The days of the months of `year` before `month`.
+  days_before_month(year: NAT, month: NAT): NAT
+    require
+      month_real: month >= 1 and month <= 12
+    do
+      let leap = if month > 2 and CALENDAR.is_leap(year) then 1 else 0 end
+      leap + (if month = 1 then 0
+      else if month = 2 then 31
+      else if month = 3 then 59
+      else if month = 4 then 90
+      else if month = 5 then 120
+      else if month = 6 then 151
+      else if month = 7 then 181
+      else if month = 8 then 212
+      else if month = 9 then 243
+      else if month = 10 then 273
+      else if month = 11 then 304
+      else 334
+      end end end end end end end end end end end)
+    end
+
+  -- The month of `year` that holds its day `doy`, counted from 0.
+  month_of(year: NAT, doy: NAT): NAT
+    require
+      in_year: doy < CALENDAR.year_length(year)
+    do
+      let leap = if CALENDAR.is_leap(year) then 1 else 0 end
+      if doy < 31 then 1
+      else if doy < 59 + leap then 2
+      else if doy < 90 + leap then 3
+      else if doy < 120 + leap then 4
+      else if doy < 151 + leap then 5
+      else if doy < 181 + leap then 6
+      else if doy < 212 + leap then 7
+      else if doy < 243 + leap then 8
+      else if doy < 273 + leap then 9
+      else if doy < 304 + leap then 10
+      else if doy < 334 + leap then 11
+      else 12
+      end end end end end end end end end end end
+    ensure
+      real: Result >= 1 and Result <= 12
+      after: CALENDAR.days_before_month(year, Result) <= doy
+      before: doy < CALENDAR.days_before_month(year, Result) + CALENDAR.month_length(year, Result)
+    end
+
+specify {ANY}
+
+  -- The days before a year, counted in cycles: `a` of 400 years, `b` of 100, `c` of 4 and
+  -- `e` single years. Whether the year is a leap year follows from the same cycles.
+  cycle(a: NAT, b: NAT, c: NAT, e: NAT): BOOL
+    require
+      a_small: a <= 24
+      b_small: b <= 3
+      c_small: c <= 24
+      e_small: e <= 3
+    do
+      let p = a * 400 + b * 100 + c * 4 + e
+      check
+        by4: p / 4 = a * 100 + b * 25 + c
+        by100: p / 100 = a * 4 + b
+        by400: p / 400 = a
+      end
+      True
+    ensure
+      holds: Result
+      days: CALENDAR.days_before_year(a * 400 + b * 100 + c * 4 + e + 1) = a * 146097 + b * 36524 + c * 1461 + e * 365
+      leap: CALENDAR.is_leap(a * 400 + b * 100 + c * 4 + e + 1) = (e = 3 and (c != 24 or b = 3))
+    end
+
+  -- A year is 365 days, or 366 in a leap year.
+  year_step(year: NAT): BOOL
+    require
+      year_real: year >= 1 and year <= 9999
+    do
+      True
+    ensure
+      holds: Result
+      step: CALENDAR.days_before_year(year + 1) = CALENDAR.days_before_year(year) + CALENDAR.year_length(year)
+    end
+
+  -- A later year starts after an earlier one has ended.
+  years_apart(early: NAT, late: NAT): BOOL
+    require
+      early_real: early >= 1
+      later: early < late
+      late_real: late <= 10000
+    do
+      True
+    ensure
+      holds: Result
+      apart: CALENDAR.days_before_year(early + 1) <= CALENDAR.days_before_year(late)
+    end
+
+  -- A month ends before a later month of its year starts.
+  months_apart(year: NAT, early: NAT, late: NAT): BOOL
+    require
+      early_real: early >= 1
+      later: early < late
+      late_real: late <= 12
+    do
+      True
+    ensure
+      holds: Result
+      apart: CALENDAR.days_before_month(year, early) + CALENDAR.month_length(year, early) <= CALENDAR.days_before_month(year, late)
+    end
+
+  -- A month ends by the end of its year.
+  in_year(year: NAT, month: NAT): BOOL
+    require
+      month_real: month >= 1 and month <= 12
+    do
+      True
+    ensure
+      holds: Result
+      fits: CALENDAR.days_before_month(year, month) + CALENDAR.month_length(year, month) <= CALENDAR.year_length(year)
+    end
+
+end

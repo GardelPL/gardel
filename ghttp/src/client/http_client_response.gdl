@@ -25,6 +25,7 @@ create {ANY}
       status_set: Result.status_code = st.status_code
       headers_set: Result.header_count = hs.num_headers
       body_set: Result.body.model = b.model
+      chunks_set: Result.headers.frames_by_chunks = hs.frames_by_chunks
     end
 
 feature {ANY}

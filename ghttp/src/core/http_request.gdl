@@ -212,6 +212,7 @@ feature {ANY}
       body_set: Result.body.model = b.model
       body_len_set: Result.request_body_length = b.length
       limit_set: Result.request_body_limit = limit
+      chunks_same: Result.headers.frames_by_chunks = Current.headers.frames_by_chunks
     end
 
 end

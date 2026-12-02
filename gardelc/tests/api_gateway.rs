@@ -89,7 +89,8 @@ fn json(code: u32, body: &str) -> String {
 /// - `/todos/2`: the same, after 6 s, past the gateway's timeout;
 /// - `/todos/3`: closes with no answer;
 /// - `/todos/4`: a `404`;
-/// - `/todos/5`: never answers, and notes when the gateway closes.
+/// - `/todos/5`: never answers, and notes when the gateway closes;
+/// - `/todos/6`: a todo in chunks, written apart (Task H.14).
 fn upstream() -> (u16, Arc<Mutex<Seen>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("the upstream listens");
     let port = listener.local_addr().expect("its address").port();
@@ -117,6 +118,17 @@ fn upstream() -> (u16, Arc<Mutex<Seen>>) {
                         drop(socket.write_all(todo.as_bytes()));
                     }
                     "/todos/4" => drop(socket.write_all(json(404, r#"{"error":"not found"}"#).as_bytes())),
+                    "/todos/6" => {
+                        let body = CHUNKED_TODO.as_bytes();
+                        drop(socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"));
+                        for part in [&body[..16], &body[16..]] {
+                            thread::sleep(Duration::from_millis(50));
+                            drop(socket.write_all(format!("{:x}\r\n", part.len()).as_bytes()));
+                            drop(socket.write_all(part));
+                            drop(socket.write_all(b"\r\n"));
+                        }
+                        drop(socket.write_all(b"0\r\n\r\n"));
+                    }
                     "/todos/5" => {
                         let mut rest = Vec::new();
                         drop(socket.read_to_end(&mut rest));
@@ -130,6 +142,9 @@ fn upstream() -> (u16, Arc<Mutex<Seen>>) {
     });
     (port, seen)
 }
+
+/// The todo `/todos/6` answers, in chunks.
+const CHUNKED_TODO: &str = r#"{"done":true,"id":6,"title":"bread"}"#;
 
 /// One answer from `socket`: its head and as many body bytes as its `Content-Length` says.
 fn read_answer(socket: &mut TcpStream) -> String {
@@ -157,8 +172,15 @@ fn connect(port: u16) -> TcpStream {
 
 /// The gateway, on `port`, in front of the upstream on `up`, once it listens.
 fn gateway(dir: &Dir, port: u16, up: u16) -> Child {
+    gateway_to(dir, port, up, None)
+}
+
+/// The same, with the upstream on `host` when one is given, else on 127.0.0.1.
+fn gateway_to(dir: &Dir, port: u16, up: u16, host: Option<&str>) -> Child {
+    let mut args = vec![port.to_string(), up.to_string()];
+    args.extend(host.map(str::to_string));
     let child = Command::new(dir.0.join(format!("build/api_gateway_bin{EXE}")))
-        .args([port.to_string(), up.to_string()])
+        .args(args)
         .spawn()
         .expect("the gateway starts");
     let listening = (0..50).any(|_| {
@@ -189,10 +211,11 @@ fn edited(dir: &Dir, name: &str, edit: (&str, &str)) -> PathBuf {
     fs::write(
         project.join("Gardel.toml"),
         format!(
-            "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\ngrest = {{ path = \"{}\" }}\nghttp = {{ path = \"{}\" }}\ngjson = {{ path = \"{}\" }}\n",
+            "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\ngrest = {{ path = \"{}\" }}\nghttp = {{ path = \"{}\" }}\ngjson = {{ path = \"{}\" }}\nglimit = {{ path = \"{}\" }}\n",
             package("grest"),
             package("ghttp"),
-            package("gjson")
+            package("gjson"),
+            package("glimit")
         ),
     )
     .expect("manifest");
@@ -224,7 +247,7 @@ fn api_gateway_verifies_and_waits_for_its_upstream_over_sockets() {
     assert_eq!(read_answer(&mut a), json(200, r#"{"done":false,"id":1,"title":"milk"}"#));
     send(&mut a, "/todos/4");
     assert_eq!(read_answer(&mut a), json(404, r#"{"error":"not found"}"#));
-    // An upstream that closes with no answer.
+    // An upstream that closes with no answer, asked three times in all.
     send(&mut a, "/todos/3");
     assert_eq!(read_answer(&mut a), json(502, r#"{"error":"upstream unavailable"}"#));
     // A path id that is not a number never goes upstream.
@@ -269,7 +292,19 @@ fn api_gateway_verifies_and_waits_for_its_upstream_over_sockets() {
     let heads = seen.lock().expect("the log").heads.clone();
     let want = format!("GET /todos/1 HTTP/1.1\r\nHost: 127.0.0.1:{up}\r\nConnection: close\r\n\r\n");
     assert!(heads.contains(&want), "the upstream got {heads:?}");
-    assert_eq!(heads.len(), 6, "the upstream got {heads:?}");
+    assert_eq!(heads.iter().filter(|h| h.starts_with("GET /todos/3 ")).count(), 3, "the upstream got {heads:?}");
+    assert_eq!(heads.len(), 8, "the upstream got {heads:?}");
+
+    // An upstream by name, which answers in chunks (Task H.14): `localhost` is looked up,
+    // where ::1 may come first and be refused, and the chunks make one body.
+    let port = free_port();
+    let _named = Killed(gateway_to(&dir, port, up, Some("localhost")));
+    let mut n = connect(port);
+    send(&mut n, "/todos/6");
+    assert_eq!(read_answer(&mut n), json(200, CHUNKED_TODO));
+    let heads = seen.lock().expect("the log").heads.clone();
+    let want = format!("GET /todos/6 HTTP/1.1\r\nHost: localhost:{up}\r\nConnection: close\r\n\r\n");
+    assert!(heads.contains(&want), "the upstream got {heads:?}");
 
     // A dead upstream: nothing listens on its port.
     let dead = free_port();
@@ -280,6 +315,66 @@ fn api_gateway_verifies_and_waits_for_its_upstream_over_sockets() {
     send(&mut b, "/todos/1");
     assert_eq!(read_answer(&mut b), json(502, r#"{"error":"upstream unavailable"}"#));
     assert!(t1.elapsed() < Duration::from_secs(4), "the failed connect took {:?}", t1.elapsed());
+}
+
+/// The `net:` lines a scripted run of the gateway writes, each send cut after its status.
+fn scripted(bin: &PathBuf, events: &str) -> Vec<String> {
+    let out = Command::new(bin).env("GARDEL_EVENTS", events).output().expect("the gateway runs");
+    assert!(out.status.success(), "{}", all(&out));
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|l| l.starts_with("net: "))
+        .map(|l| match l.find("HTTP%2F1%2E1%20") {
+            Some(i) if l.starts_with("net: Send 1 ") => l[..i + 18].to_string(),
+            _ => l.to_string(),
+        })
+        .collect()
+}
+
+/// Over scripts (Task H.16): a dead upstream fails three calls in a row, which opens the
+/// breaker, so the next requests are answered `503` with no call, until ten heartbeats have
+/// passed and one trial call is made; and an upstream that closes with no answer is asked
+/// three times, each after its timer, before the request is answered `502`.
+#[test]
+fn the_breaker_opens_and_an_unanswered_call_is_tried_again_in_a_script() {
+    let dir = Dir::new("script");
+    assert_ok(&dir.check(&root().join("examples/api_gateway")));
+    let bin = dir.0.join(format!("build/api_gateway_bin{EXE}"));
+    let get = "Received:1:GET%20/todos/1%20HTTP/1.1%0D%0AHost:%20x%0D%0A%0D%0A";
+    let beat = "Tick:2000000001";
+    let connect = |t: u32| format!("net: Connect {t} 127%2E0%2E0%2E1 8091");
+    let answer = |code: u32| format!("net: Send 1 HTTP%2F1%2E1%20{code}");
+
+    let mut events = format!("Accepted:1 {get} ConnectFailed:0:111 {get} ConnectFailed:1:111 {get} ConnectFailed:2:111 {get}");
+    for _ in 0..9 {
+        events.push_str(&format!(" {beat}"));
+    }
+    events.push_str(&format!(" {get} {beat} {get} Shutdown"));
+    let lines = scripted(&bin, &events);
+    let want = [
+        "net: Listen 8092".to_string(),
+        connect(0),
+        answer(502),
+        connect(1),
+        answer(502),
+        connect(2),
+        answer(502),
+        answer(503),
+        answer(503),
+        connect(3),
+    ];
+    assert_eq!(lines, want);
+
+    let again = "Tick:1000000001";
+    let events = format!(
+        "Accepted:1 {get} Connected:0:5 Closed:5 {again} Connected:0:6 Closed:6 {again} Connected:0:7 Closed:7 {again} Shutdown"
+    );
+    let lines = scripted(&bin, &events);
+    let sends: Vec<&String> = lines.iter().filter(|l| l.starts_with("net: Send 5 ") || l.starts_with("net: Send 6 ") || l.starts_with("net: Send 7 ")).collect();
+    assert_eq!(sends.len(), 3, "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| **l == connect(0)).count(), 3, "{lines:?}");
+    assert_eq!(lines.last(), Some(&answer(502)), "{lines:?}");
+    assert!(lines.contains(&"net: Close 5".to_string()) && lines.contains(&"net: Close 7".to_string()), "{lines:?}");
 }
 
 /// The verifier refuses a wait with no timeout, and one longer than 30 sweeps.

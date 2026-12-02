@@ -1,0 +1,7 @@
+[project]
+name = "gtime-tests"
+version = "0.1.0"
+
+[dependencies]
+gtime = { path = ".." }
+gtest = { path = "../../gtest" }

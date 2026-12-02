@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-11-30): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.13, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.11, H.12 and H.14 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -889,25 +889,63 @@ Client: this plan's own rule. Phases E and F made well over a hundred mutations 
 
 Client: an HTTP `Date` header, timestamps in `todo_api`, log lines. Needs H.0c, H.1 and H.6.
 
-- [ ] `module DATE`: year, month, day, with the invariant that the day exists. `from_days(n: I64)` and `to_days`, for years 1 to 9999.
-- [ ] Proven: `from_days(to_days(d)) = d` and `to_days(from_days(n)) = n` in range, and that `to_days` is strictly increasing in calendar order. This is the showcase proof of the task.
-- [ ] `module INSTANT`: milliseconds since the epoch. `module DATE_TIME`: a date and a time of day, UTC.
-- [ ] `DURATION` with checked arithmetic.
-- [ ] RFC 3339: `format` and `parse`, with `parse(format(t)) = Ok(t)` proven. An offset other than `Z` is read and converted. A leap second (`:60`) is refused, by decision 2.
-- [ ] HTTP date (RFC 9110, IMF-fixdate): format only.
-- [ ] `ghttp` sends a `Date` header when its client gives it the time.
-- Acceptance: both round trips proven. A table of dates, with every century boundary and leap day rule, passes.
+**Status:** ✅ Completed (2026-12-01). A new package, `gtime`, with its cases run by `gardelc test`, and `ghttp` 0.13.0 with `HTTP_SERIALIZER.serialize_dated`. Not done: `grest` and `todo_api` do not send `Date` yet, as their answers would need a clock read for each; timestamps and log lines wait for a client that writes them.
+
+- [x] `module DATE`: year, month, day, with the invariant that the day exists. `from_days(n: I64)` and `to_days`, for years 1 to 9999.
+  - Days count from 1970-01-01. `CALENDAR` has the arithmetic (`is_leap`, `month_length`, `valid`, `days_before_year`, `days_before_month`), and the ends of the range as constants a client can read. `weekday` is 1 for Monday to 7 for Sunday. `TIME.date(y, m, d)` checks parts that may not fit.
+- [x] Proven: `from_days(to_days(d)) = d` and `to_days(from_days(n)) = n` in range, and that `to_days` is strictly increasing in calendar order. This is the showcase proof of the task.
+  - `DATE.round_trip`, `from_days`'s `back` and `DATE.increasing`. `from_ordinal` splits a day's number into cycles of 400, 100, 4 and 1 years by division by constants, and `CALENDAR.cycle` proves the days before a year from the same cycles, so every proof is linear arithmetic with no induction, and takes seconds. The order goes through `CALENDAR.years_apart` and `months_apart`, and the round trip from the order: two days with one number are neither before the other.
+- [x] `module INSTANT`: milliseconds since the epoch. `module DATE_TIME`: a date and a time of day, UTC.
+  - `INSTANT` lies in years 1 to 9999, so every instant has a `DATE_TIME`; `TIME.instant(ms)` checks a clock's reading. Proven: `DATE_TIME.of(x.instant) = x` and `DATE_TIME.of(t).instant = t`.
+- [x] `DURATION` with checked arithmetic.
+  - At most the span of the calendar either way, so the span between two instants always is one and `plus` and `minus` give `None` past it. `TIME.seconds`, `minutes`, `hours` and `days` check their bounds.
+- [x] RFC 3339: `format` and `parse`, with `parse(format(t)) = Ok(t)` proven. An offset other than `Z` is read and converted. A leap second (`:60`) is refused, by decision 2.
+  - `format` writes UTC with milliseconds when there are any. `parse` reads `T` or `t`, a fraction of any length (digits past the third dropped), and `Z`, `z` or `±HH:MM`; a `TIME_ERROR` says why a text is refused, with the offset of a malformed one. `RFC3339.round_trip` goes through facts on the bytes `format` writes: the date and the clock, written as two short chains of `prepend`, read back by fixed offsets.
+- [x] HTTP date (RFC 9110, IMF-fixdate): format only.
+  - `HTTP_DATE.format(t)`, 29 bytes, proven ASCII. That it names the right day and month is checked by the cases, not proven.
+- [x] `ghttp` sends a `Date` header when its client gives it the time.
+  - `HTTP_SERIALIZER.serialize_dated(resp, head_only, closing, date)` sends `serialize_answer`'s answer with `Date: date` after the status line. `ghttp` takes the date as text, from `HTTP_DATE.format`, and does not depend on `gtime`: linking `gtime` would put its axioms in the proofs of `ghttp` and `grest`, which are sensitive to the solver's seed. A text that is not 1 to 64 visible ASCII characters or spaces is left out, so no date can add a field. `serialize_answer` and its bounds are unchanged.
+- Acceptance: met. Both round trips are proven, and the RFC 3339 one too. 472 cases pass, each expected value computed by Python's `datetime`: 29 February and 1 March in 20 years that cover every century and leap year rule, the first day of every century, the end of every month of a leap and a common year, day numbers to both ends of the range, RFC 3339 and HTTP texts of 40 instants and of 2 outside the range, and 47 texts `parse` refuses, malformed at each of the first 19 offsets among them. `gtime/tests/gen_cases.py` writes them.
+
+**Tests.** `gardelc/tests/gtime.rs`: `gardelc test gtime`; a client that proves the round trips, the order of days and the leap day rules through the contracts; three false claims refused (the next day is the same day, a later day has a smaller number, every text reads back as the epoch); and a program on `gtime` and `ghttp` that sends a dated answer, and leaves out a date that holds a line break. Every project on `ghttp` verifies again from a fresh cache with no error: `ghttp/tests` 382 s, `grest` 474 s, `grest/tests` 733 s, `hello_api` 485 s, `api_gateway` 506 s, `todo_api` 544 s. `ghttp` takes 289 s, and 291 s at HEAD; the split retry of `HTTP_REQUEST_WRITER` happens at HEAD too.
+
+**Mutations.** `gardelc mutate gtime --limit 120 --seed 1`, a sample of the 2,133 mutants, in 19 minutes: 51 killed by the verifier, 27 by a case, 38 not a program, and 4 survived. Each of the four is killed now. A bad byte at offset 11 or 18 gave the wrong offset unseen, so a case is malformed at each of the first 19 offsets; `TIME.days` stated no bound, so each of `TIME`'s spans states when it is `Some` (`fits`); and `TIME_ERROR.describe` was never shown, so a refused case prints it. The whole set was not run.
+
+**Proof cost.** `gtime` verifies from a fresh cache in 110 s. What made it cheap, each found by a failure:
+
+- A round trip stated in one routine over the whole calendar ran past 10 minutes; split into the cycle fact and `month_of`, it took 17 s.
+- Nested calls each cost a level of fuel: `four_at` calls `two_at`, which calls `value_at`, which reads `b.at`, and at the default fuel of 2 the last did not unfold. Each reader states its value in a `def` postcondition, which costs none.
+- `=` on two records needs a constructor term for the solver to use the record's extensionality; `DATE.by_parts`, `DATE_TIME.by_parts` and `INSTANT.by_millis` give one.
+- A client sees only contracts, in the prelude too: `NUMBER_TEXT.ascii` has no law for the empty list (`TIME_TEXT.nothing` gets it from `HEX.digits_of`), and a constant such as `CALENDAR.first_millis` needs `def: Result = ...` before a client can compare with it.
+- Reading byte 18 of a chain of 19 `prepend`s ran out of resources; two chains of 11 and 8 bytes, with facts that pass the bytes after them through, take seconds.
 
 #### Task H.12: `ghash`
 
 Client: `HASH_MAP` (H.4), ETags in `grest`, signed tokens, TLS tests. Needs H.0b and P5.
 
-- [ ] In Gardel, with wrapping and bitwise operators: FNV-1a, CRC32 and SipHash-2-4. Each tested against published vectors.
-- [ ] CRC32: prove that the table-driven routine equals the bit-by-bit definition. It is small, and it is the first proof in the tree to use the bitvector theory in earnest, so it tests that path.
-- [ ] Through pure foreign routines (G.5's `sha2` example): SHA-256, SHA-512, HMAC, and a constant-time comparison. Each `ensure` states the digest length, and is checked at run time (G-D5).
-- [ ] `HASH` instances for `STRING` and `BYTES` by SipHash, with a key from `Random` (H.1), so a client cannot choose colliding keys.
-- [ ] UUID version 4 from 16 random bytes, formatted by `HEX`.
-- Acceptance: all vectors pass on both platforms. The CRC32 law is proven. The trust report lists the four foreign symbols and no `trusted` clause.
+**Status:** ✅ Completed (2026-12-01), but for `HASH`, which waits for `HASH_MAP` to have a client. A new package, `ghash`, with its cases run by `gardelc test`. Decided with the user on 2026-12-01: P5 (Phase G's foreign routines) does not exist, so SHA-2, HMAC and the comparison are written in Gardel, and a foreign version may later take their place behind the same contracts; the `HASH` concept is not added to the prelude, which would start every proof cache again, until `HASH_MAP` has a client; and the compiler's encoding of bit operators is fixed so that the CRC-32 law can be proven (below).
+
+- [x] In Gardel, with wrapping and bitwise operators: FNV-1a, CRC32 and SipHash-2-4. Each tested against published vectors.
+  - `FNV1A.hash32` and `hash64`; `CRC32.checksum`; `SIPHASH.hash(key, b)` with `SIPHASH.key(b)` reading a `SIP_KEY` from 16 bytes.
+- [x] CRC32: prove that the table-driven routine equals the bit-by-bit definition. It is small, and it is the first proof in the tree to use the bitvector theory in earnest, so it tests that path.
+  - `checksum`'s `bits`: `Result = CRC32.of_bits(b)` for every `b`. The loop over the bytes is proven by induction; at each byte, the table's entry is `bits8` of its index (`table_entry`, by induction over the list the table is made from), and a table step equals eight bit steps for a byte and a 32-bit register (`table_step`, over bit vectors), which keeps the register within 32 bits (`bits_word`). `CRC32` verifies in about 10 s.
+- [x] SHA-256, SHA-512, HMAC, and a constant-time comparison, in Gardel, not through pure foreign routines (decision above). Each `ensure` states the digest length, proven.
+  - `SHA256.digest`, `SHA512.digest`, `HMAC.sha256` and `HMAC.sha512`; `CONSTANT_TIME.equal` reads every byte and gathers the differences with `|`, and its contract states only that equal strings have equal lengths.
+- [ ] `HASH` instances for `STRING` and `BYTES` by SipHash, with a key from `Random` (H.1), so a client cannot choose colliding keys. Not done, by the decision above; `SIPHASH` and `SIP_KEY` are what they will use.
+- [x] UUID version 4 from 16 random bytes, formatted by `HEX`: `UUID.v4`, 36 characters, proven.
+- Acceptance: met. Every vector passes on Windows and on Linux (`scripts/linux/test.sh --test ghash`). The CRC32 law is proven. With no foreign code, the trust report has nothing of `ghash` to list.
+
+**What the CRC proof needed in the compiler.** Each bit operator went to Boogie as `bv2int(op(int2bv x, int2bv y))`, and Z3 4.12.1 does not cancel `int2bv(bv2int(b))`: it could not prove even that one CRC step halves an even register, at 30 million resources, while the whole table-equals-bits step, written by hand in `bv64`, took 3 s.
+
+- A tree of bit operators is now one `bv64` term (`bv_term`), converted at its root and leaves.
+- A routine of `U64` or `NAT` parameters whose body is made of bit operators, literals, its parameters, branches on comparisons of bits, and calls of such routines gets a twin `bvfn_<name>` over `bv64` (`bv_twin_routines`). An expression of bits calls the twin, and `=` between two expressions of bits, or one and a literal, compares bits (`emit_bv_binop`). An axiom ties each routine to its twin at every fuel.
+- In a module with twins, the number a term of bits stands for is read through `bv_inv64`, equal to `bv2int64` but declared, with a triggered range, and the module is proven with Z3's older arithmetic solver, `smt.arith.solver=2`. Through `bv2int64`, even a step of congruence (two calls with equal bits are equal) ran out of time, and every range obligation on a bit operator's value cost a search, so that SipHash's round did not finish; on the congruence, the default solver ran out of time and the older one took 88 ms.
+- A module without twins keeps `bv2int64` and the default solver. The older solver, and `bv_inv64` under the default one, did not prove `0 +% (x +% 5) = x + 5` for `x < 100`, a compiler unit test (`test_c3_lifted_lambdas_are_proven_not_assumed`), which the default solver with `bv2int64` proves in 3 s. So SHA-2's and SipHash's rotations take both shift amounts, `rotate(x, 2, 30)`, which makes them twins.
+- A module with no bit operator is emitted as before, so its proofs and their cache are unchanged. Of the rest of the tree, only `gtest`'s `SPLIT_MIX`, the body of the stdlib's `GENERATOR`, the three `seq_*` examples and some test programs change, each to nested `bv64` terms; none has twins.
+- Two things learned on the way: a law named in a `check` is proven again there (it unrolled the table's 256 entries), so a proof that relies on a fact calls a `BOOL` routine whose contract states it; and a bit fact over all 64 bits can run out where the same with the ranges it is used in (a byte, a 32-bit register) takes seconds.
+- Hexadecimal literals, `0xedb8_8320`, as the grammar (§15) had them, so the SHA-2 constants are written as the standard prints them. `0b` literals and `_` in decimals, also in the grammar, are still not read.
+
+**Tests.** `ghash/tests/cases.txt`: 695 cases, computed by `gen_cases.py` with Python's `hashlib`, `zlib`, `hmac` and `uuid` and its own SipHash and FNV-1a, each checked against the published values first: the CRC check value, FNV-1a's published values, NIST's SHA-2 examples up to a million bytes, padding at every block boundary, RFC 4231's cases 1 to 4, 6 and 7, SipHash's 64 reference vectors, and random messages of every length to 300. They run in 0.2 s. `gardelc/tests/ghash.rs`: the cases; a client proving what the contracts promise; three false claims refused; a law about bits proven, and a false one refused with a counterexample. The package verifies from an empty cache in about 45 s.
 
 #### Task H.13: `gtoml` and `gcli`
 
@@ -939,13 +977,18 @@ Client: a server's configuration file, and every program's `args: SEQ[STRING]`, 
 
 Client: `api_gateway`, which can call only an IPv4 literal that sends `Content-Length`. Needs H.7 and P8.
 
-- [ ] `ghttp`: read chunked transfer coding, in the response parser and the request parser, with a proven limit on the body. Answered `501` today.
-- [ ] Write chunked, for an answer whose length is not known when its head is sent. This needs a response in parts, so decide first whether `grest` wants it.
-- [ ] `Resolve(tag, name)` answered by `Resolved(tag, RESULT[IO_ERROR, LIST[STRING]])`, on a helper thread, as Phase F decision 9 foresaw. Or `Connect` takes a name and resolves it itself: simpler for a client, and proposed.
-- [ ] IPv6 literals in `Connect`, and `Listen` on an IPv6 address through `GARDEL_LISTEN_ADDR`.
-- [ ] A timeout per `Connect`, which F.7 left as one for the whole program.
-- [ ] Scripted and log forms.
-- Acceptance: `api_gateway` calls an upstream by name that answers chunked, over real sockets, and every existing split-at-every-byte test passes with chunked bodies added.
+**Status:** ✅ Completed (2026-12-01). Decided with the user on 2026-12-01: `Connect` resolves a name itself, as proposed, and `grest` does not write chunked until a client streams an answer.
+
+- [x] `ghttp` 0.14.0: read chunked transfer coding, in the response parser and the request parser, with a proven limit on the body. `HTTP_CHUNKED.chunks` reads sizes in hex in any case, drops extensions and trailer fields, and hands back what follows; its `bounded` ensure proves the body within the limit and no longer than the bytes it came from. `HTTP_RESPONSE_PARSER.faithful` now says every response body is within the reader's limit, and both `faithful`s keep the body as the bytes before the tail unless `HTTP_HEADERS.frames_by_chunks`. Chunked is read only where it is the one coding; any other is still `501`, and a bad chunk is the new `MalformedChunk` (`400`). Limits: a size line of 1024 bytes, 8 KiB of trailers, and the raw bytes within the parser's total. `ghttp` verified in 293 s, first try.
+- [ ] Write chunked. Not done, by the decision above.
+- [x] `Connect` takes a name and resolves it on a helper thread (`getaddrinfo`), with the answer through the loop's queue of answers as `GARDEL_HOST_RESOLVED`, which the loop takes itself; its addresses, at most 16, are tried in the resolver's order with RFC 8305's stagger (the next starts on a failure or after 250 ms; the first to connect wins), and the last failure is the `ConnectFailed`. The stagger came from the gateway's socket test: Windows takes 2 s to refuse `::1`, which `localhost` gives first, so each call by name cost 2.17 s before it and 0.38 s after. A name has letters, digits, `-` and `.`, and a last label not all digits, so `127.0.0` is refused, not read as an odd address. `localhost` is now a name like any other.
+- [x] IPv6 literals in `Connect`, bare or in brackets, and `Listen` on an IPv6 address through `GARDEL_LISTEN_ADDR`, IPv6 alone (`IPV6_V6ONLY` set on both platforms).
+- [x] A timeout per `Connect`: a new command, `ConnectWithin(tag, host, port, millis)`, whose limit covers the lookup and every address.
+- [x] Scripted and log forms: `net: Connect 5 example%2Ecom 80 within 500`, and `ConnectWithin:<tag>:<host>:<port>:<millis>`.
+- [x] `api_gateway` takes its upstream host as a third argument, `127.0.0.1` when none is given, and names it in `Host`.
+- Tests: `ghttp/tests/cases.txt` has 177 cases, 40 new, each whole and cut at every byte: chunked requests and answers, waiting inside a size line, a chunk or the trailers, and each refusal. `connect.rs` reaches a server by `localhost`, `[::1]` and `::1`, refuses ten hosts that are neither address nor name, fails on `nothing.invalid`, and times out by `ConnectWithin`'s limit under a longer `GARDEL_CONNECT_TIMEOUT_MS`. `test_d7_listen_on_ipv6` serves the echo server on `::1`. `packages.rs` sends `hello_api` a chunked body cut across reads, and a `gzip` one, which is `501`. Both pass on Windows and on Linux (Docker, with `::1`).
+- Acceptance: met. `api_gateway`'s socket test runs a gateway in front of `localhost` whose answer comes in two chunks written apart, and relays it whole; every split-at-every-byte case passes with chunked bodies added.
+- Cost: adding a command to `COMMAND` changes the prelude, so every proof cache starts again: `api_gateway` took 545 s with nothing cached.
 
 #### Task H.15: TLS
 
@@ -963,12 +1006,28 @@ Client: any service not behind a proxy, and any client of a public API. Needs de
 
 Client: `grest` and `api_gateway`. Needs H.0c, H.1 and H.4. These are small state machines with invariants, which is what the language is best at.
 
-- [ ] `RATE_LIMITER`: a token bucket per key, in a bounded `MAP`. Proven: no key is granted more than its burst between two refills, and the table stays within its limit.
-- [ ] `RETRY`: a schedule with exponential backoff and a cap. Proven: at most `n` tries, and each delay within the cap. Jitter takes its random bytes as an argument.
-- [ ] `CIRCUIT_BREAKER`: closed, open, half-open. Proven: when open, no call is let through before its time.
-- [ ] `grest`: a rate limit per connection address as a route wrapper, answering `429`.
-- [ ] `api_gateway`: a retry of an idempotent request after `Unanswered` (F.8, stage D), and a breaker on its upstream.
-- Acceptance: each property is proven, and a mutation of each is refused by the verifier. A scripted run of `api_gateway` with a dead upstream shows the breaker open after the configured failures.
+**Status:** ✅ Completed (2026-12-01). A new package, `glimit`, with its cases run by `gardelc test`; `grest` 0.9.0 with `REST_ROUTE.limited`; and `api_gateway` with a breaker and a retry. Decided with the user on 2026-12-01: the limit's key comes from the request, as the runtime does not give a connection's address (a limit by address waits for it); the three live in a package of their own; and none reads a clock, as time is a number the client counts.
+
+- [x] `RATE_LIMITER`: a token bucket per key, in a bounded table. Proven: no key is granted more than its burst between two refills, and the table stays within its limit.
+  - `RATE_LIMITER[K: EQ]`: `admits(k)` implies `granted(k) < burst` (`under_burst`), `take(k)` adds one to `granted(k)` (`one_more`) and to no other key's (`granted_take_other`), and `refill` sets every count to 0 (`granted_refill`). `size <= limit` is an invariant; a refill drops full buckets, which frees their places. The table is a list of its own, not a `MAP`: `MAP`'s size laws need `equals` to agree with `=` (`agrees`), which `STRING` does not promise. Each fact is by induction over the list, and the package verifies in under a minute.
+- [x] `RETRY`: a schedule with exponential backoff and a cap. Proven: at most `n` tries, and each delay within the cap. Jitter takes its random bytes as an argument.
+  - `tried` requires `can_try`, and `attempts <= tries` is an invariant. `delay(noise)` takes up to half of `backoff` off by the first four bytes of `noise`, and is at most `cap` and at least half of `backoff`.
+- [x] `CIRCUIT_BREAKER`: closed, open, half-open. Proven: when open, no call is let through before its time.
+  - `allows(now)`'s `shut`: open and `now < reopens_at` implies not allowed; `let_through`'s `on_time`; `failed`'s `opens` sets `reopens_at` to `now + pause`; half open, one trial at a time (`one_trial`). The states are `BreakerClosed`, `BreakerOpen` and `BreakerHalfOpen`: a dependency's `Closed` shadowed `EVENT.Closed` in every package that depends on it.
+- [x] `grest`: a rate limit as a route wrapper, answering `429`.
+  - `REST_ROUTE.limited(r, key, load, store)` and `REST_RESPONSE.too_many_requests`. `key` names the caller of a request, as an API key or, behind a proxy, the client's address; `load` and `store` read and write the limiter in the state. Laws `limited_refuses` (a `429`, the state kept, no wait) and `limited_admits` (the route runs in the state with the request counted). The service refills on a timer of its own. Not per connection address: the runtime does not give one.
+- [x] `api_gateway`: a retry of an idempotent request after `Unanswered` (F.8, stage D), and a breaker on its upstream.
+  - After 3 failed calls in a row it answers `503` with no call for 10 seconds of its own heartbeat (timer 2000000001), then makes one trial call: `fetch_todo`'s `shut`. An upstream that closes with no answer is asked again, at most three times, 100 ms and 200 ms later, on the timer `1000000001 + tag`, with no jitter. A call ends a success when an answer is relayed, and a failure otherwise.
+- Acceptance: met. Each property is proven, and no mutant of `glimit` survives (`gardelc mutate glimit`: 378 mutants, 177 killed by the verifier, 52 by a case, 149 not a program, 1 marked equivalent in `glimit/Gardel.mutants`). A scripted run of `api_gateway` with a dead upstream shows three `502`s, then `503`s with no connect, then after ten heartbeats a trial connect.
+
+**Tests.** `glimit/tests/cases.txt`: 145 cases, each computed by a model in `gen_cases.py`, not by `glimit`. `gardelc/tests/glimit.rs`: the cases; a client that proves the limits through the contracts; four false claims refused (a third grant of a burst of three, a refill that must free a place, a third try no later than the base, a breaker open after one failure of two). `gardelc/tests/grest.rs`: a client of `limited`'s laws, and a claim that an admitted caller keeps the state refused. `grest/tests/cases.txt`: `limited` cases over burst, refill and the table's room. `gardelc/tests/api_gateway.rs`: the scripts of the breaker and of the retry; the socket test's upstream now gets 8 requests, as one that closes with no answer is asked three times. `hello_api` (119 s) and `todo_api` (131 s) verify again with no error.
+
+**Mutations.** The first run left 14 of 380: eleven in `RETRY.noise_of`'s three-byte branch, which no case used (four cases added); `let_through` with its precondition dropped, as no `ensure` needed it (`on_time` added); `taken`'s bound `small`, which was not needed (removed); and `>=` to `>` in `RETRY.doubled`, equivalent when `2 * d = c` (marked).
+
+**Compiler limits found, worked around, not fixed.**
+
+- A match binder of what a function parameter gives, `match key(q) case Some(k) then ...`, has no type in the Boogie translation: `k.byte_length` is `E0199` (undeclared `fn_byte_length`), and `.get` on that `OPTION` in a law too. Inside a lambda, a binder passed to a routine with a precondition gets a checking local of type `A`, `OPTION`'s parameter ("undeclared type: A"). `REST_ROUTE` does the match in `refuses` and `counted`, which the lambda and the laws call.
+- A constructor of a dependency with a prelude constructor's name shadows it in packages that depend on it, as `E0117` on their matches.
 
 ### Step 7: Data
 

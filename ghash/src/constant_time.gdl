@@ -1,0 +1,30 @@
+-- A comparison whose time does not depend on where two byte strings differ (Task H.12), for
+-- checking a signature or a token: every byte is read and the differences are gathered with
+-- `|`, so there is no early exit for a timing attack to measure. Strings of different lengths
+-- are unequal at once, as a length is not secret. Tested; the contract states only the length.
+functions CONSTANT_TIME
+
+feature {ANY}
+
+  equal(a: BYTES, b: BYTES): BOOL
+    do
+      if a.length = b.length then CONSTANT_TIME.differences(a, b, 0, 0) = 0 else False end
+    ensure
+      same_length: Result implies a.length = b.length
+    end
+
+  -- `d` with the differences of the bytes from `i` on gathered in.
+  differences(a: BYTES, b: BYTES, i: NAT, d: U64): U64
+    require
+      same_length: a.length = b.length
+    variant
+      a.length - i
+    do
+      if i < a.length then
+        CONSTANT_TIME.differences(a, b, i + 1, d | (a.at(i) ^ b.at(i)))
+      else
+        d
+      end
+    end
+
+end

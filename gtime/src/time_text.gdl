@@ -1,0 +1,184 @@
+-- Fixed-width decimal digits, written to a list of ASCII codes and read from bytes.
+--
+-- The writers build a text from its end, a byte or a field at a time, and each states the
+-- exact list it gives, so a proof reads any byte of a written text by its offset.
+functions TIME_TEXT
+
+feature {ANY}
+
+  -- The empty text. `NUMBER_TEXT.ascii` has no law for the empty list a client sees, so its
+  -- proof goes through `HEX.digits_of`, whose result is ASCII and here has no item.
+  nothing: LIST[U64]
+    do
+      let none: LIST[U64] = LIST.empty
+      check
+        hex: NUMBER_TEXT.ascii(HEX.digits_of(none))
+        empty: HEX.digits_of(none) = none
+      end
+      none
+    ensure
+      def: Result = LIST.empty
+      ascii: NUMBER_TEXT.ascii(Result)
+    end
+
+  -- `xs` with the ASCII code `b` before it.
+  put(xs: LIST[U64], b: U64): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+      small: b < 128
+    do
+      xs.prepend(b)
+    ensure
+      def: Result = xs.prepend(b)
+      ascii: NUMBER_TEXT.ascii(Result)
+    end
+
+  -- `xs` with the two digits of `n` before it.
+  two(xs: LIST[U64], n: NAT): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+      small: n < 100
+    do
+      TIME_TEXT.put(TIME_TEXT.put(xs, 48 + n % 10), 48 + n / 10)
+    ensure
+      def: Result = xs.prepend(48 + n % 10).prepend(48 + n / 10)
+      ascii: NUMBER_TEXT.ascii(Result)
+    end
+
+  -- `xs` with the three digits of `n` before it.
+  three(xs: LIST[U64], n: NAT): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+      small: n < 1000
+    do
+      TIME_TEXT.put(TIME_TEXT.two(xs, n % 100), 48 + n / 100)
+    ensure
+      def: Result = xs.prepend(48 + n % 10).prepend(48 + n / 10 % 10).prepend(48 + n / 100)
+      ascii: NUMBER_TEXT.ascii(Result)
+    end
+
+  -- `xs` with the four digits of `n` before it.
+  four(xs: LIST[U64], n: NAT): LIST[U64]
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+      small: n < 10000
+    do
+      TIME_TEXT.two(TIME_TEXT.two(xs, n % 100), n / 100)
+    ensure
+      def: Result = xs.prepend(48 + n % 10).prepend(48 + n / 10 % 10).prepend(48 + n / 100 % 10).prepend(48 + n / 1000)
+      ascii: NUMBER_TEXT.ascii(Result)
+    end
+
+  -- The ASCII codes `xs` as a `STRING`.
+  text(xs: LIST[U64]): STRING
+    require
+      ascii: NUMBER_TEXT.ascii(xs)
+      fits: xs.length <= 18446744073709551615
+    do
+      check
+        text: NUMBER_TEXT.ascii_text(xs)
+      end
+      match STRING.from_utf8(BYTES.from_list(xs))
+        case Ok(s) then
+          check
+            valid_s: BYTES.valid_utf8(s.to_utf8.model)
+            same: BYTES.decode_injective(s.to_utf8.model, xs)
+          end
+          s
+        case Error(_) then ""
+      end
+    ensure
+      bytes: Result.byte_model = xs
+    end
+
+  is_digit(b: U64): BOOL
+    do
+      b >= 48 and b <= 57
+    ensure
+      def: Result = (b >= 48 and b <= 57)
+    end
+
+  -- Whether `b` has a digit at `i`.
+  digit_at(b: BYTES, i: NAT): BOOL
+    do
+      i < b.length and TIME_TEXT.is_digit(b.at(i))
+    ensure
+      def: Result = (i < b.length and LIST_OPS.at(b.model, i) >= 48 and LIST_OPS.at(b.model, i) <= 57)
+    end
+
+  -- Whether `b` has the byte `c` at `i`.
+  byte_at(b: BYTES, i: NAT, c: U64): BOOL
+    do
+      i < b.length and b.at(i) = c
+    ensure
+      def: Result = (i < b.length and LIST_OPS.at(b.model, i) = c)
+    end
+
+  -- The value of the digit at `i`.
+  value_at(b: BYTES, i: NAT): NAT
+    require
+      digit: TIME_TEXT.digit_at(b, i)
+    do
+      b.at(i) - 48
+    ensure
+      small: Result <= 9
+      def: Result = LIST_OPS.at(b.model, i) - 48
+    end
+
+  -- The value of the two digits at `i`.
+  two_at(b: BYTES, i: NAT): NAT
+    require
+      digits: TIME_TEXT.digit_at(b, i) and TIME_TEXT.digit_at(b, i + 1)
+    do
+      TIME_TEXT.value_at(b, i) * 10 + TIME_TEXT.value_at(b, i + 1)
+    ensure
+      small: Result <= 99
+      def: Result = TIME_TEXT.value_at(b, i) * 10 + TIME_TEXT.value_at(b, i + 1)
+    end
+
+  -- The value of the four digits at `i`.
+  four_at(b: BYTES, i: NAT): NAT
+    require
+      digits: TIME_TEXT.digit_at(b, i) and TIME_TEXT.digit_at(b, i + 1) and TIME_TEXT.digit_at(b, i + 2) and TIME_TEXT.digit_at(b, i + 3)
+    do
+      TIME_TEXT.two_at(b, i) * 100 + TIME_TEXT.two_at(b, i + 2)
+    ensure
+      small: Result <= 9999
+      def: Result = TIME_TEXT.two_at(b, i) * 100 + TIME_TEXT.two_at(b, i + 2)
+    end
+
+  -- The offset of the first byte from `i` on that is not a digit, or the length.
+  skip_digits(b: BYTES, i: NAT): NAT
+    require
+      inside: i <= b.length
+    variant
+      b.length - i
+    do
+      if TIME_TEXT.digit_at(b, i) then TIME_TEXT.skip_digits(b, i + 1) else i end
+    ensure
+      after: Result >= i
+      inside: Result <= b.length
+      stops: not TIME_TEXT.digit_at(b, Result)
+      here: not TIME_TEXT.digit_at(b, i) implies Result = i
+      next: TIME_TEXT.digit_at(b, i) implies Result = TIME_TEXT.skip_digits(b, i + 1)
+    end
+
+specify {ANY}
+
+  -- The four digits of `n`, read back as a number, are `n`.
+  four_digits(n: NAT): BOOL
+    require
+      small: n < 10000
+    do
+      check
+        high: n / 1000 * 10 + n / 100 % 10 = n / 100
+        low: n / 10 % 10 * 10 + n % 10 = n % 100
+        whole: n / 100 * 100 + n % 100 = n
+      end
+      True
+    ensure
+      holds: Result
+      back: (n / 1000 * 10 + n / 100 % 10) * 100 + (n / 10 % 10 * 10 + n % 10) = n
+    end
+
+end

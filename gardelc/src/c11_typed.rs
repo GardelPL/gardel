@@ -3786,8 +3786,14 @@ enum gardel_host_kind {
     GARDEL_HOST_CONNECTED, GARDEL_HOST_CONNECT_FAILED, GARDEL_HOST_RESIZED, GARDEL_HOST_FILE_READ,
     GARDEL_HOST_DIR_LISTED, GARDEL_HOST_PROC_STARTED, GARDEL_HOST_PROC_FAILED, GARDEL_HOST_PROC_OUT,
     GARDEL_HOST_PROC_ERR, GARDEL_HOST_PROC_EXITED, GARDEL_HOST_ATTACHED_ENDED, GARDEL_HOST_FILE_WRITTEN,
-    GARDEL_HOST_PASTED, GARDEL_HOST_CLOCK, GARDEL_HOST_RANDOM, GARDEL_HOST_ENV
+    GARDEL_HOST_PASTED, GARDEL_HOST_CLOCK, GARDEL_HOST_RANDOM, GARDEL_HOST_ENV,
+    /* A name lookup a Connect asked for has ended. The loop takes it itself: a program never
+       sees it, only the Connected or ConnectFailed it leads to. */
+    GARDEL_HOST_RESOLVED
 };
+/* An address to connect to or listen on: IPv4 in the first 4 bytes, or IPv6. */
+struct gardel_addr { bool v6; uint8_t ip[16]; uint32_t scope; };
+#define GARDEL_LOOKUP_MAX 16 /* the addresses of a name that are tried, in the resolver's order */
 enum gardel_host_key {
     GARDEL_KEY_CHAR, GARDEL_KEY_UP, GARDEL_KEY_DOWN, GARDEL_KEY_LEFT, GARDEL_KEY_RIGHT,
     GARDEL_KEY_ENTER, GARDEL_KEY_ESCAPE, GARDEL_KEY_BACKSPACE, GARDEL_KEY_TAB,
@@ -3886,6 +3892,15 @@ typedef unsigned long long gardel_sock;
 #define GARDEL_ERR_TIMED_OUT 10060
 struct gardel_pollfd { gardel_sock fd; short events, revents; };
 struct gardel_sockaddr { short family; unsigned short port; uint32_t addr; char zero[8]; };
+struct gardel_sockaddr6 { short family; unsigned short port; uint32_t flow; uint8_t addr[16]; uint32_t scope; };
+/* ADDRINFOA, whose ai_canonname comes before ai_addr, unlike POSIX's. */
+struct gardel_addrinfo {
+    int flags, family, socktype, protocol;
+    size_t addrlen;
+    char* canonname;
+    void* addr;
+    struct gardel_addrinfo* next;
+};
 static struct gardel_pollfd* gardel_pfds = NULL;
 static size_t gardel_poll_count = 0;
 __declspec(dllimport) int __stdcall WSAStartup(unsigned short, void*);
@@ -3900,7 +3915,10 @@ __declspec(dllimport) int __stdcall recv(gardel_sock, char*, int, int);
 __declspec(dllimport) int __stdcall send(gardel_sock, const char*, int, int);
 __declspec(dllimport) int __stdcall shutdown(gardel_sock, int);
 __declspec(dllimport) int __stdcall closesocket(gardel_sock);
-__declspec(dllimport) unsigned long __stdcall inet_addr(const char*);
+__declspec(dllimport) int __stdcall inet_pton(int, const char*, void*);
+__declspec(dllimport) int __stdcall getaddrinfo(const char*, const char*, const struct gardel_addrinfo*, struct gardel_addrinfo**);
+__declspec(dllimport) void __stdcall freeaddrinfo(struct gardel_addrinfo*);
+__declspec(dllimport) int __stdcall setsockopt(gardel_sock, int, int, const char*, int);
 __declspec(dllimport) int __stdcall connect(gardel_sock, const struct gardel_sockaddr*, int);
 __declspec(dllimport) int __stdcall getsockopt(gardel_sock, int, int, char*, int*);
 static void* gardel_net_event = NULL;
@@ -3916,16 +3934,61 @@ static int gardel_sock_error(void) { return WSAGetLastError(); }
 static bool gardel_sock_again(int err) { return err == 10035 || err == 10004; }
 /* 10053 WSAECONNABORTED, 10054 WSAECONNRESET: that client went, and the listener is fine. */
 static bool gardel_sock_client_gone(int err) { return err == 10053 || err == 10054; }
-static gardel_sock gardel_sock_tcp(void) { return socket(2, 1, 0); }
-static uint32_t gardel_sock_ipv4(const char* text) { return (uint32_t)inet_addr(text); }
-/* Windows' SO_REUSEADDR would let another process take the port over, so it is not set. */
-static bool gardel_sock_bind(gardel_sock s, uint64_t port, uint32_t ip) {
-    struct gardel_sockaddr a;
-    memset(&a, 0, sizeof a);
-    a.family = 2;
-    a.port = (unsigned short)(((port & 0xFF) << 8) | (port >> 8));
-    a.addr = ip;
-    return bind(s, &a, sizeof a) == 0 && listen(s, 128) == 0;
+/* AF_INET 2, AF_INET6 23, SOCK_STREAM 1. */
+static gardel_sock gardel_sock_tcp(const struct gardel_addr* a) { return socket(a->v6 ? 23 : 2, 1, 0); }
+/* A sockaddr_in or a sockaddr_in6 for `a` and `port`, in `out`; its length. */
+static int gardel_sock_fill(const struct gardel_addr* a, uint64_t port, struct gardel_sockaddr6* out) {
+    memset(out, 0, sizeof *out);
+    out->family = a->v6 ? 23 : 2;
+    out->port = (unsigned short)(((port & 0xFF) << 8) | (port >> 8));
+    if (!a->v6) {
+        memcpy(&out->flow, a->ip, 4); /* sin_addr sits where sin6_flowinfo does */
+        return 16;
+    }
+    memcpy(out->addr, a->ip, 16);
+    out->scope = a->scope;
+    return 28;
+}
+/* An address in text, IPv4 or IPv6, as inet_pton reads it. */
+static bool gardel_sock_parse(const char* text, struct gardel_addr* out) {
+    memset(out, 0, sizeof *out);
+    if (inet_pton(2, text, out->ip) == 1) return true;
+    out->v6 = true;
+    return inet_pton(23, text, out->ip) == 1;
+}
+/* The addresses of `name`, at most `max`, in the resolver's order: 0, or its error. */
+static int gardel_sock_resolve(const char* name, struct gardel_addr* out, size_t max, size_t* n) {
+    struct gardel_addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.socktype = 1;
+    *n = 0;
+    int r = getaddrinfo(name, NULL, &hints, &res);
+    if (r != 0) return r;
+    for (struct gardel_addrinfo* p = res; p && *n < max; p = p->next) {
+        const uint8_t* sa = (const uint8_t*)p->addr;
+        struct gardel_addr* a = &out[*n];
+        memset(a, 0, sizeof *a);
+        if (p->family == 2 && p->addrlen >= 8) {
+            memcpy(a->ip, sa + 4, 4);
+            (*n)++;
+        } else if (p->family == 23 && p->addrlen >= 28) {
+            a->v6 = true;
+            memcpy(a->ip, sa + 8, 16);
+            memcpy(&a->scope, sa + 24, 4);
+            (*n)++;
+        }
+    }
+    freeaddrinfo(res);
+    return *n > 0 ? 0 : 11001; /* WSAHOST_NOT_FOUND */
+}
+/* Windows' SO_REUSEADDR would let another process take the port over, so it is not set. An
+   IPv6 listener takes IPv6 alone (IPPROTO_IPV6 41, IPV6_V6ONLY 27), as on Linux. */
+static bool gardel_sock_bind(gardel_sock s, uint64_t port, const struct gardel_addr* ip) {
+    struct gardel_sockaddr6 a;
+    int len = gardel_sock_fill(ip, port, &a);
+    int on = 1;
+    if (ip->v6) setsockopt(s, 41, 27, (const char*)&on, sizeof on);
+    return bind(s, (const struct gardel_sockaddr*)&a, len) == 0 && listen(s, 128) == 0;
 }
 static gardel_sock gardel_sock_accept(gardel_sock s) { return accept(s, NULL, NULL); }
 /* FD_ACCEPT, or FD_READ | FD_WRITE | FD_CONNECT | FD_CLOSE. WSAEventSelect also makes the
@@ -3934,13 +3997,10 @@ static void gardel_sock_watch(gardel_sock s, bool listener) {
     if (WSAEventSelect(s, gardel_net_event, listener ? 8 : 1 | 2 | 16 | 32) != 0) abort();
 }
 /* 0 when connected now, 1 while the connect goes on, -1 on an error. */
-static int gardel_sock_connect(gardel_sock s, uint64_t port, uint32_t ip) {
-    struct gardel_sockaddr a;
-    memset(&a, 0, sizeof a);
-    a.family = 2;
-    a.port = (unsigned short)(((port & 0xFF) << 8) | (port >> 8));
-    a.addr = ip;
-    if (connect(s, &a, sizeof a) == 0) return 0;
+static int gardel_sock_connect(gardel_sock s, uint64_t port, const struct gardel_addr* ip) {
+    struct gardel_sockaddr6 a;
+    int len = gardel_sock_fill(ip, port, &a);
+    if (connect(s, (const struct gardel_sockaddr*)&a, len) == 0) return 0;
     return gardel_sock_error() == 10035 ? 1 : -1;
 }
 /* The outcome of a connect that went on: 0, or the error. SOL_SOCKET, SO_ERROR. */
@@ -4287,6 +4347,7 @@ static void gardel_read_console_key(struct gardel_host_event* ev) {
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -4317,18 +4378,67 @@ static bool gardel_sock_start(void) {
 static int gardel_sock_error(void) { return errno; }
 static bool gardel_sock_again(int err) { return err == EAGAIN || err == EWOULDBLOCK || err == EINTR; }
 static bool gardel_sock_client_gone(int err) { return err == ECONNABORTED || err == ECONNRESET || err == EPROTO; }
-static gardel_sock gardel_sock_tcp(void) { return socket(AF_INET, SOCK_STREAM, 0); }
-static uint32_t gardel_sock_ipv4(const char* text) { return (uint32_t)inet_addr(text); }
-/* SO_REUSEADDR: a server restarted at once can have its port back. */
-static bool gardel_sock_bind(gardel_sock s, uint64_t port, uint32_t ip) {
+static gardel_sock gardel_sock_tcp(const struct gardel_addr* a) { return socket(a->v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0); }
+/* A sockaddr_in or a sockaddr_in6 for `a` and `port`, in `out`; its length. */
+static socklen_t gardel_sock_fill(const struct gardel_addr* a, uint64_t port, struct sockaddr_storage* out) {
+    memset(out, 0, sizeof *out);
+    if (!a->v6) {
+        struct sockaddr_in* s4 = (struct sockaddr_in*)out;
+        s4->sin_family = AF_INET;
+        s4->sin_port = htons((uint16_t)port);
+        memcpy(&s4->sin_addr, a->ip, 4);
+        return sizeof *s4;
+    }
+    struct sockaddr_in6* s6 = (struct sockaddr_in6*)out;
+    s6->sin6_family = AF_INET6;
+    s6->sin6_port = htons((uint16_t)port);
+    memcpy(&s6->sin6_addr, a->ip, 16);
+    s6->sin6_scope_id = a->scope;
+    return sizeof *s6;
+}
+/* An address in text, IPv4 or IPv6, as inet_pton reads it. */
+static bool gardel_sock_parse(const char* text, struct gardel_addr* out) {
+    memset(out, 0, sizeof *out);
+    if (inet_pton(AF_INET, text, out->ip) == 1) return true;
+    out->v6 = true;
+    return inet_pton(AF_INET6, text, out->ip) == 1;
+}
+/* The addresses of `name`, at most `max`, in the resolver's order: 0, or getaddrinfo's EAI_
+   code, which is not an errno. */
+static int gardel_sock_resolve(const char* name, struct gardel_addr* out, size_t max, size_t* n) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    *n = 0;
+    int r = getaddrinfo(name, NULL, &hints, &res);
+    if (r != 0) return r;
+    for (struct addrinfo* p = res; p && *n < max; p = p->ai_next) {
+        struct gardel_addr* a = &out[*n];
+        memset(a, 0, sizeof *a);
+        if (p->ai_family == AF_INET) {
+            memcpy(a->ip, &((const struct sockaddr_in*)p->ai_addr)->sin_addr, 4);
+            (*n)++;
+        } else if (p->ai_family == AF_INET6) {
+            const struct sockaddr_in6* s6 = (const struct sockaddr_in6*)p->ai_addr;
+            a->v6 = true;
+            memcpy(a->ip, &s6->sin6_addr, 16);
+            a->scope = s6->sin6_scope_id;
+            (*n)++;
+        }
+    }
+    freeaddrinfo(res);
+    return *n > 0 ? 0 : EAI_NONAME;
+}
+/* SO_REUSEADDR: a server restarted at once can have its port back. An IPv6 listener takes
+   IPv6 alone, as on Windows. */
+static bool gardel_sock_bind(gardel_sock s, uint64_t port, const struct gardel_addr* ip) {
     int on = 1;
-    struct sockaddr_in a;
+    struct sockaddr_storage a;
+    socklen_t len = gardel_sock_fill(ip, port, &a);
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)port);
-    a.sin_addr.s_addr = ip;
-    return bind(s, (const struct sockaddr*)&a, sizeof a) == 0 && listen(s, 128) == 0;
+    if (ip->v6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+    return bind(s, (const struct sockaddr*)&a, len) == 0 && listen(s, 128) == 0;
 }
 static gardel_sock gardel_sock_accept(gardel_sock s) { return accept(s, NULL, NULL); }
 static void gardel_sock_watch(gardel_sock s, bool listener) {
@@ -4337,13 +4447,10 @@ static void gardel_sock_watch(gardel_sock s, bool listener) {
     if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) != 0) abort();
 }
 /* 0 when connected now, 1 while the connect goes on, -1 on an error. */
-static int gardel_sock_connect(gardel_sock s, uint64_t port, uint32_t ip) {
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)port);
-    a.sin_addr.s_addr = ip;
-    if (connect(s, (const struct sockaddr*)&a, sizeof a) == 0) return 0;
+static int gardel_sock_connect(gardel_sock s, uint64_t port, const struct gardel_addr* ip) {
+    struct sockaddr_storage a;
+    socklen_t len = gardel_sock_fill(ip, port, &a);
+    if (connect(s, (const struct sockaddr*)&a, len) == 0) return 0;
     return errno == EINPROGRESS || errno == EINTR ? 1 : -1;
 }
 /* The outcome of a connect that went on: 0, or the error. */
@@ -5013,8 +5120,23 @@ struct gardel_conn {
     bool peer_ended;    /* the peer sent all it will: the same, but Send still works */
     uint64_t deadline;  /* of a connection ending, moved by each byte the peer takes */
 };
-/* A Connect still going on. `key` names it in a pass, as indexes move when one ends. */
-struct gardel_pending { uint64_t key, tag; gardel_sock fd; uint64_t deadline; };
+/* A Connect still going on. `key` names it in a pass and to its lookup, as indexes move when
+   one ends. While its name is looked up it has no addresses and no socket. Then it tries its
+   addresses in order, as RFC 8305 says: the next one starts when one fails, or when the ones
+   under way have had GARDEL_NET_STAGGER_MS, so an address that answers nothing, or that the
+   system takes long to refuse (Windows takes 2 s for ::1), does not hold up the others. The
+   first to connect is the Connect's, and the others are closed. `err` is the last failure,
+   which is the Connect's when every address failed. */
+struct gardel_pending {
+    uint64_t key, tag, port;
+    gardel_sock fds[GARDEL_LOOKUP_MAX]; /* the connects under way */
+    size_t live;
+    uint64_t deadline, next_at;
+    struct gardel_addr* addrs; /* malloc'd */
+    size_t count, next;
+    int64_t err;
+};
+#define GARDEL_NET_STAGGER_MS 250
 /* conn 0 and pending 0 is a listener */
 struct gardel_poll_entry { uint64_t conn; size_t listener; uint64_t pending; };
 #define GARDEL_NET_CONNECT_MS 10000  /* how long a Connect may take, unless GARDEL_CONNECT_TIMEOUT_MS */
@@ -5174,14 +5296,15 @@ static void gardel_host_listen(uint64_t port) {
         gardel_net_push(GARDEL_HOST_LISTEN_FAILED, port, GARDEL_ERR_NO_BUFFERS);
         return;
     }
+    /* An IPv4 or IPv6 address, such as 0.0.0.0, :: or ::1. */
     const char* addr = getenv("GARDEL_LISTEN_ADDR");
-    uint32_t ip = gardel_sock_ipv4(addr ? addr : "127.0.0.1");
-    if (ip == 0xFFFFFFFFu) {
+    struct gardel_addr ip;
+    if (!gardel_sock_parse(addr ? addr : "127.0.0.1", &ip)) {
         gardel_net_push(GARDEL_HOST_LISTEN_FAILED, port, GARDEL_ERR_INVALID);
         return;
     }
-    gardel_sock s = gardel_sock_tcp();
-    if (s == GARDEL_NO_SOCK || !gardel_sock_bind(s, port, ip)) {
+    gardel_sock s = gardel_sock_tcp(&ip);
+    if (s == GARDEL_NO_SOCK || !gardel_sock_bind(s, port, &ip)) {
         int err = gardel_sock_error();
         if (s != GARDEL_NO_SOCK) gardel_sock_close(s);
         gardel_net_push(GARDEL_HOST_LISTEN_FAILED, port, err);
@@ -5240,13 +5363,9 @@ static uint64_t gardel_conn_add(gardel_sock s) {
     return gardel_conns[gardel_conn_count++].id;
 }
 
-/* An IPv4 address in four decimal parts, 0 to 255, in network order, or `localhost`. Anything
-   else is refused rather than looked up: a lookup blocks the loop (decision 9). */
-static bool gardel_host_ipv4(const uint8_t* s, uint64_t n, uint32_t* out) {
-    if (n == 9 && memcmp(s, "localhost", 9) == 0) {
-        s = (const uint8_t*)"127.0.0.1";
-        n = 9;
-    }
+/* An IPv4 address in four decimal parts, 0 to 255. Stricter than inet_pton is on some
+   systems, which reads 127.1 too. `localhost` is a name, looked up as any other. */
+static bool gardel_host_ipv4(const uint8_t* s, uint64_t n, uint8_t out[4]) {
     uint8_t parts[4];
     uint64_t i = 0;
     for (int k = 0; k < 4; k++) {
@@ -5264,6 +5383,39 @@ static bool gardel_host_ipv4(const uint8_t* s, uint64_t n, uint32_t* out) {
     return true;
 }
 
+/* An IPv6 address, bare or in brackets as a URL writes it, such as ::1 or [::1]. */
+static bool gardel_host_ipv6(const uint8_t* s, uint64_t n, struct gardel_addr* out) {
+    if (n >= 2 && s[0] == '[' && s[n - 1] == ']') {
+        s++;
+        n -= 2;
+    }
+    if (n == 0 || n > 45 || !memchr(s, ':', (size_t)n) || memchr(s, '\0', (size_t)n)) return false;
+    char text[46];
+    memcpy(text, s, (size_t)n);
+    text[n] = '\0';
+    return gardel_sock_parse(text, out) && out->v6;
+}
+
+/* A name to look up: letters, digits, `-` and `.`, at most 253 bytes, starting with neither
+   `.` nor `-`, and with a last label that is not all digits, so that the resolver never reads
+   an address in an odd form, such as 127.1, as a name. */
+static bool gardel_host_name(const uint8_t* s, uint64_t n) {
+    if (n == 0 || n > 253 || s[0] == '.' || s[0] == '-') return false;
+    bool digits_only = true;
+    for (uint64_t i = 0; i < n; i++) {
+        uint8_t c = s[i];
+        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        bool digit = c >= '0' && c <= '9';
+        if (!letter && !digit && c != '-' && c != '.') return false;
+        if (c == '.') {
+            if (i + 1 < n) digits_only = true; /* a label starts, unless the dot ends the name */
+        } else if (!digit) {
+            digits_only = false;
+        }
+    }
+    return !digits_only;
+}
+
 static uint64_t gardel_connect_timeout(void) {
     const char* t = getenv("GARDEL_CONNECT_TIMEOUT_MS");
     if (!t || !*t) return GARDEL_NET_CONNECT_MS;
@@ -5279,17 +5431,106 @@ static void gardel_connect_failed(uint64_t tag, int64_t err) {
     gardel_net_push(GARDEL_HOST_CONNECT_FAILED, 0, err)->ev.tag = tag;
 }
 
-/* Never blocks: a connect that cannot finish at once is watched by the loop, and its outcome,
-   Connected or ConnectFailed, comes as an event, as a failure found here does. */
-static void gardel_host_connect(uint64_t tag, GardelString host, uint64_t port) {
+/* The connects still under way are closed: one that won was taken out first. */
+static void gardel_pending_remove(size_t i) {
+    for (size_t k = 0; k < gardel_pendings[i].live; k++) gardel_sock_close(gardel_pendings[i].fds[k]);
+    free(gardel_pendings[i].addrs);
+    memmove(&gardel_pendings[i], &gardel_pendings[i + 1], (gardel_pending_count - i - 1) * sizeof *gardel_pendings);
+    gardel_pending_count--;
+}
+
+/* Starts the next address of pending `i` that does not fail at once. A connect done at once
+   ends the Connect, and so does running out of addresses with none under way: its outcome is
+   queued and it leaves the table. */
+static void gardel_pending_start(size_t i) {
+    struct gardel_pending* p = &gardel_pendings[i];
+    while (p->next < p->count) {
+        const struct gardel_addr* a = &p->addrs[p->next++];
+        gardel_sock s = gardel_sock_tcp(a);
+        if (s == GARDEL_NO_SOCK) {
+            p->err = gardel_sock_error();
+            continue;
+        }
+        gardel_sock_watch(s, false);
+        int r = gardel_sock_connect(s, p->port, a);
+        if (r > 0) {
+            p->fds[p->live++] = s;
+            p->next_at = gardel_host_now_ms() + GARDEL_NET_STAGGER_MS;
+            return;
+        }
+        if (r == 0) {
+            gardel_net_push(GARDEL_HOST_CONNECTED, gardel_conn_add(s), 0)->ev.tag = p->tag;
+            gardel_pending_remove(i);
+            return;
+        }
+        p->err = gardel_sock_error();
+        gardel_sock_close(s);
+    }
+    if (p->live > 0) return;
+    gardel_connect_failed(p->tag, p->err);
+    gardel_pending_remove(i);
+}
+
+/* The lookup of a name runs on a helper thread, as getaddrinfo blocks and the loop must not
+   (Phase F decision 9). Its answer goes through the queue of answers, which the loop takes. */
+struct gardel_lookup_job { uint64_t key; char name[254]; };
+static void gardel_lookup_run(void* arg) {
+    struct gardel_lookup_job* j = (struct gardel_lookup_job*)arg;
+    struct gardel_answer* a = (struct gardel_answer*)calloc(1, sizeof *a);
+    struct gardel_addr* found = (struct gardel_addr*)malloc(GARDEL_LOOKUP_MAX * sizeof *found);
+    if (!a || !found) abort();
+    size_t n = 0;
+    a->ev.kind = GARDEL_HOST_RESOLVED;
+    a->ev.id = j->key;
+    a->ev.err = gardel_sock_resolve(j->name, found, GARDEL_LOOKUP_MAX, &n);
+    a->ev.buf = (char*)found;
+    a->ev.buf_len = n;
+    free(j);
+    gardel_lock();
+    gardel_answer_push(a);
+    gardel_unlock();
+}
+
+/* The loop took the answer of a lookup: its Connect tries the addresses, unless it timed out
+   meanwhile, or the name has none. */
+static void gardel_net_resolved(struct gardel_host_event* ev) {
+    struct gardel_addr* found = (struct gardel_addr*)ev->buf;
+    ev->buf = NULL;
+    size_t i = 0;
+    while (i < gardel_pending_count && gardel_pendings[i].key != ev->id) i++;
+    if (i == gardel_pending_count) {
+        free(found);
+        return;
+    }
+    if (ev->err != 0) {
+        free(found);
+        gardel_connect_failed(gardel_pendings[i].tag, ev->err);
+        gardel_pending_remove(i);
+        return;
+    }
+    gardel_pendings[i].addrs = found;
+    gardel_pendings[i].count = ev->buf_len;
+    gardel_pending_start(i);
+}
+
+/* Never blocks: a connect that cannot finish at once is watched by the loop, a name is looked
+   up on a helper thread, and the outcome, Connected or ConnectFailed, comes as an event, as a
+   failure found here does. `own` says the Connect has a time limit of its own, `ms`; else it
+   is GARDEL_CONNECT_TIMEOUT_MS, or 10 s. The limit covers the lookup and every address. */
+static void gardel_host_connect(uint64_t tag, GardelString host, uint64_t port, bool own, uint64_t ms) {
     if (gardel_host_script) {
         fprintf(stderr, "net: Connect %llu ", (unsigned long long)tag);
         gardel_trace_bytes((GardelBytes){ (const uint8_t*)host.data, host.len, NULL });
-        fprintf(stderr, " %llu\n", (unsigned long long)port);
+        fprintf(stderr, " %llu", (unsigned long long)port);
+        if (own) fprintf(stderr, " within %llu", (unsigned long long)ms);
+        fprintf(stderr, "\n");
         return;
     }
-    uint32_t ip;
-    if (port == 0 || port > 65535 || !gardel_host_ipv4((const uint8_t*)host.data, host.len, &ip)) {
+    const uint8_t* h = (const uint8_t*)host.data;
+    struct gardel_addr a;
+    memset(&a, 0, sizeof a);
+    bool literal = gardel_host_ipv4(h, host.len, a.ip) || gardel_host_ipv6(h, host.len, &a);
+    if (port == 0 || port > 65535 || (!literal && !gardel_host_name(h, host.len))) {
         gardel_connect_failed(tag, GARDEL_ERR_INVALID);
         return;
     }
@@ -5297,35 +5538,38 @@ static void gardel_host_connect(uint64_t tag, GardelString host, uint64_t port) 
         gardel_connect_failed(tag, GARDEL_ERR_NO_BUFFERS);
         return;
     }
-    gardel_sock s = gardel_sock_tcp();
-    if (s == GARDEL_NO_SOCK) {
-        gardel_connect_failed(tag, gardel_sock_error());
+    uint64_t now = gardel_host_now_ms();
+    uint64_t limit = own ? ms : gardel_connect_timeout();
+    gardel_pendings = (struct gardel_pending*)gardel_grow(gardel_pendings, &gardel_pending_cap, gardel_pending_count + 1, sizeof *gardel_pendings);
+    size_t i = gardel_pending_count++;
+    memset(&gardel_pendings[i], 0, sizeof gardel_pendings[i]);
+    gardel_pendings[i].key = gardel_next_pending++;
+    gardel_pendings[i].tag = tag;
+    gardel_pendings[i].port = port;
+    gardel_pendings[i].deadline = limit > UINT64_MAX - now ? UINT64_MAX : now + limit;
+    gardel_pendings[i].err = GARDEL_ERR_INVALID;
+    if (literal) {
+        gardel_pendings[i].addrs = (struct gardel_addr*)malloc(sizeof a);
+        if (!gardel_pendings[i].addrs) abort();
+        gardel_pendings[i].addrs[0] = a;
+        gardel_pendings[i].count = 1;
+        gardel_pending_start(i);
         return;
     }
-    gardel_sock_watch(s, false);
-    int r = gardel_sock_connect(s, port, ip);
-    if (r < 0) {
-        int err = gardel_sock_error();
-        gardel_sock_close(s);
-        gardel_connect_failed(tag, err);
-    } else if (r == 0) {
-        gardel_net_push(GARDEL_HOST_CONNECTED, gardel_conn_add(s), 0)->ev.tag = tag;
-    } else {
-        gardel_pendings = (struct gardel_pending*)gardel_grow(gardel_pendings, &gardel_pending_cap, gardel_pending_count + 1, sizeof *gardel_pendings);
-        gardel_pendings[gardel_pending_count++] = (struct gardel_pending){ gardel_next_pending++, tag, s, gardel_host_now_ms() + gardel_connect_timeout() };
-    }
-}
-
-static void gardel_pending_remove(size_t i) {
-    memmove(&gardel_pendings[i], &gardel_pendings[i + 1], (gardel_pending_count - i - 1) * sizeof *gardel_pendings);
-    gardel_pending_count--;
+    struct gardel_lookup_job* j = (struct gardel_lookup_job*)malloc(sizeof *j);
+    if (!j) abort();
+    j->key = gardel_pendings[i].key;
+    memcpy(j->name, h, (size_t)host.len);
+    j->name[host.len] = '\0';
+    gardel_thread_run(gardel_lookup_run, j);
 }
 
 /* What the next pass watches: every listener not pausing, and each connection for what it can
    take. A connection with a long queue is not read: a client that sends and never reads then
    fills its own TCP window, and not this process. */
 static void gardel_net_build(uint64_t now) {
-    size_t want = gardel_listener_count + gardel_conn_count + gardel_pending_count;
+    size_t want = gardel_listener_count + gardel_conn_count;
+    for (size_t i = 0; i < gardel_pending_count; i++) want += gardel_pendings[i].live;
     gardel_poll_entries = (struct gardel_poll_entry*)gardel_grow(gardel_poll_entries, &gardel_entry_cap, want + 1, sizeof *gardel_poll_entries);
     gardel_pfds = (struct gardel_pollfd*)gardel_grow(gardel_pfds, &gardel_pfd_cap, want + 1 + GARDEL_POLL_BASE, sizeof *gardel_pfds);
     gardel_poll_count = 0;
@@ -5336,8 +5580,10 @@ static void gardel_net_build(uint64_t now) {
     }
     /* A connect is done when its socket can be written, or reports an error. */
     for (size_t i = 0; i < gardel_pending_count && !gardel_net_exiting; i++) {
-        gardel_pfds[GARDEL_POLL_BASE + gardel_poll_count] = (struct gardel_pollfd){ gardel_pendings[i].fd, GARDEL_POLLOUT, 0 };
-        gardel_poll_entries[gardel_poll_count++] = (struct gardel_poll_entry){ 0, 0, gardel_pendings[i].key };
+        for (size_t k = 0; k < gardel_pendings[i].live; k++) {
+            gardel_pfds[GARDEL_POLL_BASE + gardel_poll_count] = (struct gardel_pollfd){ gardel_pendings[i].fds[k], GARDEL_POLLOUT, 0 };
+            gardel_poll_entries[gardel_poll_count++] = (struct gardel_poll_entry){ 0, 0, gardel_pendings[i].key };
+        }
     }
     for (size_t i = 0; i < gardel_conn_count; i++) {
         const struct gardel_conn* c = &gardel_conns[i];
@@ -5360,10 +5606,19 @@ static bool gardel_net_poll(void) {
     }
     /* In the order they were made, so outcomes come in the order of their Connects on a tie. */
     for (size_t i = 0; i < gardel_pending_count;) {
-        if (gardel_pendings[i].deadline > now) { i++; continue; }
-        gardel_sock_close(gardel_pendings[i].fd);
-        gardel_connect_failed(gardel_pendings[i].tag, GARDEL_ERR_TIMED_OUT);
-        gardel_pending_remove(i);
+        struct gardel_pending* p = &gardel_pendings[i];
+        if (p->deadline <= now) {
+            /* A lookup still going on is left to end: its answer then finds no Connect. */
+            gardel_connect_failed(p->tag, GARDEL_ERR_TIMED_OUT);
+            gardel_pending_remove(i);
+            continue;
+        }
+        if (p->live > 0 && p->next < p->count && p->next_at <= now) {
+            size_t before = gardel_pending_count;
+            gardel_pending_start(i);
+            if (gardel_pending_count < before) continue;
+        }
+        i++;
     }
     gardel_net_build(now);
     if (gardel_poll_count == 0) return false;
@@ -5393,23 +5648,28 @@ static bool gardel_net_accept(size_t i, struct gardel_host_event* ev) {
     return true;
 }
 
-/* A connect the pass found ready: connected, or failed, as the socket says. */
-static bool gardel_net_connected(uint64_t key, struct gardel_host_event* ev) {
+/* A connect on `fd` the pass found ready: connected, or failed, as the socket says. A failure
+   starts the next address at once; the first success ends the Connect. */
+static bool gardel_net_connected(uint64_t key, gardel_sock fd, struct gardel_host_event* ev) {
     size_t i = 0;
     while (i < gardel_pending_count && gardel_pendings[i].key != key) i++;
     if (i == gardel_pending_count) return false;
-    struct gardel_pending p = gardel_pendings[i];
-    gardel_pending_remove(i);
-    int err = gardel_sock_connect_error(p.fd);
-    ev->tag = p.tag;
+    struct gardel_pending* p = &gardel_pendings[i];
+    size_t k = 0;
+    while (k < p->live && p->fds[k] != fd) k++;
+    if (k == p->live) return false;
+    p->fds[k] = p->fds[--p->live];
+    int err = gardel_sock_connect_error(fd);
     if (err != 0) {
-        gardel_sock_close(p.fd);
-        ev->kind = GARDEL_HOST_CONNECT_FAILED;
-        ev->err = err;
-        return true;
+        gardel_sock_close(fd);
+        p->err = err;
+        gardel_pending_start(i);
+        return false;
     }
     ev->kind = GARDEL_HOST_CONNECTED;
-    ev->id = gardel_conn_add(p.fd);
+    ev->tag = p->tag;
+    ev->id = gardel_conn_add(fd);
+    gardel_pending_remove(i);
     return true;
 }
 
@@ -5417,7 +5677,7 @@ static bool gardel_net_connected(uint64_t key, struct gardel_host_event* ev) {
 static bool gardel_net_serve(size_t i, struct gardel_host_event* ev) {
     if (gardel_pfds[GARDEL_POLL_BASE + i].revents == 0) return false;
     struct gardel_poll_entry e = gardel_poll_entries[i];
-    if (e.pending != 0) return gardel_net_connected(e.pending, ev);
+    if (e.pending != 0) return gardel_net_connected(e.pending, gardel_pfds[GARDEL_POLL_BASE + i].fd, ev);
     if (e.conn == 0) return gardel_net_accept(e.listener, ev);
     /* Commands ran since the pass: this one may have gone, or be closing. */
     struct gardel_conn* c = gardel_conn_find(e.conn);
@@ -5471,7 +5731,9 @@ static uint64_t gardel_net_wait_limit(uint64_t ms) {
         if (left < ms) ms = left;
     }
     for (size_t i = 0; i < gardel_pending_count; i++) {
-        uint64_t at = gardel_pendings[i].deadline;
+        const struct gardel_pending* p = &gardel_pendings[i];
+        uint64_t at = p->deadline;
+        if (p->live > 0 && p->next < p->count && p->next_at < at) at = p->next_at;
         uint64_t left = at > now ? at - now : 0;
         if (left < ms) ms = left;
     }
@@ -5482,7 +5744,7 @@ static uint64_t gardel_net_wait_limit(uint64_t ms) {
 static void gardel_net_finish(void) {
     uint64_t end = gardel_host_now_ms() + GARDEL_NET_EXIT_MS;
     while (gardel_listener_count > 0) gardel_sock_close(gardel_listeners[--gardel_listener_count].fd);
-    while (gardel_pending_count > 0) gardel_sock_close(gardel_pendings[--gardel_pending_count].fd);
+    while (gardel_pending_count > 0) gardel_pending_remove(gardel_pending_count - 1);
     gardel_net_exiting = true;
     for (;;) {
         bool pending = false;
@@ -6043,7 +6305,11 @@ static struct gardel_host_event gardel_next_event(void) {
         /* Before input: the answer to a TerminalSize is owed from the moment it ran, and a key
            read since must not overtake it. */
         if (gardel_size_take(&ev)) return ev;
-        if (gardel_take_answer(&ev)) return ev;
+        if (gardel_take_answer(&ev)) {
+            if (ev.kind != GARDEL_HOST_RESOLVED) return ev;
+            gardel_net_resolved(&ev);
+            continue;
+        }
         /* Sockets and timers take turns going first, so neither can starve the other. */
         gardel_net_turn = !gardel_net_turn;
         if (gardel_net_turn && gardel_net_take(&ev)) return ev;
@@ -6082,7 +6348,8 @@ pub(crate) fn host_command_code(variant: &str) -> Option<&'static str> {
         "Listen" => Some("gardel_host_listen(c->Listen.port);"),
         "Send" => Some("gardel_host_send(c->Send.conn->id, c->Send.data);"),
         "Close" => Some("gardel_host_close(c->Close.conn->id);"),
-        "Connect" => Some("gardel_host_connect(c->Connect.tag, c->Connect.host, c->Connect.port);"),
+        "Connect" => Some("gardel_host_connect(c->Connect.tag, c->Connect.host, c->Connect.port, false, 0);"),
+        "ConnectWithin" => Some("gardel_host_connect(c->ConnectWithin.tag, c->ConnectWithin.host, c->ConnectWithin.port, true, c->ConnectWithin.millis);"),
         "CancelTimer" => Some("gardel_host_cancel_timer(c->CancelTimer.id);"),
         "Write" => Some("gardel_io_print(c->Write.text);"),
         "TerminalSize" => Some("gardel_host_terminal_size();"),
@@ -6115,6 +6382,7 @@ pub(crate) fn host_command_log(variant: &str) -> Option<&'static str> {
         "Send" => Some("gardel_log_word(\"Send:\"); gardel_log_number(c->Send.conn->id); gardel_log_word(\":\"); gardel_log_text(c->Send.data.data, c->Send.data.len);"),
         "Close" => Some("gardel_log_word(\"Close:\"); gardel_log_number(c->Close.conn->id);"),
         "Connect" => Some("gardel_log_word(\"Connect:\"); gardel_log_number(c->Connect.tag); gardel_log_word(\":\"); gardel_log_text(c->Connect.host.data, c->Connect.host.len); gardel_log_word(\":\"); gardel_log_number(c->Connect.port);"),
+        "ConnectWithin" => Some("gardel_log_word(\"ConnectWithin:\"); gardel_log_number(c->ConnectWithin.tag); gardel_log_word(\":\"); gardel_log_text(c->ConnectWithin.host.data, c->ConnectWithin.host.len); gardel_log_word(\":\"); gardel_log_number(c->ConnectWithin.port); gardel_log_word(\":\"); gardel_log_number(c->ConnectWithin.millis);"),
         "CancelTimer" => Some("gardel_log_word(\"CancelTimer:\"); gardel_log_number(c->CancelTimer.id);"),
         "Write" => Some("gardel_log_word(\"Write:\"); gardel_log_text(c->Write.text.data, c->Write.text.len);"),
         "TerminalSize" => Some("gardel_log_word(\"TerminalSize\");"),

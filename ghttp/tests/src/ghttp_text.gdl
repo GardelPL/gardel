@@ -28,6 +28,7 @@ feature {ANY}
         case BodyNotAllowed then "BodyNotAllowed"
         case MalformedStatusLine then "MalformedStatusLine"
         case IncompleteResponse then "IncompleteResponse"
+        case MalformedChunk then "MalformedChunk"
       end
     end
 

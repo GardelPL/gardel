@@ -1,0 +1,126 @@
+-- What `gtime` makes of a case's input, as one line. An input is a command and its words:
+--
+--   date Y M D      the day's number from 1970-01-01, its weekday and whether its year is a
+--                   leap year: `days N weekday W leap yes`, or `none`
+--   days N          the day `N` days from 1970-01-01, `YYYY-MM-DD`, or `none`
+--   parse TEXT      `RFC3339.parse`: the milliseconds and the text `format` writes for them,
+--                   or `error WHAT`
+--   format MS       `RFC3339.format` of the instant `MS` milliseconds from the epoch, or `none`
+--   http MS         `HTTP_DATE.format` of the same, or `none`
+--   plus MS D       the instant `D` milliseconds after `MS`, or `none`
+--   span A B        the milliseconds from `A` to `B`
+functions GTIME_TEXT
+
+feature {ANY}
+
+  join(a: STRING, b: STRING): STRING
+    do
+      if a.byte_length <= 100000000 and b.byte_length <= 100000000 then a.concat(b) else a end
+    end
+
+  -- Word `i` of `words`, or the empty text.
+  word(words: LIST[STRING], i: NAT): STRING
+    do
+      if i < words.length then LIST_OPS.at(words, i) else "" end
+    end
+
+  nat(s: STRING): NAT
+    do
+      match NUMBER_TEXT.parse_nat(s)
+        case Ok(n) then n
+        case Error(_) then 0
+      end
+    end
+
+  int(s: STRING): I64
+    do
+      match NUMBER_TEXT.parse_i64(s)
+        case Ok(n) then n
+        case Error(_) then 0
+      end
+    end
+
+  instant(s: STRING): OPTION[INSTANT]
+    do
+      match NUMBER_TEXT.parse_i64(s)
+        case Ok(n) then TIME.instant(n)
+        case Error(_) then None
+      end
+    end
+
+  -- `YYYY-MM-DD`.
+  day_text(d: DATE): STRING
+    do
+      let s = RFC3339.format(DATE_TIME.start_of(d).instant)
+      if s.code_point_count >= 10 then s.slice(0, 10) else s end
+    end
+
+  error_name(e: TIME_ERROR): STRING
+    do
+      match e
+        case Malformed(n) then join("Malformed at ", NUMBER_TEXT.nat_to_text(n))
+        case NoSuchDate then "NoSuchDate"
+        case NoSuchTime then "NoSuchTime"
+        case LeapSecond then "LeapSecond"
+        case BadOffset then "BadOffset"
+        case OutOfRange then "OutOfRange"
+      end
+    end
+
+  got(input: STRING): STRING
+    do
+      let words = input.split(' ')
+      let command = word(words, 0)
+      if command.equals("date") then
+        match TIME.date(nat(word(words, 1)), nat(word(words, 2)), nat(word(words, 3)))
+          case None then "none"
+          case Some(d) then
+            join(join(join(join(join("days ", NUMBER_TEXT.i64_to_text(d.to_days)), " weekday "), NUMBER_TEXT.nat_to_text(d.weekday)),
+              " leap "), if CALENDAR.is_leap(d.year) then "yes" else "no" end)
+        end
+      else if command.equals("days") then
+        let n = int(word(words, 1))
+        if n >= CALENDAR.first_day and n <= CALENDAR.last_day then day_text(DATE.from_days(n)) else "none" end
+      else if command.equals("parse") then
+        match RFC3339.parse(if input.code_point_count > 6 then input.slice(6, input.code_point_count) else "" end)
+          case Error(e) then join(join(join("error ", error_name(e)), ": "), e.describe)
+          case Ok(t) then join(join(NUMBER_TEXT.i64_to_text(t.millis), " "), RFC3339.format(t))
+        end
+      else if command.equals("format") then
+        match instant(word(words, 1))
+          case None then "none"
+          case Some(t) then RFC3339.format(t)
+        end
+      else if command.equals("http") then
+        match instant(word(words, 1))
+          case None then "none"
+          case Some(t) then HTTP_DATE.format(t)
+        end
+      else if command.equals("plus") then
+        match instant(word(words, 1))
+          case None then "none"
+          case Some(t) then
+            match TIME.millis(int(word(words, 2)))
+              case None then "none"
+              case Some(d) then
+                match t.plus(d)
+                  case None then "none"
+                  case Some(u) then NUMBER_TEXT.i64_to_text(u.millis)
+                end
+            end
+        end
+      else if command.equals("span") then
+        match instant(word(words, 1))
+          case None then "none"
+          case Some(a) then
+            match instant(word(words, 2))
+              case None then "none"
+              case Some(b) then NUMBER_TEXT.i64_to_text(a.until(b).millis)
+            end
+        end
+      else
+        join("unknown command: ", command)
+      end end end end end end end
+    end
+
+end

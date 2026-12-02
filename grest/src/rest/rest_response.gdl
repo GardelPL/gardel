@@ -125,6 +125,14 @@ feature {ANY}
       status: Result.response_status_code = 503
     end
 
+  -- A caller that asked too often: `{"error":"too many requests"}`, a `429` (RFC 6585).
+  too_many_requests: HTTP_RESPONSE
+    do
+      REST_RESPONSE.error(HTTP_STATUS.make(429), "too many requests")
+    ensure
+      status: Result.response_status_code = 429
+    end
+
   -- An answer that did not come in time: `{"error":"timed out"}`, a `504`.
   timed_out: HTTP_RESPONSE
     do

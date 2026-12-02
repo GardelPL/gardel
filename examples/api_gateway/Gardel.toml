@@ -3,6 +3,7 @@ name = "api-gateway"
 version = "0.1.0"
 
 [dependencies]
+glimit = { path = "../../glimit" }
 grest = { path = "../../grest" }
 ghttp = { path = "../../ghttp" }
 gjson = { path = "../../gjson" }

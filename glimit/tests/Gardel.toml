@@ -1,0 +1,7 @@
+[project]
+name = "glimit-tests"
+version = "0.1.0"
+
+[dependencies]
+glimit = { path = ".." }
+gtest = { path = "../../gtest" }

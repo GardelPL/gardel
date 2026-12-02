@@ -5,7 +5,7 @@ feature {ANY}
 
   -- What a parse of `buf`, all the bytes received, promises. A state that waits for more
   -- holds `buf` under the same limits. A complete request is followed by the tail of `buf`,
-  -- and its body is the bytes just before that tail.
+  -- and its body is the bytes just before that tail, unless it came in chunks.
   faithful(state: HTTP_PARSER_STATE, buf: BYTES, r: HTTP_PARSE_RESULT): BOOL
     do
       match r
@@ -17,15 +17,15 @@ feature {ANY}
         case Complete(q, rest) then
           rest.length <= buf.length and q.body.length <= buf.length - rest.length and
           rest.model = LIST_OPS.take(LIST_OPS.drop(buf.model, buf.length - rest.length), rest.length) and
-          q.body.model = LIST_OPS.take(
-            LIST_OPS.drop(buf.model, buf.length - rest.length - q.body.length), q.body.length)
+          (q.headers.frames_by_chunks or q.body.model = LIST_OPS.take(
+            LIST_OPS.drop(buf.model, buf.length - rest.length - q.body.length), q.body.length))
         case Failed(_) then
           True
       end
     end
 
-  -- The body starts at `start`. Its length is `Content-Length`, or 0 without one.
-  -- Chunked transfer coding is not supported, and both framings at once are refused.
+  -- The body starts at `start`. Its length is `Content-Length`, or 0 without one; or it comes
+  -- in chunks. No other coding is supported, and both framings at once are refused.
   frame(state: HTTP_PARSER_STATE, buf: BYTES, req: HTTP_REQUEST,
         cl: OPTION[NAT], te: BOOL, start: NAT): HTTP_PARSE_RESULT
     require
@@ -33,7 +33,13 @@ feature {ANY}
       in_buf: start <= buf.length
     do
       if te then
-        if cl.is_some then Failed(ConflictingFraming) else Failed(UnsupportedTransferEncoding) end
+        if cl.is_some then
+          Failed(ConflictingFraming)
+        else if not req.headers.frames_by_chunks then
+          Failed(UnsupportedTransferEncoding)
+        else
+          chunked(state, buf, req, start)
+        end end
       else
         let n = declared_length(cl)
         if n > state.body_limit then
@@ -55,6 +61,36 @@ feature {ANY}
           end
           Complete(full, rest)
         end end end
+      end
+    ensure
+      sound: faithful(state, buf, Result)
+    end
+
+  -- The body starts at `start` and comes in chunks, which the fields of `req` say.
+  chunked(state: HTTP_PARSER_STATE, buf: BYTES, req: HTTP_REQUEST, start: NAT): HTTP_PARSE_RESULT
+    require
+      in_buf: start <= buf.length
+      framed: req.headers.frames_by_chunks
+    do
+      match HTTP_CHUNKED.chunks(buf, start, BYTES.empty, state.body_limit)
+        case ChunksPartial then
+          if buf.length > state.max_total_bytes then Failed(BodyTooLarge) else NeedMore(state.with_received(buf)) end
+        case ChunksFailed(e) then
+          Failed(e)
+        case ChunksRead(b, nx) then
+          if req.method.is_safe and b.length > 0 then
+            Failed(BodyNotAllowed)
+          else
+            let rest = buf.slice(nx, buf.length)
+            let full = req.with_body(b, state.body_limit)
+            check
+              rest_fits: rest.length <= buf.length
+              body_fits: full.body.length <= buf.length - rest.length
+              rest_tail: rest.model = LIST_OPS.take(LIST_OPS.drop(buf.model, buf.length - rest.length), rest.length)
+              chunks: full.headers.frames_by_chunks
+            end
+            Complete(full, rest)
+          end
       end
     ensure
       sound: faithful(state, buf, Result)

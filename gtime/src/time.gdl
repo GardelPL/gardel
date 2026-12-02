@@ -1,0 +1,79 @@
+-- Values made from parts that may not fit: each gives `None` when they do not.
+functions TIME
+
+feature {ANY}
+
+  -- The day `year`-`month`-`day`, if it is one of years 1 to 9999.
+  date(year: NAT, month: NAT, day: NAT): OPTION[DATE]
+    do
+      if CALENDAR.valid(year, month, day) then Some(DATE.make(year, month, day)) else None end
+    ensure
+      real: Result.is_some = CALENDAR.valid(year, month, day)
+      parts: Result.is_some implies (Result.get.year = year and Result.get.month = month and Result.get.day = day)
+    end
+
+  -- The day and time, in UTC, if each part is in range.
+  date_time(year: NAT, month: NAT, day: NAT, hour: NAT, minute: NAT, second: NAT, milli: NAT): OPTION[DATE_TIME]
+    do
+      if CALENDAR.valid(year, month, day) and hour <= 23 and minute <= 59 and second <= 59 and milli <= 999 then
+        Some(DATE_TIME.make(DATE.make(year, month, day), hour, minute, second, milli))
+      else
+        None
+      end
+    ensure
+      real: Result.is_some = (CALENDAR.valid(year, month, day) and hour <= 23 and minute <= 59 and second <= 59 and milli <= 999)
+    end
+
+  -- The instant `ms` milliseconds after 1970-01-01T00:00:00Z, as `IO.now` reads it, if it
+  -- falls in years 1 to 9999.
+  instant(ms: I64): OPTION[INSTANT]
+    do
+      if ms >= CALENDAR.first_millis and ms <= CALENDAR.last_millis then Some(INSTANT.from_millis(ms)) else None end
+    ensure
+      real: Result.is_some = (ms >= CALENDAR.first_millis and ms <= CALENDAR.last_millis)
+      kept: Result.is_some implies Result.get.millis = ms
+    end
+
+  -- A span of `n` milliseconds, seconds, minutes, hours or days, if it is no longer than
+  -- the calendar.
+  millis(n: I64): OPTION[DURATION]
+    do
+      if n >= 0 - CALENDAR.longest and n <= CALENDAR.longest then Some(DURATION.make(n)) else None end
+    ensure
+      fits: Result.is_some = (n >= 0 - CALENDAR.longest and n <= CALENDAR.longest)
+      kept: Result.is_some implies Result.get.millis = n
+    end
+
+  seconds(n: I64): OPTION[DURATION]
+    do
+      if n >= -315537897599 and n <= 315537897599 then Some(DURATION.make(n * 1000)) else None end
+    ensure
+      fits: Result.is_some = (n >= -315537897599 and n <= 315537897599)
+      kept: Result.is_some implies Result.get.millis = n * 1000
+    end
+
+  minutes(n: I64): OPTION[DURATION]
+    do
+      if n >= -5258964959 and n <= 5258964959 then Some(DURATION.make(n * 60000)) else None end
+    ensure
+      fits: Result.is_some = (n >= -5258964959 and n <= 5258964959)
+      kept: Result.is_some implies Result.get.millis = n * 60000
+    end
+
+  hours(n: I64): OPTION[DURATION]
+    do
+      if n >= -87649415 and n <= 87649415 then Some(DURATION.make(n * 3600000)) else None end
+    ensure
+      fits: Result.is_some = (n >= -87649415 and n <= 87649415)
+      kept: Result.is_some implies Result.get.millis = n * 3600000
+    end
+
+  days(n: I64): OPTION[DURATION]
+    do
+      if n >= -3652058 and n <= 3652058 then Some(DURATION.make(n * 86400000)) else None end
+    ensure
+      fits: Result.is_some = (n >= -3652058 and n <= 3652058)
+      kept: Result.is_some implies Result.get.millis = n * 86400000
+    end
+
+end

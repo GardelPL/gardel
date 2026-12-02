@@ -1,0 +1,31 @@
+-- A random UUID, version 4 (RFC 9562, Task H.12): 16 random bytes, of which six bits are set
+-- to name the version and the variant, written as 36 characters of lowercase hex and dashes,
+-- `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`. The bytes come from the `Random` command.
+functions UUID
+
+feature {ANY}
+
+  v4(random: BYTES): STRING
+    require
+      sixteen: random.length = 16
+    do
+      let version = BYTES_BUILDER.empty.add_byte(((random.at(6) & 0x0f) | 0x40) % 256).to_bytes
+      let variant = BYTES_BUILDER.empty.add_byte(((random.at(8) & 0x3f) | 0x80) % 256).to_bytes
+      let third = version.concat(random.slice(7, 8))
+      let fourth = variant.concat(random.slice(9, 10))
+      UUID.dashed(UUID.dashed(UUID.dashed(UUID.dashed(HEX.encode(random.slice(0, 4)), HEX.encode(random.slice(4, 6))), HEX.encode(third)), HEX.encode(fourth)), HEX.encode(random.slice(10, 16)))
+    ensure
+      len: Result.byte_length = 36
+    end
+
+  -- `a`, a dash and `b`.
+  dashed(a: STRING, b: STRING): STRING
+    require
+      short: a.byte_length <= 100 and b.byte_length <= 100
+    do
+      a.concat("-").concat(b)
+    ensure
+      len: Result.byte_length = a.byte_length + 1 + b.byte_length
+    end
+
+end

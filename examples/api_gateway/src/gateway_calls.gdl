@@ -1,27 +1,39 @@
--- The gateway's state: the upstream's port and the calls it has made there, at most 32, as
+-- The gateway's state: the upstream's host and port, and the calls it has made there, at most 32, as
 -- many as requests wait in a `grest` server. A call is found by its tag, the tag of the
 -- request it answers, or by its connection.
+--
+-- It also keeps a clock, the seconds of the gateway's heartbeat (Task H.16), and a circuit
+-- breaker on the upstream: after 3 calls in a row fail, no call is made for 10 seconds, then
+-- one trial call is.
 module GATEWAY_CALLS
 
 representation {NONE}
+  host: STRING
   port: NAT
   calls: LIST[GATEWAY_CALL]
+  clock: NAT
+  guard: CIRCUIT_BREAKER
 
 invariant
+  named: host.byte_length >= 1 and host.byte_length <= 253
   valid_port: port >= 1 and port <= 65535
   bounded: calls.length <= 32
+  in_time: clock <= 1000000000000000
 
 create {ANY}
 
-  -- No calls yet, to an upstream on the port `p`.
-  empty(p: NAT): GATEWAY_CALLS
+  -- No calls yet, to an upstream on the host `h`, a name or an address, and the port `p`.
+  empty(h: STRING, p: NAT): GATEWAY_CALLS
     require
+      named: h.byte_length >= 1 and h.byte_length <= 253
       valid_port: p >= 1 and p <= 65535
     do
-      { port = p, calls = LIST.empty }
+      { host = h, port = p, calls = LIST.empty, clock = 0, guard = CIRCUIT_BREAKER.make(3, 10) }
     ensure
       none: Result.count = 0
+      host_set: Result.upstream_host.equals(h)
       port_set: Result.upstream_port = p
+      closed: Result.breaker.is_closed
     end
 
 create {NONE}
@@ -120,12 +132,63 @@ create {NONE}
 
 feature {ANY}
 
+  -- The upstream's host: a name, which `Connect` looks up, or an address.
+  upstream_host: STRING
+    do
+      Current.host
+    ensure
+      named: Result.byte_length >= 1 and Result.byte_length <= 253
+    end
+
   -- The upstream's port.
   upstream_port: NAT
     do
       Current.port
     ensure
       valid: Result >= 1 and Result <= 65535
+    end
+
+  -- The seconds the heartbeat has counted.
+  now: NAT
+    do
+      Current.clock
+    ensure
+      in_time: Result <= 1000000000000000
+    end
+
+  -- The breaker on the upstream.
+  breaker: CIRCUIT_BREAKER
+    do
+      Current.guard
+    end
+
+  -- One second later.
+  ticked: GATEWAY_CALLS
+    do
+      if Current.clock < 1000000000000000 then { Current with clock = Current.clock + 1 } else Current end
+    ensure
+      same_count: Result.count = Current.count
+      same_port: Result.upstream_port = Current.upstream_port
+    end
+
+  -- With the breaker `b`.
+  guarded(b: CIRCUIT_BREAKER): GATEWAY_CALLS
+    do
+      { Current with guard = b }
+    ensure
+      same_count: Result.count = Current.count
+      same_port: Result.upstream_port = Current.upstream_port
+      same_now: Result.now = Current.now
+    end
+
+  -- With a call that ended counted by the breaker: a success when `ok`, a failure else.
+  reporting(ok: BOOL): GATEWAY_CALLS
+    do
+      { Current with guard = if ok then Current.guard.succeeded else Current.guard.failed(Current.clock) end }
+    ensure
+      same_count: Result.count = Current.count
+      same_port: Result.upstream_port = Current.upstream_port
+      same_now: Result.now = Current.now
     end
 
   -- How many calls are upstream.

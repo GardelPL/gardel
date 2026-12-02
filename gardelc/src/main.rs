@@ -874,6 +874,30 @@ pub fn tokenize_with_spans(src: &str) -> Result<SpannedTokens, LexError> {
             let s: String = chars[start..i].iter().collect();
             tokens.push(Token::Ident(s));
             lines.push(start_line);
+        } else if c == '0'
+            && chars.get(i + 1) == Some(&'x')
+            && chars.get(i + 2).is_some_and(char::is_ascii_hexdigit)
+        {
+            // `HexInt ::= "0x" HexDigit ( "_"? HexDigit )*` (spec §17), as the constants of
+            // SHA-2 are written (Task H.12).
+            let start = i;
+            let start_line = current_line;
+            i += 2;
+            let mut digits = String::new();
+            while i < chars.len() {
+                if chars[i].is_ascii_hexdigit() {
+                    digits.push(chars[i]);
+                } else if !(chars[i] == '_' && chars.get(i + 1).is_some_and(char::is_ascii_hexdigit)) {
+                    break;
+                }
+                i += 1;
+            }
+            let val = u128::from_str_radix(&digits, 16).map_err(|e| LexError {
+                message: format!("Invalid integer literal '0x{digits}': {e}"),
+                position: start,
+            })?;
+            tokens.push(Token::Int(val));
+            lines.push(start_line);
         } else if c.is_ascii_digit() {
             let start = i;
             let start_line = current_line;
@@ -10142,7 +10166,16 @@ fn emit_boogie_parts_with_options(
     fuel_limit: usize,
     scope: BoogieEmitScope,
 ) -> BoogieParts {
-    with_own_boogie_module(m, || emit_own_boogie_parts(m, fuel_limit, scope))
+    let twins = if scope == BoogieEmitScope::Full { bv_twin_routines(m) } else { HashSet::new() };
+    let saved = BV_TWINS.with(|t| t.replace(twins));
+    let mut parts = with_own_boogie_module(m, || emit_own_boogie_parts(m, fuel_limit, scope));
+    BV_TWINS.with(|t| *t.borrow_mut() = saved);
+    // A module whose text reads a number out of bits declares how (Task H.12). Declared with
+    // its module, it is renamed with it where linked, as its other functions are.
+    if [&parts.theory, &parts.client_axioms, &parts.procedures].iter().any(|t| t.contains("bv_inv64(")) {
+        parts.theory.insert_str(0, BV_INV_DECL);
+    }
+    parts
 }
 
 fn emit_own_boogie_parts(
@@ -11103,6 +11136,21 @@ fn emit_own_boogie_parts(
         if !binds_io && scope == BoogieEmitScope::Full {
             out.push_str(&format!(
                 "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {guard_str}{fn_succ_app} == {fn_f_app});\n",
+                q_params.join(", ")
+            ));
+        }
+        if scope == BoogieEmitScope::Full && BV_TWINS.with(|t| t.borrow().contains(&r.name)) {
+            out.push_str(&emit_bv_twin(r, m, &strings));
+            // The routine is its twin, at any fuel, as a twin has no recursion to bound. So a
+            // fact proven of twins, as a law, holds of the routine where a body uses it. The
+            // value goes through `bv_inv64`, which is `bv2int64` but not built in: two calls
+            // whose twins are equal are then equal by congruence alone, which Z3 did not find
+            // through `bv2int64`. The second part gives the bits of the value, which the first
+            // implies only through `int2bv64(bv2int64(b)) = b`, which Z3 does not apply.
+            let bits: Vec<String> = r.params.iter().map(|(p, _)| format!("int2bv64({p})")).collect();
+            let twin = format!("bvfn_{}({})", r.name, bits.join(", "));
+            out.push_str(&format!(
+                "axiom (forall {} :: {fn_f_trigger} {guard_str}{fn_f_app} == bv_inv64({twin}) && int2bv64({fn_f_app}) == {twin});\n",
                 q_params.join(", ")
             ));
         }
@@ -15690,6 +15738,285 @@ pub fn emit_boogie_expr(
     emit_boogie_expr_with_strings(e, m, implicit_fields, revealed, fuel_var, &strings)
 }
 
+thread_local! {
+    /// The routines of the module being emitted whole that have a bit-vector twin (Task H.12):
+    /// see `bv_twin_routines`.
+    static BV_TWINS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// The parameters of the twin being emitted, which are `bv64` there.
+    static BV_PARAMS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+}
+
+/// The number of 64 bits, as a module with twins reads one out of bits (Task H.12). It is
+/// `bv2int64`, but not built in, so that a pattern can name it: its range is then a triggered
+/// fact, where `in_u64(bv2int64(t))` cost Z3 a search of its own in each such obligation, and
+/// two calls whose bits are equal are equal by congruence, which Z3 did not find through
+/// `bv2int64`. Such a module is proven with Z3's older arithmetic solver (`BV_ARITH_SOLVER`).
+const BV_INV_DECL: &str = "function bv_inv64(b: bv64) returns (int);\n\
+axiom (forall b: bv64 :: { bv_inv64(b) } bv_inv64(b) == bv2int64(b));\n\
+axiom (forall b: bv64 :: { bv_inv64(b) } 0 <= bv_inv64(b) && bv_inv64(b) <= 18446744073709551615);\n";
+
+/// Z3's option for a module with twins (Task H.12). With its default arithmetic solver, Z3 ran
+/// out of time on a call's value given its twin's, a step of congruence, once `int2bv64` was
+/// in the file, and on the range of a bit operator's value; the older solver proved the first
+/// in 88 ms. The older one did not prove `0 +% (x +% 5) = x + 5` for `x < 100`, which the
+/// default one does, so a module without twins keeps the default.
+const BV_ARITH_SOLVER: &str = "/proverOpt:O:smt.arith.solver=2";
+
+/// The `bv64` function of a wrapping or bitwise operator.
+fn bv_op_fn(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "+%" => "bvadd64",
+        "-%" => "bvsub64",
+        "*%" => "bvmul64",
+        "&" => "bvand64",
+        "|" => "bvor64",
+        "^" => "bvxor64",
+        "<<" => "bvshl64",
+        ">>" => "bvlshr64",
+        _ => return None,
+    })
+}
+
+/// The routine of the module being emitted that `e` calls, with its arguments, when it has a
+/// twin.
+fn bv_twin_call<'e>(e: &'e Expr, m: &ModuleDecl) -> Option<(&'e str, &'e [Expr])> {
+    let (name, args) = match e {
+        Expr::Call(f, args) => (f.as_str(), args.as_slice()),
+        Expr::MethodCall(recv, f, args) if matches!(&**recv, Expr::Var(v) if *v == m.name) => {
+            (f.as_str(), args.as_slice())
+        }
+        _ => return None,
+    };
+    BV_TWINS.with(|t| t.borrow().contains(name)).then_some((name, args))
+}
+
+/// Whether `e` is a `U64` expression made of bits: an unsigned wrapping or bitwise operator, a
+/// call of a routine with a twin, or a parameter of the twin being emitted. Such an expression
+/// is emitted in `bv64` as a whole (`bv_term`).
+fn is_bv_root(e: &Expr, m: &ModuleDecl) -> bool {
+    match e {
+        Expr::BinOp(op, l, r) => {
+            bv_op_fn(op).is_some()
+                && (!matches!(op.as_str(), "+%" | "-%" | "*%") || operands_kind(l, r, m) != NumKind::Signed)
+        }
+        Expr::Var(v) => BV_PARAMS.with(|p| p.borrow().contains(v)),
+        _ => bv_twin_call(e, m).is_some(),
+    }
+}
+
+fn is_u64_literal(e: &Expr) -> bool {
+    matches!(e, Expr::Int(n) if *n <= u128::from(u64::MAX))
+}
+
+/// `e` as a `bv64` term. A tree of bit operators stays in `bv64` from its leaves to its root,
+/// where the old emission turned each node's value into an `int` and back. Z3 does not cancel
+/// `int2bv(bv2int(b))`, so it could not prove even that one step of CRC-32 halves an even
+/// register; in `bv64` it proves the table equal to the bits in seconds (Task H.12). The
+/// two are equal, as `int2bv64(bv2int64(b)) = b`. A leaf that is not made of bits is converted
+/// once.
+fn bv_term(e: &Expr, m: &ModuleDecl, emit: &mut dyn FnMut(&Expr) -> String) -> String {
+    match e {
+        Expr::BinOp(op, l, r) if is_bv_root(e, m) => {
+            let op_fn = bv_op_fn(op).unwrap_or("bvxor64");
+            format!("{op_fn}({}, {})", bv_term(l, m, emit), bv_term(r, m, emit))
+        }
+        Expr::Int(n) if is_u64_literal(e) => format!("{n}bv64"),
+        Expr::Var(v) if BV_PARAMS.with(|p| p.borrow().contains(v)) => v.clone(),
+        Expr::If(c, ts, t, es, el)
+            if ts.is_empty() && es.is_empty() && (is_bv_root(t, m) || is_bv_root(el, m)) =>
+        {
+            format!("(if {} then {} else {})", emit(c), bv_term(t, m, emit), bv_term(el, m, emit))
+        }
+        _ => {
+            if let Some((name, args)) = bv_twin_call(e, m) {
+                let args: Vec<String> = args.iter().map(|a| bv_term(a, m, emit)).collect();
+                return format!("bvfn_{name}({})", args.join(", "));
+            }
+            format!("int2bv64({})", emit(e))
+        }
+    }
+}
+
+/// A bit operator, or `=` between two expressions made of bits (or one and a literal), in
+/// `bv64` (see `bv_term`). `=` compares the `bv64` terms, which is the same as comparing their
+/// values, since `bv2int64` is one to one. `None` for anything else.
+fn emit_bv_binop(
+    op: &str,
+    l: &Expr,
+    r: &Expr,
+    m: &ModuleDecl,
+    emit: &mut dyn FnMut(&Expr) -> String,
+) -> Option<String> {
+    let e = Expr::BinOp(op.to_string(), Box::new(l.clone()), Box::new(r.clone()));
+    if bv_op_fn(op).is_some() {
+        if !is_bv_root(&e, m) {
+            return None;
+        }
+        let term = bv_term(&e, m, emit);
+        // A module with twins reads the number through `bv_inv64` (see `BV_INV_DECL`); one
+        // without keeps `bv2int64`, with which Z3's default solver proves arithmetic over the
+        // bits, as `0 +% (x +% 5) = x + 5` for a small `x`, that neither `bv_inv64` nor the older
+        // solver proved.
+        return Some(if !BV_PARAMS.with(|p| p.borrow().is_empty()) {
+            term
+        } else if BV_TWINS.with(|t| t.borrow().is_empty()) {
+            format!("bv2int64({term})")
+        } else {
+            format!("bv_inv64({term})")
+        });
+    }
+    let bits = |x: &Expr, y: &Expr| is_bv_root(x, m) && (is_bv_root(y, m) || is_u64_literal(y));
+    if op == "=" && (bits(l, r) || bits(r, l)) {
+        return Some(format!("({} == {})", bv_term(l, m, emit), bv_term(r, m, emit)));
+    }
+    None
+}
+
+/// Whether `e` can be a twin's body: made of bits throughout, with parameters only where bits
+/// are, and branches on comparisons of bits.
+fn bv_body_ok(e: &Expr, params: &HashSet<String>, twins: &HashSet<String>, m: &ModuleDecl) -> bool {
+    match e {
+        Expr::BinOp(op, l, r) if bv_op_fn(op).is_some() => {
+            bv_body_ok(l, params, twins, m) && bv_body_ok(r, params, twins, m)
+        }
+        Expr::Int(_) => is_u64_literal(e),
+        Expr::Var(v) => params.contains(v),
+        Expr::If(c, ts, t, es, el) => {
+            ts.is_empty()
+                && es.is_empty()
+                && bv_cond_ok(c, params, twins, m)
+                && bv_body_ok(t, params, twins, m)
+                && bv_body_ok(el, params, twins, m)
+        }
+        Expr::Call(f, args) => twins.contains(f) && args.iter().all(|a| bv_body_ok(a, params, twins, m)),
+        Expr::MethodCall(recv, f, args) if matches!(&**recv, Expr::Var(v) if *v == m.name) => {
+            twins.contains(f) && args.iter().all(|a| bv_body_ok(a, params, twins, m))
+        }
+        _ => false,
+    }
+}
+
+/// A twin's condition: `=` of bits, or `and`, `or` and `not` of such.
+fn bv_cond_ok(c: &Expr, params: &HashSet<String>, twins: &HashSet<String>, m: &ModuleDecl) -> bool {
+    match c {
+        Expr::Bool(_) => true,
+        Expr::UnaryNot(x) => bv_cond_ok(x, params, twins, m),
+        Expr::BinOp(op, l, r) if op == "and" || op == "or" => {
+            bv_cond_ok(l, params, twins, m) && bv_cond_ok(r, params, twins, m)
+        }
+        // Each side is made of bits, and one is not a bare literal, so `emit_bv_binop` takes it.
+        Expr::BinOp(op, l, r) if op == "=" => {
+            bv_body_ok(l, params, twins, m)
+                && bv_body_ok(r, params, twins, m)
+                && !(is_u64_literal(l) && is_u64_literal(r))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` calls one of `names`, by its bare name.
+fn calls_any(e: &Expr, names: &HashSet<String>) -> bool {
+    match e {
+        Expr::Call(f, args) => names.contains(f) || args.iter().any(|a| calls_any(a, names)),
+        Expr::MethodCall(recv, f, args) => {
+            names.contains(f) || calls_any(recv, names) || args.iter().any(|a| calls_any(a, names))
+        }
+        Expr::BinOp(_, l, r) => calls_any(l, names) || calls_any(r, names),
+        Expr::If(c, _, t, _, el) => calls_any(c, names) || calls_any(t, names) || calls_any(el, names),
+        Expr::UnaryNot(x) => calls_any(x, names),
+        _ => false,
+    }
+}
+
+fn has_bit_op(e: &Expr) -> bool {
+    match e {
+        Expr::BinOp(op, l, r) => bv_op_fn(op).is_some() || has_bit_op(l) || has_bit_op(r),
+        Expr::If(c, _, t, _, el) => has_bit_op(c) || has_bit_op(t) || has_bit_op(el),
+        Expr::UnaryNot(x) => has_bit_op(x),
+        Expr::Call(_, args) | Expr::MethodCall(_, _, args) => args.iter().any(has_bit_op),
+        _ => false,
+    }
+}
+
+/// The routines of `m` that get a `bv64` twin, `bvfn_<name>` (Task H.12): those of `U64` or
+/// `NAT` parameters and result, with no receiver, type parameter, `variant` or `let`, whose
+/// body is made of bit operators, literals, parameters, branches on comparisons of bits, and
+/// calls of other such routines. Expressions made of bits call the twin, so a proof about
+/// such routines stays in `bv64` (`bv_term`). A routine that uses no bit operator gets none,
+/// so code without them is emitted as before.
+fn bv_twin_routines(m: &ModuleDecl) -> HashSet<String> {
+    let num = |t: &str| t == "U64" || t == "NAT";
+    let mut twins: HashSet<String> = m
+        .create_routines
+        .iter()
+        .chain(if m.kind == ModuleKind::Module { [].iter() } else { m.feature_routines.iter() })
+        .map(|(_, r)| r)
+        .filter(|r| {
+            r.type_params.is_empty()
+                && r.variant.is_empty()
+                && r.stmts.is_empty()
+                && num(&r.ret_type)
+                && r.params.iter().all(|(_, t)| num(t))
+        })
+        .map(|r| r.name.clone())
+        .collect();
+    let body_of = |n: &str| {
+        m.create_routines.iter().chain(m.feature_routines.iter()).map(|(_, r)| r).find(|r| r.name == n)
+    };
+    // Those that use bits, by an operator or by calling one that does.
+    let mut bits: HashSet<String> =
+        twins.iter().filter(|n| body_of(n).is_some_and(|r| has_bit_op(&r.body))).cloned().collect();
+    loop {
+        let more: Vec<String> = twins
+            .iter()
+            .filter(|n| !bits.contains(*n) && body_of(n).is_some_and(|r| calls_any(&r.body, &bits)))
+            .cloned()
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        bits.extend(more);
+    }
+    twins.retain(|n| bits.contains(n));
+    loop {
+        let drop: Vec<String> = twins
+            .iter()
+            .filter(|n| {
+                let r = m
+                    .create_routines
+                    .iter()
+                    .chain(m.feature_routines.iter())
+                    .map(|(_, r)| r)
+                    .find(|r| &r.name == *n);
+                r.is_none_or(|r| {
+                    let params: HashSet<String> = r.params.iter().map(|(p, _)| p.clone()).collect();
+                    !bv_body_ok(&r.body, &params, &twins, m)
+                })
+            })
+            .cloned()
+            .collect();
+        if drop.is_empty() {
+            return twins;
+        }
+        for n in drop {
+            twins.remove(&n);
+        }
+    }
+}
+
+/// `function bvfn_<name>(p: bv64, ...) returns (bv64) { body }`: `r` over bits.
+fn emit_bv_twin(r: &RoutineDecl, m: &ModuleDecl, strings: &[String]) -> String {
+    let params: HashSet<String> = r.params.iter().map(|(p, _)| p.clone()).collect();
+    let saved = BV_PARAMS.with(|p| p.replace(params));
+    let empty = HashSet::new();
+    let body = bv_term(&r.body, m, &mut |x: &Expr| {
+        emit_boogie_expr_with_strings(x, m, &empty, &empty, "_fuel", strings)
+    });
+    BV_PARAMS.with(|p| *p.borrow_mut() = saved);
+    let sig: Vec<String> = r.params.iter().map(|(p, _)| format!("{p}: bv64")).collect();
+    format!("function bvfn_{}({}) returns (bv64) {{ {body} }}\n", r.name, sig.join(", "))
+}
+
 fn is_bytes_expr(recv: &Expr, m: &ModuleDecl, implicit_fields: &HashSet<String>) -> bool {
     if let Expr::Var(v) = recv {
         if implicit_fields.contains(v) {
@@ -15944,6 +16271,11 @@ fn emit_boogie_expr_with_strings(
                         strings
                     )
                 );
+            }
+            if let Some(bv) = emit_bv_binop(op, l, r, m, &mut |x: &Expr| {
+                emit_boogie_expr_with_strings(x, m, implicit_fields, revealed, fuel_var, strings)
+            }) {
+                return bv;
             }
             let b_fn = match op.as_str() {
                 "+%" => Some("u64_wrap_add"),
@@ -17549,6 +17881,11 @@ fn run_boogie_verification_once(
         cmd.args(boogie_seed_args(seed));
     }
     cmd.arg(BOOGIE_TYPE_ENCODING);
+    // Only a module with twins of its own: a linked module's twins come as axioms, and the
+    // module's own obligations may need the default solver (see `emit_bv_binop`).
+    if !bv_twin_routines(m).is_empty() {
+        cmd.arg(BV_ARITH_SOLVER);
+    }
     cmd.arg(format!("/rlimit:{}", current_z3_rlimit()));
     let backstop = solver_backstop_secs();
     cmd.arg(format!("/timeLimit:{proc_limit}"));
@@ -24153,12 +24490,63 @@ end
         let m = parse_single_module(valid_src);
         assert_eq!(m.name, "PRIMITIVES");
         let bpl = emit_boogie(&m, 2);
-        assert!(bpl.contains("u64_wrap_add"));
-        assert!(bpl.contains("u64_bit_and"));
-        assert!(bpl.contains("u64_bit_or"));
-        assert!(bpl.contains("u64_bit_xor"));
-        assert!(bpl.contains("u64_bit_shl"));
-        assert!(bpl.contains("u64_bit_shr"));
+        // A tree of bit operators is one `bv64` term, converted at its root and leaves only
+        // (Task H.12).
+        assert!(bpl.contains("bvadd64(int2bv64(a), int2bv64(b))"), "{bpl}");
+        assert!(bpl.contains("bvor64(bvand64(int2bv64(a), int2bv64(b)), bvxor64(int2bv64(a), int2bv64(b)))"));
+        assert!(bpl.contains("bvlshr64(bvshl64(int2bv64(a), 2bv64), 1bv64)"));
+        assert!(bpl.contains("bvsub64(") && bpl.contains("bvmul64("));
+        assert!(!bpl.contains("int2bv64(bv2int64("));
+    }
+
+    /// Task H.12: a routine made of bit operators gets a `bv64` twin, and `=` between two
+    /// expressions made of bits compares them as bits, so a law about them is proven over bit
+    /// vectors. Before, `bit_step(x) = x >> 1` for an even `x` ran out of resources.
+    #[test]
+    fn test_h12_bit_routines_have_twins() {
+        let src = r"
+functions BITS
+
+feature {ANY}
+
+  bit_step(c: U64): U64
+    do
+      if c & 1 = 1 then (c >> 1) ^ 0xedb88320 else c >> 1 end
+    end
+
+  twice(c: U64): U64
+    do
+      BITS.bit_step(BITS.bit_step(c))
+    end
+
+  plus(c: U64): U64
+    do
+      c + 1
+    end
+
+end
+";
+        let m = parse_single_module(src);
+        let bpl = emit_boogie(&m, 2);
+        assert!(bpl.contains(
+            "function bvfn_bit_step(c: bv64) returns (bv64) { (if (bvand64(c, 1bv64) == 1bv64) then bvxor64(bvlshr64(c, 1bv64), 3988292384bv64) else bvlshr64(c, 1bv64)) }"
+        ), "{bpl}");
+        assert!(bpl.contains("function bvfn_twice(c: bv64) returns (bv64) { bvfn_bit_step(bvfn_bit_step(c)) }"));
+        assert!(bpl.contains("fn_bit_step(_fuel, c) == bv_inv64(bvfn_bit_step(int2bv64(c)))"));
+        assert!(bpl.contains("bv_inv64(b) == bv2int64(b)"));
+        // A routine with no bit operator has none.
+        assert!(!bpl.contains("bvfn_plus"));
+    }
+
+    /// Task H.12: hexadecimal literals, with `_` between digits (spec, `HexInt`).
+    #[test]
+    fn test_h12_hex_literals() {
+        let toks = tokenize("0xff 0x6a09_e667 0xFFFFFFFFFFFFFFFF 0x").unwrap();
+        assert_eq!(toks[0], Token::Int(255));
+        assert_eq!(toks[1], Token::Int(0x6a09_e667));
+        assert_eq!(toks[2], Token::Int(u128::from(u64::MAX)));
+        assert_eq!(toks[3], Token::Int(0));
+        assert_eq!(toks[4], Token::Ident("x".into()));
     }
 
     #[test]
@@ -26923,6 +27311,44 @@ int main(void) {
             let _ = server.kill();
             let _ = server.wait();
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `GARDEL_LISTEN_ADDR` takes an IPv6 address (Task H.14): on `::1` the server answers
+    /// over IPv6, and over IPv6 alone.
+    #[test]
+    fn test_d7_listen_on_ipv6() {
+        // A host with no IPv6 has nothing to test here.
+        let Ok(probe) = std::net::TcpListener::bind("[::1]:0") else { return };
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let Some((dir, exe)) = c3_compile(&d7_echo_c(port), "rlisten6") else { return };
+        let mut server = Command::new(&exe)
+            .env_remove("GARDEL_EVENTS")
+            .env("GARDEL_LISTEN_ADDR", "::1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut client = None;
+        for _ in 0..500 {
+            if let Ok(s) = std::net::TcpStream::connect(("::1", port)) {
+                client = Some(s);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let Some(mut c) = client else {
+            let _ = server.kill();
+            panic!("no server on [::1]:{port}: {:?}", server.wait_with_output().unwrap());
+        };
+        c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        d7_round_trip(&mut c, b"over IPv6");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "an IPv6 listener took IPv4 too");
+        drop(c);
+        let _ = server.kill();
+        let _ = server.wait();
         let _ = fs::remove_dir_all(&dir);
     }
 

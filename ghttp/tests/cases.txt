@@ -40,12 +40,40 @@ GET / HTTP/2.0\r\n\r\n => failed UnsupportedVersion
 GET / HTTP/1.1\r\nNo colon\r\n\r\n => failed MalformedHeader
 GET / HTTP/1.1\r\nBad name: x\r\n\r\n => failed MalformedHeader
 GET / HTTP/1.1\r\n: empty name\r\n\r\n => failed MalformedHeader
-POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n => failed UnsupportedTransferEncoding
+POST /x HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n => failed UnsupportedTransferEncoding
+POST /x HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n => failed UnsupportedTransferEncoding
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n => failed UnsupportedTransferEncoding
 POST /x HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n => failed ConflictingFraming
 POST /x HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab => failed ConflictingFraming
 POST /x HTTP/1.1\r\nContent-Length: -1\r\n\r\n => failed ContentLengthInvalid
 POST /x HTTP/1.1\r\nContent-Length: 99999\r\n\r\n => failed BodyTooLarge
 GET / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc => failed BodyNotAllowed
+
+# Chunked bodies (H.14): the chunks' bytes in order, sizes in hex in any case, extensions and
+# trailer fields read past and dropped, and what follows handed back.
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n => POST /x HTTP/1.1 headers 1 body [Wikipedia] rest []
+POST /x HTTP/1.1\r\ntransfer-encoding: Chunked\r\n\r\nA;name=v\r\n0123456789\r\n0\r\nX-Trace: 1\r\n\r\nGET => POST /x HTTP/1.1 headers 1 body [0123456789] rest [GET]
+PUT /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n00b \r\nhello world\r\n1\r\n!\r\n0\r\n\r\n => PUT /x HTTP/1.1 headers 1 body [hello world!] rest []
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n => POST /x HTTP/1.1 headers 1 body [] rest []
+GET /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n => GET /x HTTP/1.1 headers 1 body [] rest []
+
+# Not complete yet: in the size line, in a chunk, before the last blank line.
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n => more 48
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab => more 53
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n => more 58
+
+# Refused: a size that is not hex, no CRLF after a chunk, an empty size line, a size with
+# more after it than an extension, chunks past the body limit (4096 here), and a body on a
+# GET. An extension may hold any byte but a control byte.
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n => failed MalformedChunk
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcX\r\n0\r\n\r\n => failed MalformedChunk
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\r\n => failed MalformedChunk
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1;a\x\r\nz\r\n0\r\n\r\n => POST /x HTTP/1.1 headers 1 body [z] rest []
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1x\r\nz\r\n0\r\n\r\n => failed MalformedChunk
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1001\r\n => failed BodyTooLarge
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n800\r\n => more 53
+POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFF\r\n => failed BodyTooLarge
+GET /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n => failed BodyNotAllowed
 
 # The request writer (F.8). `write <request> => <bytes>`: the request is parsed, its own
 # framing fields are dropped, and it must be written as exactly these bytes, which must
@@ -72,6 +100,16 @@ response GET HTTP/1.1 204 No Content\r\n\r\n => 204 HTTP/1.1 headers 0 body [] r
 response GET HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n => 304 HTTP/1.1 headers 1 body [] rest []
 response GET HTTP/1.1 100 Continue\r\n\r\n => 100 HTTP/1.1 headers 0 body [] rest []
 
+# Chunked answers (H.14), and a HEAD's or a 204's, which has no body whatever it declares.
+response GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\nnext => 200 HTTP/1.1 headers 1 body [abcde] rest [next]
+response GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;x=1\r\nabc\r\n0\r\nExpires: never\r\nX: y\r\n\r\n => 200 HTTP/1.1 headers 1 body [abc] rest []
+response HEAD HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n => 200 HTTP/1.1 headers 1 body [] rest []
+response GET HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n => 204 HTTP/1.1 headers 1 body [] rest []
+response GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab => more 52
+response GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\n0\r\n\r\n => failed MalformedChunk
+closed GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab => failed IncompleteResponse
+closed GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n => 200 HTTP/1.1 headers 1 body [abc] rest []
+
 # Not complete yet, and a body with no length, which runs to the close.
 response GET HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab => more 40
 response GET HTTP/1.1 200 OK\r\n\r\nuntil close => more 30
@@ -90,7 +128,7 @@ response GET HTTP/1.1 600 Odd\r\n\r\n => failed MalformedStatusLine
 response GET HTTP/1.1 099 Odd\r\n\r\n => failed MalformedStatusLine
 response GET HTTP/1.1 20 OK\r\n\r\n => failed MalformedStatusLine
 response GET HTTP/1.1 2000\r\n\r\n => failed MalformedStatusLine
-response GET HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n => failed UnsupportedTransferEncoding
+response GET HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n => failed UnsupportedTransferEncoding
 response GET HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n => failed ConflictingFraming
 response GET HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n => failed ContentLengthInvalid
 response GET HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab => failed ConflictingFraming
@@ -125,7 +163,9 @@ exchange GET keep HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab => waiting 40
 exchange-closed GET keep HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab => broken IncompleteResponse
 exchange-closed GET keep  => unanswered
 exchange GET keep HTTP/2.0 200 OK\r\n\r\n => broken UnsupportedVersion
-exchange GET keep HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n => broken UnsupportedTransferEncoding
+exchange GET keep HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n => broken UnsupportedTransferEncoding
+exchange GET keep HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n => reuse 200 body [hi] exchanges 1
+exchange GET keep HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n => waiting 54
 
 # Two GETs on one connection: `again <first answer> | <second answer> => <second exchange>`.
 again HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na | HTTP/1.1 201 Created\r\nContent-Length: 1\r\n\r\nb => reuse 201 body [b] exchanges 2

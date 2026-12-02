@@ -1,0 +1,209 @@
+-- SHA-512 (FIPS 180-4), in Gardel (Task H.12): SHA-256's frame with words of 64 bits, so its
+-- sums wrap with `+%` and need no mask, 80 rounds, blocks of 128 bytes, and the length in 16
+-- bytes. Tested against the NIST vectors; what is proven is the digest's length and that every
+-- read is in bounds.
+functions SHA512
+
+feature {ANY}
+
+  -- The digest of `b`: 64 bytes.
+  digest(b: BYTES): BYTES
+    require
+      fits: b.length < 2305843009213693952
+    do
+      let m = b.concat(SHA512.padding(b.length))
+      SHA2_TEXT.words_bytes(SHA512.blocks(m, 0, SHA512.initial, SHA512.constants), 8)
+    ensure
+      len: Result.length = 64
+    end
+
+  -- What follows a message of `n` bytes: `0x80`, zeros up to 112 bytes past a multiple of
+  -- 128, and `n * 8` in sixteen bytes, the most significant first.
+  padding(n: NAT): BYTES
+    require
+      fits: n < 2305843009213693952
+    do
+      let zeros = (239 - n % 128) % 128
+      SHA2_TEXT.big_endian(SHA2_TEXT.zeros(BYTES_BUILDER.empty.add_byte(128), zeros + 8), n * 8, 8).to_bytes
+    ensure
+      short: Result.length <= 144
+    end
+
+  initial: SHA_WORDS
+    do
+      SHA_WORDS.make(0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179)
+    end
+
+  -- The 80 round constants.
+  constants: ARRAY[U64]
+    do
+      ARRAY.from_list(SHA512.k0.append(SHA512.k1).append(SHA512.k2.append(SHA512.k3)).append(SHA512.k4))
+    ensure
+      len: Result.length = 80
+    end
+
+  -- The blocks of `m` from `i` on, each into the state `s`.
+  blocks(m: BYTES, i: NAT, s: SHA_WORDS, k: ARRAY[U64]): SHA_WORDS
+    require
+      fits: m.length < 4611686018427387904
+      rounds: k.length = 80
+    variant
+      m.length - i
+    do
+      if i < m.length and m.length - i >= 128 then
+        SHA512.blocks(m, i + 128, SHA512.block(m, i, s, k), k)
+      else
+        s
+      end
+    end
+
+  -- The block of `m` at `i` into the state `s`.
+  block(m: BYTES, i: NAT, s: SHA_WORDS, k: ARRAY[U64]): SHA_WORDS
+    require
+      inside: i + 128 <= m.length
+      rounds: k.length = 80
+    do
+      let w = SHA512.schedule(SHA512.read(m, i, ARRAY.make(80, 0), 0), 16)
+      let v = SHA512.rounds(w, k, 0, s)
+      SHA_WORDS.make(s.a +% v.a, s.b +% v.b, s.c +% v.c, s.d +% v.d, s.e +% v.e, s.f +% v.f, s.g +% v.g, s.h +% v.h)
+    end
+
+  -- The first 16 words of the schedule: the block's, eight bytes each, the first the most
+  -- significant.
+  read(m: BYTES, i: NAT, w: ARRAY[U64], t: NAT): ARRAY[U64]
+    require
+      inside: i + 128 <= m.length
+      len: w.length = 80
+      upto: t <= 16
+    variant
+      16 - t
+    do
+      if t < 16 then
+        let j = i + 8 * t
+        let high = (m.at(j) << 56) | (m.at(j + 1) << 48) | (m.at(j + 2) << 40) | (m.at(j + 3) << 32)
+        let low = (m.at(j + 4) << 24) | (m.at(j + 5) << 16) | (m.at(j + 6) << 8) | m.at(j + 7)
+        SHA512.read(m, i, w.set(t, high | low), t + 1)
+      else
+        w
+      end
+    ensure
+      len: Result.length = 80
+    end
+
+  -- The schedule's words from `t` on.
+  schedule(w: ARRAY[U64], t: NAT): ARRAY[U64]
+    require
+      len: w.length = 80
+      from_16: t >= 16 and t <= 80
+    variant
+      80 - t
+    do
+      if t < 80 then
+        let x = SHA512.small1(w.at(t - 2)) +% w.at(t - 7) +% SHA512.small0(w.at(t - 15)) +% w.at(t - 16)
+        SHA512.schedule(w.set(t, x), t + 1)
+      else
+        w
+      end
+    ensure
+      len: Result.length = 80
+    end
+
+  -- The rounds from `t` on.
+  rounds(w: ARRAY[U64], k: ARRAY[U64], t: NAT, v: SHA_WORDS): SHA_WORDS
+    require
+      len: w.length = 80
+      rounds: k.length = 80
+      upto: t <= 80
+    variant
+      80 - t
+    do
+      if t < 80 then
+        let t1 = v.h +% SHA512.big1(v.e) +% SHA512.choose(v.e, v.f, v.g) +% k.at(t) +% w.at(t)
+        let t2 = SHA512.big0(v.a) +% SHA512.majority(v.a, v.b, v.c)
+        SHA512.rounds(w, k, t + 1, SHA_WORDS.make(t1 +% t2, v.a, v.b, v.c, v.d +% t1, v.e, v.f, v.g))
+      else
+        v
+      end
+    end
+
+  -- The functions of FIPS 180-4, section 4.1.3, on words of 64 bits.
+
+  -- `x` rotated right by `n`, where `m` is `64 - n`.
+  rotate(x: U64, n: U64, m: U64): U64
+    require
+      amount: n >= 1 and n <= 63 and m = 64 - n
+    do
+      (x >> n) | (x << m)
+    end
+
+  choose(x: U64, y: U64, z: U64): U64
+    do
+      (x & y) ^ ((x ^ 0xffffffffffffffff) & z)
+    end
+
+  majority(x: U64, y: U64, z: U64): U64
+    do
+      (x & y) ^ (x & z) ^ (y & z)
+    end
+
+  big0(x: U64): U64
+    do
+      SHA512.rotate(x, 28, 36) ^ SHA512.rotate(x, 34, 30) ^ SHA512.rotate(x, 39, 25)
+    end
+
+  big1(x: U64): U64
+    do
+      SHA512.rotate(x, 14, 50) ^ SHA512.rotate(x, 18, 46) ^ SHA512.rotate(x, 41, 23)
+    end
+
+  small0(x: U64): U64
+    do
+      SHA512.rotate(x, 1, 63) ^ SHA512.rotate(x, 8, 56) ^ (x >> 7)
+    end
+
+  small1(x: U64): U64
+    do
+      SHA512.rotate(x, 19, 45) ^ SHA512.rotate(x, 61, 3) ^ (x >> 6)
+    end
+
+  -- The round constants, sixteen at a time.
+  k0: LIST[U64]
+    do
+      let none: LIST[U64] = LIST.empty
+      none.prepend(0xc19bf174cf692694).prepend(0x9bdc06a725c71235).prepend(0x80deb1fe3b1696b1).prepend(0x72be5d74f27b896f).prepend(0x550c7dc3d5ffb4e2).prepend(0x243185be4ee4b28c).prepend(0x12835b0145706fbe).prepend(0xd807aa98a3030242).prepend(0xab1c5ed5da6d8118).prepend(0x923f82a4af194f9b).prepend(0x59f111f1b605d019).prepend(0x3956c25bf348b538).prepend(0xe9b5dba58189dbbc).prepend(0xb5c0fbcfec4d3b2f).prepend(0x7137449123ef65cd).prepend(0x428a2f98d728ae22)
+    ensure
+      len: Result.length = 16
+    end
+
+  k1: LIST[U64]
+    do
+      let none: LIST[U64] = LIST.empty
+      none.prepend(0x142929670a0e6e70).prepend(0x06ca6351e003826f).prepend(0xd5a79147930aa725).prepend(0xc6e00bf33da88fc2).prepend(0xbf597fc7beef0ee4).prepend(0xb00327c898fb213f).prepend(0xa831c66d2db43210).prepend(0x983e5152ee66dfab).prepend(0x76f988da831153b5).prepend(0x5cb0a9dcbd41fbd4).prepend(0x4a7484aa6ea6e483).prepend(0x2de92c6f592b0275).prepend(0x240ca1cc77ac9c65).prepend(0x0fc19dc68b8cd5b5).prepend(0xefbe4786384f25e3).prepend(0xe49b69c19ef14ad2)
+    ensure
+      len: Result.length = 16
+    end
+
+  k2: LIST[U64]
+    do
+      let none: LIST[U64] = LIST.empty
+      none.prepend(0x106aa07032bbd1b8).prepend(0xf40e35855771202a).prepend(0xd69906245565a910).prepend(0xd192e819d6ef5218).prepend(0xc76c51a30654be30).prepend(0xc24b8b70d0f89791).prepend(0xa81a664bbc423001).prepend(0xa2bfe8a14cf10364).prepend(0x92722c851482353b).prepend(0x81c2c92e47edaee6).prepend(0x766a0abb3c77b2a8).prepend(0x650a73548baf63de).prepend(0x53380d139d95b3df).prepend(0x4d2c6dfc5ac42aed).prepend(0x2e1b21385c26c926).prepend(0x27b70a8546d22ffc)
+    ensure
+      len: Result.length = 16
+    end
+
+  k3: LIST[U64]
+    do
+      let none: LIST[U64] = LIST.empty
+      none.prepend(0xc67178f2e372532b).prepend(0xbef9a3f7b2c67915).prepend(0xa4506cebde82bde9).prepend(0x90befffa23631e28).prepend(0x8cc702081a6439ec).prepend(0x84c87814a1f0ab72).prepend(0x78a5636f43172f60).prepend(0x748f82ee5defb2fc).prepend(0x682e6ff3d6b2b8a3).prepend(0x5b9cca4f7763e373).prepend(0x4ed8aa4ae3418acb).prepend(0x391c0cb3c5c95a63).prepend(0x34b0bcb5e19b48a8).prepend(0x2748774cdf8eeb99).prepend(0x1e376c085141ab53).prepend(0x19a4c116b8d2d0c8)
+    ensure
+      len: Result.length = 16
+    end
+
+  k4: LIST[U64]
+    do
+      let none: LIST[U64] = LIST.empty
+      none.prepend(0x6c44198c4a475817).prepend(0x5fcb6fab3ad6faec).prepend(0x597f299cfc657e2a).prepend(0x4cc5d4becb3e42b6).prepend(0x431d67c49c100d4c).prepend(0x3c9ebe0a15c9bebc).prepend(0x32caab7b40c72493).prepend(0x28db77f523047d84).prepend(0x1b710b35131c471b).prepend(0x113f9804bef90dae).prepend(0x0a637dc5a2c898a6).prepend(0x06f067aa72176fba).prepend(0xf57d4f7fee6ed178).prepend(0xeada7dd6cde0eb1e).prepend(0xd186b8c721c0c207).prepend(0xca273eceea26619c)
+    ensure
+      len: Result.length = 16
+    end
+end

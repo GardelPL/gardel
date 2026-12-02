@@ -1,0 +1,337 @@
+-- A token bucket for each key, such as a client's address or API key (Task H.16).
+--
+-- Each key may be granted `burst` requests at once. A refill, which the client calls once a
+-- period, say every second, gives each key `rate` tokens more, up to `burst`, and starts the
+-- count of grants again. So between two refills no key is granted more than `burst`
+-- (`admits`'s `under_burst`, `take`'s `one_more`, `granted_take_other` and
+-- `granted_refill`), and over a long time a key is granted about `rate` a period.
+--
+-- The table holds at most `limit` keys (`size`'s `within`). A key with a full bucket is not
+-- held: a refill drops it. A key not held is admitted only when the table has room, so when
+-- `limit` keys are being limited at once, a new key is refused until a refill frees a place.
+--
+-- Keys are compared with `K`'s `equals`, and the entries kept in a list, so `admits` and
+-- `take` take time linear in the size.
+module RATE_LIMITER[K: EQ]
+
+representation {NONE}
+  most: NAT
+  gain: NAT
+  room: NAT
+  entries: LIST[RATE_ENTRY[K]]
+
+invariant
+  some_burst: most >= 1 and most <= 1000000
+  some_rate: gain <= 1000000
+  held: entries.length <= room
+  within: RATE_LIMITER.all_within(entries, most)
+
+create {ANY}
+
+  -- A limiter that grants each key `burst` at once and `rate` more a refill, for at most
+  -- `keys` keys at a time.
+  make(burst: NAT, rate: NAT, keys: NAT): RATE_LIMITER[K]
+    require
+      some_burst: burst >= 1 and burst <= 1000000
+      some_rate: rate <= 1000000
+    do
+      { most = burst, gain = rate, room = keys, entries = LIST.empty }
+    ensure
+      burst_set: Result.burst = burst
+      rate_set: Result.rate = rate
+      limit_set: Result.limit = keys
+      none_held: Result.size = 0
+    end
+
+create {NONE}
+
+  -- The first entry of `xs` whose key is equal to `k`.
+  find(xs: LIST[RATE_ENTRY[K]], k: K): OPTION[RATE_ENTRY[K]]
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        None
+      else if xs.head.key.equals(k) then
+        Some(xs.head)
+      else
+        RATE_LIMITER.find(xs.tail, k)
+      end end
+    ensure
+      keyed: Result.is_some implies Result.get.key.equals(k)
+    end
+
+  -- Every entry of `xs` has at most `b` tokens and grants together.
+  all_within(xs: LIST[RATE_ENTRY[K]], b: NAT): BOOL
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        True
+      else
+        xs.head.spent <= b and xs.head.tokens <= b - xs.head.spent and RATE_LIMITER.all_within(xs.tail, b)
+      end
+    end
+
+  -- `xs` with one token of the first entry of `k` granted.
+  taken(xs: LIST[RATE_ENTRY[K]], b: NAT, k: K): LIST[RATE_ENTRY[K]]
+    require
+      all: RATE_LIMITER.all_within(xs, b)
+      a_token: RATE_LIMITER.find(xs, k).is_some implies RATE_LIMITER.find(xs, k).get.tokens > 0
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        LIST.empty
+      else if xs.head.key.equals(k) then
+        xs.tail.prepend(RATE_ENTRY.make(xs.head.key, xs.head.tokens - 1, xs.head.spent + 1))
+      else
+        RATE_LIMITER.taken(xs.tail, b, k).prepend(xs.head)
+      end end
+    ensure
+      same_length: Result.length = xs.length
+    end
+
+  -- `xs` after a refill of `r` tokens, up to `b`: each count of grants starts again, and an
+  -- entry whose bucket is full is dropped.
+  refilled(xs: LIST[RATE_ENTRY[K]], b: NAT, r: NAT): LIST[RATE_ENTRY[K]]
+    require
+      small: b <= 1000000 and r <= 1000000
+      all: RATE_LIMITER.all_within(xs, b)
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        LIST.empty
+      else
+        let rest = RATE_LIMITER.refilled(xs.tail, b, r)
+        if xs.head.tokens + r >= b then
+          rest
+        else
+          rest.prepend(RATE_ENTRY.make(xs.head.key, xs.head.tokens + r, 0))
+        end
+      end
+    ensure
+      not_longer: Result.length <= xs.length
+      within: RATE_LIMITER.all_within(Result, b)
+    end
+
+  -- The entry of `k` in `xs` is within `b`.
+  found_within(xs: LIST[RATE_ENTRY[K]], b: NAT, k: K): BOOL
+    require
+      all: RATE_LIMITER.all_within(xs, b)
+    variant
+      xs.length
+    do
+      if xs.length = 0 or xs.head.key.equals(k) then True else RATE_LIMITER.found_within(xs.tail, b, k) end
+    ensure
+      holds: Result
+      fits: RATE_LIMITER.find(xs, k).is_some implies
+        (RATE_LIMITER.find(xs, k).get.spent <= b and RATE_LIMITER.find(xs, k).get.tokens <= b - RATE_LIMITER.find(xs, k).get.spent)
+    end
+
+  -- Taking a token keeps every entry within `b`.
+  taken_within(xs: LIST[RATE_ENTRY[K]], b: NAT, k: K): BOOL
+    require
+      small: b <= 1000000
+      all: RATE_LIMITER.all_within(xs, b)
+      a_token: RATE_LIMITER.find(xs, k).is_some implies RATE_LIMITER.find(xs, k).get.tokens > 0
+    variant
+      xs.length
+    do
+      if xs.length = 0 or xs.head.key.equals(k) then True else RATE_LIMITER.taken_within(xs.tail, b, k) end
+    ensure
+      holds: Result
+      kept: RATE_LIMITER.all_within(RATE_LIMITER.taken(xs, b, k), b)
+    end
+
+  -- The entry of `k` after taking a token from it has granted one more.
+  taken_same(xs: LIST[RATE_ENTRY[K]], b: NAT, k: K): BOOL
+    require
+      small: b <= 1000000
+      all: RATE_LIMITER.all_within(xs, b)
+      found: RATE_LIMITER.find(xs, k).is_some
+      a_token: RATE_LIMITER.find(xs, k).get.tokens > 0
+    variant
+      xs.length
+    do
+      if xs.length = 0 or xs.head.key.equals(k) then True else RATE_LIMITER.taken_same(xs.tail, b, k) end
+    ensure
+      holds: Result
+      one_more: RATE_LIMITER.find(RATE_LIMITER.taken(xs, b, k), k).is_some and
+        RATE_LIMITER.find(RATE_LIMITER.taken(xs, b, k), k).get.spent = RATE_LIMITER.find(xs, k).get.spent + 1
+    end
+
+  -- Taking a token of `k` leaves the entry of a key not equal to `k` as it was.
+  taken_other(xs: LIST[RATE_ENTRY[K]], b: NAT, k: K, j: K): BOOL
+    require
+      small: b <= 1000000
+      all: RATE_LIMITER.all_within(xs, b)
+      a_token: RATE_LIMITER.find(xs, k).is_some implies RATE_LIMITER.find(xs, k).get.tokens > 0
+      other: not j.equals(k)
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        True
+      else if xs.head.key.equals(k) then
+        check
+          not_j: not xs.head.key.equals(j)
+        end
+        True
+      else
+        RATE_LIMITER.taken_other(xs.tail, b, k, j)
+      end end
+    ensure
+      holds: Result
+      unchanged: RATE_LIMITER.find(RATE_LIMITER.taken(xs, b, k), j).is_some = RATE_LIMITER.find(xs, j).is_some and
+        (RATE_LIMITER.find(xs, j).is_some implies
+          RATE_LIMITER.find(RATE_LIMITER.taken(xs, b, k), j).get.spent = RATE_LIMITER.find(xs, j).get.spent)
+    end
+
+  -- After a refill, no entry has granted anything.
+  refilled_none(xs: LIST[RATE_ENTRY[K]], b: NAT, r: NAT, k: K): BOOL
+    require
+      small: b <= 1000000 and r <= 1000000
+      all: RATE_LIMITER.all_within(xs, b)
+    variant
+      xs.length
+    do
+      if xs.length = 0 then True else RATE_LIMITER.refilled_none(xs.tail, b, r, k) end
+    ensure
+      holds: Result
+      none: RATE_LIMITER.find(RATE_LIMITER.refilled(xs, b, r), k).is_some implies
+        RATE_LIMITER.find(RATE_LIMITER.refilled(xs, b, r), k).get.spent = 0
+    end
+
+feature {ANY}
+
+  -- How many a key may be granted between two refills.
+  burst: NAT
+    do
+      Current.most
+    ensure
+      some: Result >= 1
+    end
+
+  -- How many tokens a refill gives each key, up to `burst`.
+  rate: NAT
+    do
+      Current.gain
+    end
+
+  -- How many keys the table holds at most.
+  limit: NAT
+    do
+      Current.room
+    end
+
+  -- How many keys the table holds.
+  size: NAT
+    do
+      Current.entries.length
+    ensure
+      within: Result <= Current.limit
+    end
+
+  -- How many requests of `k` were granted since the last refill.
+  granted(k: K): NAT
+    do
+      check
+        fits: RATE_LIMITER.found_within(Current.entries, Current.most, k)
+      end
+      match RATE_LIMITER.find(Current.entries, k)
+        case Some(e) then e.spent
+        case None then 0
+      end
+    ensure
+      within: Result <= Current.burst
+    end
+
+  -- Whether a request of `k` may be granted now.
+  admits(k: K): BOOL
+    do
+      check
+        fits: RATE_LIMITER.found_within(Current.entries, Current.most, k)
+      end
+      match RATE_LIMITER.find(Current.entries, k)
+        case Some(e) then e.tokens > 0
+        case None then Current.entries.length < Current.room
+      end
+    ensure
+      -- No key is granted more than `burst` between two refills.
+      under_burst: Result implies Current.granted(k) < Current.burst
+      -- With no key held, any key is admitted when there is room for one.
+      none_held: Current.size = 0 implies Result = (Current.limit > 0)
+    end
+
+  -- The limiter after a request of `k` is granted.
+  take(k: K): RATE_LIMITER[K]
+    require
+      admitted: Current.admits(k)
+    do
+      match RATE_LIMITER.find(Current.entries, k)
+        case Some(e) then
+          check
+            fits: RATE_LIMITER.found_within(Current.entries, Current.most, k)
+            kept: RATE_LIMITER.taken_within(Current.entries, Current.most, k)
+            more: RATE_LIMITER.taken_same(Current.entries, Current.most, k)
+          end
+          { Current with entries = RATE_LIMITER.taken(Current.entries, Current.most, k) }
+        case None then
+          { Current with entries = Current.entries.prepend(RATE_ENTRY.make(k, Current.most - 1, 1)) }
+      end
+    ensure
+      one_more: Result.granted(k) = Current.granted(k) + 1
+      same_burst: Result.burst = Current.burst
+      same_rate: Result.rate = Current.rate
+      same_limit: Result.limit = Current.limit
+    end
+
+  -- The limiter after a refill: each key has `rate` tokens more, up to `burst`, and no grants.
+  refill: RATE_LIMITER[K]
+    do
+      { Current with entries = RATE_LIMITER.refilled(Current.entries, Current.most, Current.gain) }
+    ensure
+      not_more: Result.size <= Current.size
+      same_burst: Result.burst = Current.burst
+      same_rate: Result.rate = Current.rate
+      same_limit: Result.limit = Current.limit
+    end
+
+specify {ANY}
+
+  -- A grant to `k` leaves the count of every key not equal to it.
+  law granted_take_other(l: RATE_LIMITER[K], k: K, j: K)
+    require
+      admitted: l.admits(k)
+      other: not j.equals(k)
+    trigger
+      l.take(k).granted(j)
+    do
+      RATE_LIMITER.taken_other(l.entries, l.most, k, j)
+    ensure
+      unchanged: l.take(k).granted(j) = l.granted(j)
+    end
+
+  -- With no key held, no key has been granted anything.
+  law granted_none_held(l: RATE_LIMITER[K], k: K)
+    require
+      none_held: l.size = 0
+    trigger
+      l.granted(k)
+    ensure
+      none: l.granted(k) = 0
+    end
+
+  -- A refill starts every count again.
+  law granted_refill(l: RATE_LIMITER[K], k: K)
+    trigger
+      l.refill.granted(k)
+    do
+      RATE_LIMITER.refilled_none(l.entries, l.most, l.gain, k)
+    ensure
+      none: l.refill.granted(k) = 0
+    end
+
+end
