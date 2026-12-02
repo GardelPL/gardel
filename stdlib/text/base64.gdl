@@ -100,7 +100,7 @@ create {ANY}
   -- Four symbols for each three bytes; a last one or two bytes take two or three, then `=`
   -- to four when `pad`.
   -- The four symbols of three bytes.
-  group(a: U64, b: U64, c: U64, url: BOOL): LIST[U64]
+  group (a: U64, b: U64, c: U64, url: BOOL): LIST[U64]
     require
       octets: a < 256 and b < 256 and c < 256
     do
@@ -350,7 +350,7 @@ create {ANY}
       holds: Result
       front: BASE64.group(a, b, c, url).append(rest) =
         rest.prepend(BASE64.symbol(c % 64, url)).prepend(BASE64.symbol(b % 16 * 4 + c / 64, url))
-          .prepend(BASE64.symbol(a % 4 * 16 + b / 16, url)).prepend(BASE64.symbol(a / 4, url))
+        .prepend(BASE64.symbol(a % 4 * 16 + b / 16, url)).prepend(BASE64.symbol(a / 4, url))
     end
 
   -- Lemma: the second half of `three_read`, in a proof of its own: given the shape of the
@@ -701,7 +701,7 @@ create {NONE}
         BASE64.read_groups(ys.tail.tail.tail.tail, url, pad, offset + 4).is_ok
       model: BASE64.read_groups(ys, url, pad, offset).is_ok implies BASE64.read_groups(ys, url, pad, offset).get =
         BASE64.read_groups(ys.tail.tail.tail.tail, url, pad, offset + 4).get.prepend(BASE64.value(ys.tail.tail.head, url) % 4 * 64 + BASE64.value(ys.tail.tail.tail.head, url))
-          .prepend(BASE64.value(ys.tail.head, url) % 16 * 16 + BASE64.value(ys.tail.tail.head, url) / 4).prepend(BASE64.value(ys.head, url) * 4 + BASE64.value(ys.tail.head, url) / 16)
+        .prepend(BASE64.value(ys.tail.head, url) % 16 * 16 + BASE64.value(ys.tail.tail.head, url) / 4).prepend(BASE64.value(ys.head, url) * 4 + BASE64.value(ys.tail.head, url) / 16)
     end
 
   -- A full group, then the groups after it.

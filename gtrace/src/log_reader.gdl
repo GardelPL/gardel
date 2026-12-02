@@ -1,0 +1,138 @@
+-- Reads an event log (spec §11.6) into its entries. A log is a `gardel-log 1 <PROGRAM>` header,
+-- then a line per argument, event and command, in order, and an `exit` line when the run ended
+-- on its own. Texts are `%XX`-escaped, so a `:` in a field is always a separator.
+functions LOG_READER
+
+feature {ANY}
+
+  -- The entries of the lines of a log, in order.
+  read(lines: LIST[STRING]): RESULT[LOG_ERROR, LIST[LOG_ENTRY]]
+    do
+      if lines.length = 0 then
+        Error(NotALog)
+      else
+        match LOG_READER.entry(lines.head)
+          case Some(first) then
+            match first
+              case LogHeader(_) then LOG_READER.read_from(lines.tail, 2, LIST.singleton(first))
+              case _ then Error(NotALog)
+            end
+          case None then Error(NotALog)
+        end
+      end
+    end
+
+  -- The entries of `lines`, the first being line `n` of the log, after `done`, which holds
+  -- the entries before them in reverse.
+  read_from(lines: LIST[STRING], n: NAT, done: LIST[LOG_ENTRY]): RESULT[LOG_ERROR, LIST[LOG_ENTRY]]
+    variant
+      lines.length
+    do
+      if lines.length = 0 then
+        Ok(LIST_OPS.reverse(done))
+      else
+        match LOG_READER.entry(lines.head)
+          case Some(e) then
+            LOG_READER.read_from(lines.tail, if n < 18446744073709551615 then n + 1 else n end, done.prepend(e))
+          case None then Error(BadLine(n))
+        end
+      end
+    end
+
+  -- The entry one line holds, or None when the line is not one the format has.
+  entry(line: STRING): OPTION[LOG_ENTRY]
+    do
+      match line.find_char(' ', 0)
+        case Some(k) then
+          let kind = line.slice(0, k)
+          let rest = line.slice(k + 1, line.code_point_count)
+          if kind.equals("gardel-log") then
+            if rest.starts_with("1 ") then
+              Some(LogHeader(rest.slice(2, rest.code_point_count)))
+            else
+              None
+            end
+          else if kind.equals("arg") then
+            match LOG_READER.unescape(rest)
+              case Some(b) then Some(LogArg(b))
+              case None then None
+            end
+          else if kind.equals("event") or kind.equals("command") then
+            let parts = rest.split(':')
+            if parts.length = 0 then
+              None
+            else
+              match LOG_READER.unescape_all(parts.tail, LIST.empty)
+                case Some(fs) then
+                  if kind.equals("event") then
+                    Some(LogEvent(parts.head, fs))
+                  else
+                    Some(LogCommand(parts.head, fs))
+                  end
+                case None then None
+              end
+            end
+          else if kind.equals("exit") then
+            match NUMBER_TEXT.parse_nat(rest)
+              case Ok(c) then Some(LogExit(c))
+              case Error(_) then None
+            end
+          else
+            None
+          end end end end
+        case None then None
+      end
+    end
+
+  -- The bytes of each of `ts`, in order, after `done`, which holds those before in reverse;
+  -- None when one has an escape that is not valid.
+  unescape_all(ts: LIST[STRING], done: LIST[BYTES]): OPTION[LIST[BYTES]]
+    variant
+      ts.length
+    do
+      if ts.length = 0 then
+        Some(LIST_OPS.reverse(done))
+      else
+        match LOG_READER.unescape(ts.head)
+          case Some(b) then LOG_READER.unescape_all(ts.tail, done.prepend(b))
+          case None then None
+        end
+      end
+    end
+
+  -- The bytes a text with `%XX` escapes stands for, or None when a `%` is not followed by two
+  -- hex digits.
+  unescape(t: STRING): OPTION[BYTES]
+    do
+      LOG_READER.unescape_from(t.to_utf8, 0, BYTES_BUILDER.empty)
+    end
+
+  -- The bytes of `bs` from index `i` on, read, after `out`.
+  unescape_from(bs: BYTES, i: NAT, out: BYTES_BUILDER): OPTION[BYTES]
+    require
+      inside: i <= bs.length
+      shorter: out.length <= i
+    variant
+      bs.length - i
+    do
+      if i = bs.length then
+        Some(out.to_bytes)
+      else
+        let x = bs.at(i)
+        if x != 37 then
+          LOG_READER.unescape_from(bs, i + 1, out.add_byte(x))
+        else if bs.length - i < 3 then
+          None
+        else
+          let hi = NUMBER_TEXT.hex_value(bs.at(i + 1))
+          let lo = NUMBER_TEXT.hex_value(bs.at(i + 2))
+          if hi = 16 or lo = 16 then
+            None
+          else
+            LOG_READER.unescape_from(bs, i + 3, out.add_byte(hi * 16 + lo))
+          end
+        end end
+      end
+    end
+
+end

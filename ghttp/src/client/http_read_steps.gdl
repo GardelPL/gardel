@@ -8,7 +8,7 @@ functions HTTP_READ_STEPS
 specify {ANY}
 
   law fields_steps(buf: BYTES, pos: NAT, he: NAT, hs: LIST[HTTP_HEADER], acc: HTTP_HEADERS,
-                   cl: OPTION[NAT], te: BOOL)
+      cl: OPTION[NAT], te: BOOL)
     require
       ok: HTTP_REQUEST_WRITER.fields_ok(hs)
       few: hs.length <= 64

@@ -19,7 +19,7 @@ feature {ANY}
     do
       match Current
         case Matched(_, _) then True
-        case _             then False
+        case _ then False
       end
     ensure
       def: Result = (match Current case Matched(_, _) then True case _ then False end)
@@ -29,7 +29,7 @@ feature {ANY}
     do
       match Current
         case MethodNotAllowed then True
-        case _                then False
+        case _ then False
       end
     ensure
       def: Result = (Current = MethodNotAllowed)
@@ -39,7 +39,7 @@ feature {ANY}
     do
       match Current
         case NotFound then True
-        case _        then False
+        case _ then False
       end
     ensure
       def: Result = (Current = NotFound)
@@ -85,4 +85,3 @@ specify {ANY}
     end
 
 end
-

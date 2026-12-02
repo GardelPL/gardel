@@ -2948,6 +2948,20 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
                     r => r?,
                 };
                 let rt = rv.ty.clone();
+                // `x.show` on a built-in type is its instance's routine (Task H.6b).
+                if m == "show" && args.is_empty() {
+                    if let Some((module, routine)) = builtin_show_routine(&rt) {
+                        let md = self.module(module).ok_or_else(|| format!("the prelude has no `{module}`"))?;
+                        let targs: Vec<String> = if md.type_params.is_empty() {
+                            Vec::new()
+                        } else {
+                            split_type_app(&rt).1.iter().map(|a| cnorm(a)).collect()
+                        };
+                        self.check_bounds(md, &targs)?;
+                        let cname = self.request_fn(module, &targs, routine, &[]);
+                        return self.runtime_call(&cname, vec![rv], "STRING", true);
+                    }
+                }
                 if rt == "STRING" || rt == "BYTES" {
                     return self.lower_text_method(cx, rv, m, args, hc);
                 }

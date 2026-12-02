@@ -35,7 +35,7 @@ specify {ANY}
       HTTP_WIRE_FACTS.field_bytes_no_cr(h.value.to_utf8, 0, h.value.to_utf8.length) and
       h.serialize_line.byte_model =
         h.name.byte_model.append(LIST.empty.prepend(32).prepend(58)).append(h.value.byte_model)
-          .append(LIST.empty.prepend(10).prepend(13)) and
+        .append(LIST.empty.prepend(10).prepend(13)) and
       (forall k: NAT. k < h.name.byte_model.append(LIST.empty.prepend(32).prepend(58)).append(h.value.byte_model).length implies
         LIST_OPS.at(h.name.byte_model.append(LIST.empty.prepend(32).prepend(58)).append(h.value.byte_model), k) != 13) and
       HTTP_WIRE_FACTS.one_line(h.name.byte_model.append(LIST.empty.prepend(32).prepend(58)).append(h.value.byte_model))

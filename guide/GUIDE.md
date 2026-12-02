@@ -82,6 +82,7 @@ This guide is written for two audiences:
   - [The State Proves Itself](#the-state-proves-itself)
   - [What Is and Is Not Guaranteed](#what-is-and-is-not-guaranteed)
   - [Scripted Runs, Record and Replay](#scripted-runs-record-and-replay)
+  - [Properties of a Recorded Run: `gtrace` and `gardelc check-log`](#properties-of-a-recorded-run-gtrace-and-gardelc-check-log)
 - [15. SMT Proofs & AI Agent Verification Workflow](#15-smt-proofs--ai-agent-verification-workflow)
   - [The Boogie / Z3 Verification Engine](#the-boogie--z3-verification-engine)
   - [The AI Autonomous Repair Loop (`--json-diagnostics`)](#the-ai-autonomous-repair-loop---json-diagnostics)
@@ -99,6 +100,7 @@ This guide is written for two audiences:
   - [A Package for JSON: `gjson`](#a-package-for-json-gjson)
   - [Testing a Package: `gardelc test` and `gtest`](#testing-a-package-gardelc-test-and-gtest)
   - [Mutating a Package: `gardelc mutate`](#mutating-a-package-gardelc-mutate)
+  - [Formatting and Documenting a Package: `gardelc fmt` and `gardelc doc`](#formatting-and-documenting-a-package-gardelc-fmt-and-gardelc-doc)
   - [Checking a New Version](#checking-a-new-version)
   - [Name Resolution](#name-resolution)
   - [The Standard Library Sources (`stdlib/`)](#the-standard-library-sources-stdlib)
@@ -1333,6 +1335,55 @@ The compiler writes `equals` as `Current = other`, which also makes `LOG_LEVEL` 
 
 All of it is verified, as if you had written it. A routine you write yourself is kept instead, and the laws are proven for yours. A sum with a field, or a record, must write `equals` and `less_than` (`E0323`).
 
+An enumeration that lists `SHOW` also gets `show`, its variant's name: `Warn.show` is `Warn`.
+
+### Showing a Value
+
+`concept SHOW` has one method, `show: STRING`, the value as text for a person: a log line, or a test that failed. Numbers, `BOOL`, `CHAR` and `STRING` have it, and so do `OPTION[A]` and `LIST[A]` when `A` does. Each is written as Gardel source writes the value:
+
+| Value | `show` |
+| :--- | :--- |
+| `42`, an `I64` of -7 | `42`, `-7` |
+| `True` | `True` |
+| `'a'`, a tab | `'a'`, `'\t'` |
+| the text `a "b"` and a line feed | `"a \"b\"\n"` |
+| `Some` of the list of 1 and 2 | `Some([1, 2])` |
+| `None`, an empty list | `None`, `[]` |
+
+A string and a character are quoted and escaped as a literal is, so what is shown reads back as the same value.
+
+Each instance states its text as scalars, and a client proves a text against a literal of its own:
+
+```gardel
+shown: STRING
+  do
+    Some(LIST.empty.prepend(2).prepend(1)).show
+  ensure
+    text: Result.chars = "Some([1, 2])".chars
+  end
+```
+
+`STRING_BUILDER` and the routines of `SHOW_TEXT`, `SHOW_OPTION` and `SHOW_LIST` hold the instances; `n.show` on a `NAT` is `SHOW_TEXT.nat(n)`. A text that would not fit a `STRING` is cut, and the contracts say when it is whole: always for a number, a truth value and a character, and for a string below a sixth of the longest text.
+
+Give your own type a `show` and list `SHOW`, and lists and options of it can be shown too. Through a bound `[T: SHOW]`, `x.show` is only some `STRING`:
+
+```gardel
+module TWICE[T: SHOW]
+
+create {ANY}
+
+  twice(x: T): STRING
+    require
+      fits: x.show.byte_length <= 9223372036854775807
+    do
+      x.show.concat(x.show)
+    end
+
+end
+```
+
+`TWICE.twice(7)` is `77`. Showing a list of a type with no `show` is `E0317`.
+
 ### Bounds on Type Parameters
 
 A bound gives a type parameter the methods of its concept, and the proof their laws:
@@ -1687,6 +1738,35 @@ A reactive program is a pure function of its arguments and its events, so a run 
 The log holds the commands and the exit code as well as the events. A replay compares each command before it takes effect, and the first difference stops the program with exit status 3 and the line that differs, so a log from a working build is a regression test for a changed one. These are environment variables, not flags, because the command line belongs to the program and is part of what is replayed.
 
 A log holds everything the program received, in the clear, and has no size limit: random bytes too, and the times read, so a replay on another day gives the same output, and a log of a program that makes keys from `Random` is as secret as the keys. In a script, `Clock:1:1795000000000:42` and `RandomBytes:2:%00%FF` give a time and two bytes, and `EnvRead:3:8080` and `EnvMissing:3` a variable's value and its absence. The value of a variable read is in the log too. A replay shows that the commands repeat, not that their real effects did.
+
+### Properties of a Recorded Run: `gtrace` and `gardelc check-log`
+
+Some things a server does are not proven: `grest`'s contract bounds what a step sends, not what it says, so that each request gets an answer, and not only a `Close`, is not a theorem. A log can still be checked for it. The package `gtrace` reads a log into a list of `LOG_ENTRY`, and a property is a pure Gardel routine over that list, written in a package that depends on `gtrace`:
+
+```eiffel
+-- Properties of an echo server's runs.
+functions ECHO_TRACE
+
+feature {ANY}
+
+  -- Each `Received` is answered within the next two entries of the log.
+  quick(log: LIST[LOG_ENTRY]): BOOL
+    do
+      TRACE.answered_within(log, 2)
+    end
+
+end
+```
+
+```bash
+$ GARDEL_RECORD=run.log ./build/echo_server_bin
+$ gardelc check-log run.log ECHO_TRACE.quick
+[check-log] ECHO_TRACE.quick holds over `run.log`
+```
+
+`check-log` writes a small client package in `build/check_log`, whose program reads the log with `LOG_READER` and calls the property, and verifies and builds it as any other: exit status 0 when the property holds, 1 when it fails, 2 when the log is not a log. An entry is `LogHeader`, `LogArg`, `LogEvent(name, fields)`, `LogCommand(name, fields)` or `LogExit(code)`, with its fields as bytes, `%XX` escapes read; `TRACE` has `no_send_after_close`, `every_request_answered` and `answered_within(n)`, and the pieces to write others: the connections of a run, the bytes received and sent on one, and whether it was closed after its last `Send`. `grest`'s `REST_TRACE.each_request_answered` and `closes_when_asked` read those bytes as HTTP, and `gardelc`'s tests run them over the recordings of `hello_api` and `todo_api`.
+
+A property checked over a log says something about that run, and about no other. It is a test, not a proof.
 
 ---
 
@@ -2062,11 +2142,11 @@ Every program automatically sees the **Standard Prelude**:
 
 | Kind | Names |
 | :--- | :--- |
-| Concepts | `EQ`, `CANONICAL_EQ`, `ORD` |
+| Concepts | `EQ`, `CANONICAL_EQ`, `ORD`, `SHOW` |
 | Core types | `OPTION[A]`, `RESULT[E, A]`, `IO_ERROR` |
 | Collections | `SEQ[A]`, `LIST[A]`, `LIST_OPS`, `ARRAY[A]`, `MAP[K, V]`, `SET[K]`, `QUEUE[A]`, `HEAP[K]`, `KEY_ORDER[K]`, `HEAP_ORDER[K]`, `SORTING[K]`, `GENERATOR[S, A]`, `UNFOLD[S, A]` |
 | Numbers | `BIGNAT`, `NUMBER_TEXT`, `NUMBER_ERROR` |
-| Text | `STRING`, `STRING_ERROR`, `BYTES`, `BYTES_BUILDER`, `STRING_BUILDER`, `TEXT_FORMAT` |
+| Text | `STRING`, `STRING_ERROR`, `BYTES`, `BYTES_BUILDER`, `STRING_BUILDER`, `TEXT_FORMAT`, `SHOW_TEXT`, `SHOW_OPTION[A]`, `SHOW_LIST[A]` |
 | Encodings | `HEX`, `BASE64`, `PERCENT`, `CODEC_ERROR` |
 | Functions | `FUNCTION_OPS` |
 | Reactive programs | `STEP[S]`, `COMMAND`, `EVENT`, `KEY`, `CONN_ID` |
@@ -2588,6 +2668,59 @@ Each mutant is made in a private copy, verified with `--strict`, its own module 
 - `--jobs N` tries `N` at a time. A mutant can keep the solver busy for long: `--time-limit SECS` stops the verifier on one after that time (1800 when it is not given). A mutant the solver gives up on is refused, as any module it gives up on is, but it was not shown to be wrong, so it is counted apart, as "not proven".
 - A survivor is an invitation to state or to test more. One that means the same as the original goes in `Gardel.mutants`, beside the manifest: one a line, as the report writes it, with the reason above it as a `--` comment. It is not tried again. A line that fits no mutant any more is reported.
 
+### Formatting and Documenting a Package: `gardelc fmt` and `gardelc doc`
+
+Gardel has one style, with no options, and `gardelc fmt` puts files into it:
+
+```text
+$ gardelc fmt src
+3 of 12 files formatted
+$ gardelc fmt --check .
+0 of 12 files not formatted
+```
+
+Each path is a file or a directory, whose `.gdl` files are found as a project's are (default `.`). `--check` changes nothing: it lists the files that are not formatted and exits with 1 if there are any, for a CI step.
+
+The formatter changes only space. It keeps every token and every line break, so you decide where a long line breaks, and it sets the indentation of each line, the spaces between tokens, the blank lines (at most one in a row) and the column of comments after code. It checks that the formatted file has the same tokens on the same lines before it writes it, so it cannot change what a file means; a file that does not parse is reported and left as it is. The style is the one this guide's examples are written in; spec §4.2.5 states it in full:
+
+```gardel
+-- Comments above code take its indentation.
+module COUNTER
+
+representation {ANY}
+  n: NAT
+
+create {ANY}
+
+  zero: COUNTER
+    do
+      { n = 0 }
+    ensure
+      is_zero: Result.n = 0
+    end
+
+feature {ANY}
+
+  bumped: COUNTER
+    require
+      room: Current.n < 100
+    do
+      let next = if Current.n = 99 then
+          99
+        else
+          Current.n + 1
+        end
+      { n = next }
+    ensure
+      more: Current.n < 99 implies
+        Result.n = Current.n + 1
+    end
+
+end
+```
+
+`gardelc doc DIR` writes a Markdown page for each module and concept of the package in `DIR`, to `DIR/build/doc` (or `--out DIR`), and a front page, `index.md`, that lists them with the first sentence of each module's comment. A module's page is what a client sees of it, its contract-only interface: the signature, `require` and `ensure` of each routine it exports, its laws and invariant, and the comment written just above each. Private routines, bodies, and the clauses that mention what a client cannot see are left out. The front page also lists every `assume` of the package, which its proofs take as true without proof.
+
 ### Checking a New Version
 
 Before releasing a package, compare it with the version your clients use:
@@ -2801,6 +2934,16 @@ gardelc test [DIR] [--filter <NAME>]
 # Change the package's code in small ways, and report the changes that neither its proofs
 # nor its tests refuse
 gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--time-limit <SECS>] [--list]
+
+# Give .gdl files the one style; with --check, change nothing and list the files not in it
+gardelc fmt [PATH ...] [--check]
+
+# Write a Markdown page for each module of the package, with its contracts, to DIR/build/doc
+gardelc doc [DIR] [--out <DIR>]
+
+# Run a trace property of the package in DIR (default .) over an event log: exit status 0
+# when it holds, 1 when it fails, 2 when the log is not one
+gardelc check-log <LOG> <MODULE.routine> [--project <DIR>]
 
 # Check MODULE first, and stop at the first module with an error
 gardelc <file.gdl> --fail-fast <MODULE>

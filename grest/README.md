@@ -95,6 +95,7 @@ gjson = { path = "../gjson" }
 | `REST_COMMANDS` | The commands a server step may give (`for_conn`, `for_none`, `shaped`), and what `start` reads from its arguments. They do not depend on the state, so they are apart from the generic server. |
 | `REST_REQUEST` | What a handler sees: `method`, `param` and `param_nat` (path parameters), `query`, `header` (ignoring the case of the name), `body`, `json_body`, and the `http` request itself. |
 | `REST_RESPONSE` | `json`, `ok_json`, `created_json`, `text`, `ok_text` and `no_content`, and errors as a JSON object: `error(status, message)`, `bad_request`, `not_found`, `method_not_allowed`, `too_many_requests`, `bad_target` and `bad_body`. A JSON body is sent with `Content-Type: application/json`, and text with `text/plain; charset=utf-8`. |
+| `REST_TRACE` | Properties of a service's recorded runs (Task H.20), for `gardelc check-log`: `each_request_answered`, that each complete request on a connection gets an answer, in order, up to one that closes; and `closes_when_asked`, that a request asking to close, an HTTP/1.0 one, and bytes that are not a request get the last answer sent, and the connection closed. Each reads a connection's bytes with `ghttp`'s parsers. They are tests over the runs given, not proofs. |
 | `URL_TEXT` | Percent decoding (RFC 3986 section 2.1). In a query, `+` is also a space. A `%` with no two hex digits is `BadEscape`, and bytes that are not UTF-8 are `NotUtf8`. It reads with `gparse`'s `CURSOR`. |
 | `REQUEST_TARGET` | `/users/42?q=a+b` as segments `users`, `42` and the field `q` = `a b`. A segment is decoded after the split, so `%2F` stays inside it. Empty query fields are skipped, and a field with no `=` has an empty value. |
 | `PATH_PATTERN`, `PATH_SEGMENT` | `/users/:id`: a segment that starts with `:` is a parameter, and the others must equal the request's decoded segment. |
@@ -271,7 +272,9 @@ reactive program, as only the host can make a `CONN_ID`. `gardelc test grest` ru
   `Content-Length`.
 - A response body is at most 64 KiB, `ghttp`'s limit.
 - That a request which asks to close gets its connection closed, and that a `HEAD` answer has
-  no body, is checked by the scripted run, not proven.
+  no body, is checked by the scripted run, not proven. The first, and that each complete request
+  gets an answer, are also `REST_TRACE`'s properties, which `gardelc check-log` runs over a
+  recorded log (Task H.20, see `gtrace`): `each_request_answered` and `closes_when_asked`.
 - The state is the whole service's: each request sees the state the one before it left, and two
   requests are never handled at once. A handler that waits keeps what it waits for in that
   state, visible to the verifier, not in a hidden continuation.

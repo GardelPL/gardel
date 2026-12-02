@@ -40,9 +40,9 @@ feature {ANY}
   -- Extensible dispatcher: routes `req` through `router` and invokes a caller-supplied
   -- pure handler function `handler(endpoint_id, req) -> HTTP_RESPONSE`.
   dispatch_with(
-    req: HTTP_REQUEST,
-    router: HTTP_ROUTER,
-    handler: (id: NAT, r: HTTP_REQUEST) -> HTTP_RESPONSE
+      req: HTTP_REQUEST,
+      router: HTTP_ROUTER,
+      handler: (id: NAT, r: HTTP_REQUEST) -> HTTP_RESPONSE
   ): HTTP_RESPONSE
     do
       match router.match_request(req)

@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-01): H.0a to H.0e, H.1 to H.7, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.6b, H.8, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-02): H.0a to H.0e, H.1 to H.7, H.6b, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.18, H.20, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.8, H.15, H.17 and H.19. Decisions 1 to 6, 10 to 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -169,8 +169,8 @@ flowchart TD
 8. **Math functions: per platform or bundled.** Proposed: one bundled implementation, linked as a pure foreign routine, so `sin(x)` is the same bits everywhere, as §3 of the spec requires of `F64`.
 9. **Where TLS lives.** Proposed: in the host, as `ListenTls` and `ConnectTls`, so a program sees plain bytes and the same `Received` and `Send`. In Gardel code it would need a native command per record, and the keys would pass through the event log.
 10. **Test discovery.** Proposed: a package's `tests/` directory is a client package, as `ghttp/tests` and `gjson/tests` already are, and `gardelc test` runs each `program` in it.
-11. **Formatter style.** Proposed: one style, no options.
-12. **Trace property language.** Proposed: a pure Gardel routine over a list of log entries, so no new language is needed.
+11. **Formatter style.** Proposed: one style, no options. Taken as proposed (H.18, 2026-12-02); the style is spec §4.2.5.
+12. **Trace property language.** Proposed: a pure Gardel routine over a list of log entries, so no new language is needed. Taken as proposed (H.20, 2026-12-02).
 13. **Derived instances for enumerations (H.0c).** Proposed: a sum whose variants all have no fields may write `satisfies CANONICAL_EQ` or `satisfies ORD` with no method bodies, and the compiler supplies them, ordered by declaration as in B&W §8.1. No new syntax. A sum with fields still writes its own.
 14. **`LIST_OPS` calling style.** `LIST` uses `LIST_OPS.map(xs, f)`, while `SEQ`, `OPTION` and `RESULT` use `s.map(f)`. Proposed: keep both, since `LIST` is also the ghost model, but give every law the same name on every type (`map_fusion`, `filter_append`, ...), as there is no functor concept to share them.
 15. **A generator at the end of a bounded type (H.22).** A step over `NAT` overflows after 2^64 items, and the verifier refuses `s + 1` in a step's lambda. Proposed: the library offers both forms, `GENERATOR` with a step that never ends (the client wraps with `+%` or uses `BIGNAT`) and `UNFOLD` with a step that returns `OPTION`, as Elixir's `Stream.unfold` returns `nil`. It does not pick wrapping for the client.
@@ -730,11 +730,28 @@ Client: every program that prints. Today text is built with `concat`, and there 
 
 Client: every program that prints a value, and `gtest`'s failure messages (H.9). Needs H.0a and H.6. Split from H.6 on 2026-11-20: it is compiler work, where H.6 was a library.
 
-- [ ] `concept SHOW` in the prelude with `show: STRING`, and an `ensure` on its text a client can use, as H.0a's `LABEL.show` needed.
-- [ ] Built-in instances for the number types, `BOOL`, `CHAR` and `STRING`, in the type checker, Boogie and C, each stating its text with `NUMBER_TEXT` and `STRING_BUILDER`.
-- [ ] Instances for `OPTION[A]` and `LIST[A]` given `A: SHOW`.
-- [ ] A derived `SHOW` for an enumeration (H.0c), printing the variant's name.
+**Status:** ✅ Completed (2026-12-02). Acceptance met: a client proves `Some(xs).show.chars = "Some([1, 2])".chars`, the C program prints it, and eight false claims about shown values are refused, none by a timeout.
+
+- [x] `concept SHOW` in the prelude with `show: STRING` (`stdlib/concepts/show.gdl`). The concept itself has no `ensure`: no fact holds of every text. Each instance states its text in its contract instead, as scalars (`Result.chars = ...`). That is what H.0a's `LABEL.show` lacked: a client does not see what another module's string literal holds, so a contract that names one tells it nothing.
+- [x] Built-in instances for `NAT`, `U64`, `I64`, `BOOL`, `CHAR` and `STRING`, in the name checker, Boogie and C. `MATH_INT` has none, as it has no C form. They are Gardel, in the new prelude module `SHOW_TEXT`, built with `STRING_BUILDER`; `x.show` on a built-in type is a call of its routine.
+- [x] Instances for `OPTION[A]` and `LIST[A]` given `A: SHOW`: `SHOW_OPTION[A: SHOW]` and `SHOW_LIST[A: SHOW]`, bounded generics whose bound is linked at each use as H.0a links any user concept.
+- [x] A derived `SHOW` for an enumeration (H.0c), printing the variant's name.
 - Acceptance: a client prints `Some([1, 2])` through `SHOW` and proves its text. A false claim about a shown value is refused.
+
+**The texts.** Each is written as Gardel source writes the value: `42`, `-7`, `True`, `'a'`, `"a\"b"`, `Some([1, 2])`, `[Low, High]`. A string and a character are quoted and escaped as a literal is (`\"`, `\'`, `\\`, `\n`, `\r`, `\t`, `\0`, and `\u{1F}` for any other byte below 0x20 and for 0x7F), so a shown string reads back as itself. A text that would not fit a `STRING` is cut: a string longer than a sixth of the longest text is shown as `"..."`, as each scalar may take six bytes escaped, and a list stops after the last item that fits. Each contract says when its text is whole: always for a number, a truth value and a character; for a string of at most 3,074,457,345,618,258,602 bytes; for an option when the item's text leaves six bytes; for a list when `SHOW_LIST.size(xs)` fits.
+
+**The compiler.**
+- *The instance of a built-in type.* `builtin_show_routine(ty)` names the routine that shows a `NAT`, `U64`, `I64`, `BOOL`, `CHAR`, `STRING`, `OPTION[A]` or `LIST[A]`. The Boogie emitter, `ConceptWalk` (which finds each use of a bounded generic, so that its link is emitted) and the C backend turn `x.show` into that call when the receiver has one of these types. The name checker lets `show` through on them and types it `STRING`. `satisfies_concept` says they satisfy `SHOW`, and `OPTION[A]` and `LIST[A]` only when `A` does. Any `show` with no argument brings the three modules into a module's Boogie context, as the receiver's type is not known where the context is chosen.
+- *Nested instances.* `Some(xs).show` with `xs: LIST[NAT]` uses `SHOW_OPTION` at `LIST[NAT]`, whose link calls `SHOW_LIST.of`, which uses `SHOW_LIST` at `NAT`. That use is in no source, so `ConceptWalk` walks the call a `SHOW` link makes when it records a use, and the inner link is emitted too.
+- *Derived.* `DERIVABLE` gains `("SHOW", "show")`. The derived `show` matches on `Current` and gives the variant's name, with `shown_i: Current = V implies Result.chars = LIST.empty.prepend(..)` for each variant and `short` for the longest name; it is verified like any routine. A record that lists `SHOW` with no `show` is `E0323`.
+- *Clients see contracts.* A prelude routine's body is not given to a client, so each model (`decimal`, `escape`, `escaped`, `hex`, `items`, `items_size`, `separator`, `text`, `size`) states its body in a `def` ensure, as `gtime`'s do. The first try, with bodies only, proved only the texts of `BOOL` and of the enumeration. `SHOW_LIST.of` and `SHOW_OPTION.of` state their byte length too, as an option of a list needs the list's length for its own condition.
+
+**Result.** `gardelc/tests/show.rs` has four tests. A client proves eleven texts: a number, a negative `I64`, `False`, `'a'`, a string with a quote, `Some([1, 2])`, `None`, a derived `High`, `[Low, High]`, `TWICE.twice(7)` through a bound, and `Some(p)` of a record with its own `show`. Eight false claims, and one past what a bound promises, are refused. A program prints the texts in C, with the extremes of `U64` and `I64`, nested options and lists, and escapes. `xs.show` on a list of a type with no instance is `E0317`, and a record that lists `SHOW` with no `show` is `E0323`. A typo after a shown value (`n.show.nope`) is `E0108` at the name check. The stdlib verifies (40 modules, 0 errors), and the 247 unit tests pass. On Linux (Docker), `tests/show.rs` and `tests/derived.rs` pass. No existing code changed: the 8 example files and 15 projects (the 7 example projects, `gtest`, `gjson`, `grest`, `gtui`, `ghash`, `gtime`, `gcli` and `ghttp`) give byte-identical `.bpl` and `.c` files with H.12's compiler and this one, and all are 0/0. 7 of 7 mutations turn a test red: no nested link, a wrong derived name, scalars not `SHOW`, a wrong escape, a list without its space, `None` misspelt, and `show` not typed `STRING` for the name checker (which survived until the `E0108` case was added).
+
+**Known limits.**
+- `gtest`'s `CHECK.equal_shown` still takes a `show` function; a check bounded by `SHOW` waits for a test that needs one.
+- `MATH_INT`, `F64`, `SEQ`, tuples and functions have no instance.
+- `decimal`'s `def` names `decimal(n / 10)`, which a solver could unfold without end on an unknown number. Measured: the digit count of `n.show` for any `n`, and the first scalar of a list of two unknown numbers, verify in about 1 s.
 
 #### Task H.7: `gparse`
 
@@ -1047,11 +1064,21 @@ Client: `todo_api` on SQLite (G.6b). Needs H.7 and P6.
 
 Client: every contributor and every reader of a package. Needs H.13 and P7.
 
-- [ ] `gardelc fmt`: one style (decision 11). It needs comments kept by the parser, which drops them today. `--check` for CI.
-- [ ] Proven by test: formatting twice gives the same text, and the formatted file parses to the same tree.
-- [ ] `gardelc doc`: a page per module from its contract-only interface (E.2), with each routine's `require` and `ensure`, its laws, and the first comment above it. Hidden clauses are left out, as a client does not see them.
-- [ ] The trust report (G.7) and the list of `assume`s (`--audit`) on the package's front page.
+**Status:** ✅ Completed (2026-12-02), but for the trust report, which waits for G.7. Decision 11 taken as proposed: one style, no options.
+
+- [x] `gardelc fmt`: one style (decision 11). It needs comments kept by the parser, which drops them today. `--check` for CI.
+- [x] Proven by test: formatting twice gives the same text, and the formatted file parses to the same tree.
+- [x] `gardelc doc`: a page per module from its contract-only interface (E.2), with each routine's `require` and `ensure`, its laws, and the first comment above it. Hidden clauses are left out, as a client does not see them.
+- [ ] The trust report (G.7) and the list of `assume`s (`--audit`) on the package's front page. The `assume`s are there; G.7 does not exist yet, and the front page says so.
 - Acceptance: the stdlib and every package are formatted with no change in any generated `.bpl` or `.c` file. `gardelc doc` on `grest` gives a page for each exported module.
+
+**Design.** The formatter does not rebuild the text from the tree. It keeps every token and every line break, and computes again only the indentation of each line, the spaces between tokens, the blank lines (at most one in a row, none at the start or the end) and the column of comments after code. So the parser did not have to keep comments: they are read from the text, between the spans of the tokens. As the main path parses tokens with no lines, the tree, and so the `.bpl` and the `.c`, depend only on the tokens, which do not change. Before it writes, the formatter lexes its own output again and requires the same tokens and the same line breaks; if not, it reports an error and leaves the file as it was. A file that does not lex or parse is refused. CRLF, a BOM and a missing last newline are handled. The style, in spec §4.2.5: sections at column 0, routines at 2, clauses at 4, their contents at 6; the body of `if`, `match`, `fn`, `with IO`, `check` and `assume` one level deeper, `case` lines at the `match`'s level plus 2; a bracket left open and a line that goes on from the one before one level deeper; trailing comments on neighbouring lines at the same indentation lined up. `gardelc doc` writes Markdown, one page per module and concept, from `contract_only_module`, so it shows what a client sees: no hidden clause, private routine or representation. The comment above a routine, read from the text, is its description. Programs get no page. `index.md` lists the modules, each with the first sentence of its comment, and the package's `assume`s with their files and lines.
+
+**Results.** Over the 388 `.gdl` files of the repository, 92 change, by about 835 lines, 479 of them in `gtui`'s `char_width.gdl`, whose table of comments is lined up. Some were wrong: two variant lines of `EVENT` at column 0, a `match` under `else` in `tui.gdl` at the `else`'s level. A second run changes nothing. The 82 files of the stdlib, the examples, the benchmarks, Tablon and the packages were formatted; every project was then built before and after (the stdlib, 8 examples and 30 projects, test projects among them), and every `.bpl` and `.c` is byte for byte the same, with no error. `gardelc doc` runs on every package: `grest` gets 18 pages, `ghttp` 74, `gtui` 36. No package has an `assume`.
+
+**Tests.** `fmt_cmd.rs`: seven unit tests, one of which formats every `.gdl` in the repository twice, and a copy with its indentation and spaces taken away, and requires one text and the same tree. `gardelc/tests/fmt_doc.rs`: the repository is formatted (`--check` over every directory above); `fmt` rewrites a file, `--check` reports it, and a file that does not parse is left as it was; `doc` shows a module's contracts and laws without its hidden clause, private routine or representation, and lists an `assume`; `grest` gets a page for each module.
+
+**Limits.** Lines are never split or joined, so a long line stays long. `then` in `case` arms is not lined up (that would change 2,180 lines, against 1,598 now). The fixtures under `gardelc/tests` are not formatted, as tests compare their text and lines. `doc` writes Markdown only, and the trust report waits for G.7.
 
 #### Task H.19: A Language Server
 
@@ -1067,13 +1094,25 @@ Client: an editor. The verification browser of F.11 is the first step; this is t
 
 Client: the properties Phase F lists as "not proven, checked by the scripted run", and liveness, which decision 8 of Phase F excludes. Needs decision 12 and H.2.
 
-- [ ] Package `gtrace`: `LOG_ENTRY` (an event, a command or the exit) and a reader of the log format of spec §11.6 into a list.
-- [ ] A property is a pure routine `holds(log: LIST[LOG_ENTRY]): BOOL`. Helpers: `every_request_answered`, `no_send_after_close`, `answered_within(n_events)`.
-- [ ] `gardelc check-log <file> <property>` runs it over a recorded log.
-- [ ] Apply it to `grest`: that each complete request gets the router's answer, and that `Connection: close` closes, both unproven in F.6 and F.8.
-- [ ] One table in `verified_libraries.md` of every unproven property and the test or trace property that covers it.
-- Acceptance: the two `grest` properties are checked over the logs of the socket tests, and a mutation of each fails its check.
-- This proves nothing about runs that were not recorded. It is a test, and the documents must say so.
+**Status:** ✅ Completed (2026-12-02). Decision 12 taken as proposed: a property is a pure Gardel routine. A new package, `gtrace`; `gardelc check-log`; and `grest` 0.10.0 with `REST_TRACE`.
+
+- [x] Package `gtrace`: `LOG_ENTRY` (an event, a command or the exit) and a reader of the log format of spec §11.6 into a list.
+- [x] A property is a pure routine `holds(log: LIST[LOG_ENTRY]): BOOL`. Helpers: `every_request_answered`, `no_send_after_close`, `answered_within(n_events)`.
+- [x] `gardelc check-log <file> <property>` runs it over a recorded log.
+- [x] Apply it to `grest`: that each complete request gets the router's answer, and that `Connection: close` closes, both unproven in F.6 and F.8.
+- [x] One table in `verified_libraries.md` of every unproven property and the test or trace property that covers it.
+- Acceptance: the two `grest` properties are checked over the logs of the socket tests, and a mutation of each fails its check. Met: see below.
+- This proves nothing about runs that were not recorded. It is a test, and the documents must say so. They do: `gtrace`'s README, `TRACE`'s comment, spec §11.6, the guide and `verified_libraries.md`.
+
+**Design.** `LOG_ENTRY` is `LogHeader(program)`, `LogArg(text)`, `LogEvent(name, fields)`, `LogCommand(name, fields)` or `LogExit(code)`, with each field as bytes, its `%XX` escapes read. Entries are names and bytes, not `EVENT` and `COMMAND` values, as only the host can make a `CONN_ID`; a connection is the number the log gives it (`connection`, `event_on`, `command_on`). `LOG_READER.read` gives the entries or `NotALog` or `BadLine(n)`. `TRACE` has the three helpers of the plan, with "a request" as what one `Received` brings, and the pieces for a protocol's own: `connections`, `received(log, c)` and `sent(log, c)`, the bytes of a connection joined, and `closed_after_sends`. `gardelc check-log <LOG> <MODULE.routine> [--project DIR]` writes a client package in `DIR/build/check_log`, depending on the package in `DIR` and on `gtrace` (from `DIR`'s manifest), whose program reads the log on standard input with `IO.read_line` and calls the property; it verifies and builds it as any client, and runs it: exit status 0, 1, or 2 for a text that is not a log, a package with no `gtrace`, or a build that fails. `REST_TRACE`, in `grest`, reads the bytes of each connection with `HTTP_PARSER` and the answers with `HTTP_RESPONSE_PARSER`, each answer read for its request's method, so a `HEAD` answer has no body; neither depends on where TCP cut them. `each_request_answered`: each complete request gets an answer, in order, up to one that asks to close or an answer that closes; a request never complete is owed nothing, and bytes that are not a request get one answer. `closes_when_asked`: the answer to a request that asks to close, an HTTP/1.0 one, or bytes that are not a request is the last thing sent, and the program's `Close` follows it. Both walk the requests with a count that falls by one per request, so they terminate without a proof that the parser consumes bytes.
+
+**Tests.** `gardelc/tests/gtrace.rs`: a hand-written log of two connections, over which a client's properties hold (the bytes of a connection with escapes read, the header, the argument, the exit) or fail (`answered_within(log, 2)`, `no_send_after_close` after a `Close`); a text with no header and one with a bad escape refused with its line; a package with no `gtrace`, a property that is not `MODULE.routine` and a log that is not there refused. `gardelc/tests/packages.rs`: `hello_api`'s socket session is recorded (split requests, a chunked body, a `501`, pipelined requests with a `HEAD`, HTTP/1.0, idle connections and half a request), and `REST_TRACE`'s two properties and `no_send_after_close` hold over it; with the first answer taken out of the log, `each_request_answered` fails and `closes_when_asked` holds, and with no `Close`, the reverse. `gardelc/tests/todo_api.rs`: both hold over the recording of its run with the port from the environment.
+
+**Mutations.** Each property fails over the log mutated for it (above). And in code, on a copy: `ghttp`'s `HTTP_PIPELINE.split` reading on after a request that asks to close, which the verifier allows (F.8 found it with the scripted run). `hello_api` built on it verifies with no error; a recording of a request asking to close and an HTTP/1.0 one, each left open by the server, fails `closes_when_asked`, and `each_request_answered` holds over it.
+
+**Time.** The packages and tests verified cold, as the new source file changed the verifier id: `grest`'s tests 44 minutes, `hello_api`'s 15, `todo_api`'s 12. `gtrace` verifies in 42 s, and a `check-log` after its first build in under a minute, most of it `gcc`.
+
+**Limits.** A property says nothing of runs that were not recorded. Liveness is not covered beyond what a finite log shows: `answered_within(n)` counts entries, not time. `REST_TRACE` parses with `ghttp`'s default limits, which a service with others may not share. The generic `every_request_answered` counts a `Received`, not a request, so it is for line or message protocols; HTTP has `REST_TRACE`'s. `check-log` writes into `DIR/build/check_log`, so two runs on one package at once share it. That an answer is the router's, rather than any answer, is checked by the socket tests' expected texts, not by `REST_TRACE`. No code mutation was tried for `each_request_answered`: only its log was mutated.
 
 ---
 

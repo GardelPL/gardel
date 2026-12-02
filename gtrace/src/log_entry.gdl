@@ -1,0 +1,108 @@
+-- One line of an event log (spec §11.6): the header, an argument, an event, a command or the
+-- exit. An event or a command is its name and its fields, each with its `%XX` escapes read, as
+-- the log writes them: `event Received:1:hi` is `LogEvent("Received", ["1", "hi"])`. They stay
+-- names and bytes, not `EVENT` and `COMMAND` values, as only the host can make a `CONN_ID`.
+module LOG_ENTRY
+
+representation {ANY}
+  | LogHeader(program: STRING)
+  | LogArg(text: BYTES)
+  | LogEvent(name: STRING, fields: LIST[BYTES])
+  | LogCommand(name: STRING, fields: LIST[BYTES])
+  | LogExit(code: NAT)
+
+feature {ANY}
+
+  -- Whether this is the event named `n`.
+  is_event(n: STRING): BOOL
+    do
+      match Current
+        case LogEvent(m, _) then m.equals(n)
+        case _ then False
+      end
+    end
+
+  -- Whether this is the command named `n`.
+  is_command(n: STRING): BOOL
+    do
+      match Current
+        case LogCommand(m, _) then m.equals(n)
+        case _ then False
+      end
+    end
+
+  -- Field `i` of an event or a command, or no bytes when it has fewer.
+  field(i: NAT): BYTES
+    do
+      match Current
+        case LogEvent(_, fs) then LOG_ENTRY.nth(fs, i)
+        case LogCommand(_, fs) then LOG_ENTRY.nth(fs, i)
+        case _ then BYTES.empty
+      end
+    end
+
+  -- Field `i` as a decimal number, when it is one.
+  number(i: NAT): OPTION[NAT]
+    do
+      match STRING.from_utf8(Current.field(i))
+        case Ok(t) then
+          match NUMBER_TEXT.parse_nat(t)
+            case Ok(n) then Some(n)
+            case Error(_) then None
+          end
+        case Error(_) then None
+      end
+    end
+
+  -- The connection a socket entry is about. The events `Accepted`, `Received`, `SendFailed`
+  -- and `Closed` and the commands `Send` and `Close` name it first, and `Connected` second.
+  connection: OPTION[NAT]
+    do
+      if Current.is_event("Connected") then
+        Current.number(1)
+      else if Current.is_event("Accepted") or Current.is_event("Received") or
+        Current.is_event("SendFailed") or Current.is_event("Closed") or
+        Current.is_command("Send") or Current.is_command("Close") then
+        Current.number(0)
+      else
+        None
+      end end
+    end
+
+  -- Whether this entry is about the connection `c`.
+  about(c: NAT): BOOL
+    do
+      match Current.connection
+        case Some(d) then d = c
+        case None then False
+      end
+    end
+
+  -- Whether this is the event or the command `n` about the connection `c`.
+  event_on(n: STRING, c: NAT): BOOL
+    do
+      Current.is_event(n) and Current.about(c)
+    end
+
+  command_on(n: STRING, c: NAT): BOOL
+    do
+      Current.is_command(n) and Current.about(c)
+    end
+
+create {ANY}
+
+  -- Item `i` of `fs`, or no bytes when it has fewer.
+  nth(fs: LIST[BYTES], i: NAT): BYTES
+    variant
+      fs.length
+    do
+      if fs.length = 0 then
+        BYTES.empty
+      else if i = 0 then
+        fs.head
+      else
+        LOG_ENTRY.nth(fs.tail, i - 1)
+      end end
+    end
+
+end

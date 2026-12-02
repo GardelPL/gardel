@@ -7,7 +7,7 @@ functions HTTP_LINE_STEP
 specify {ANY}
 
   law line_step(buf: BYTES, pos: NAT, he: NAT, hs: LIST[HTTP_HEADER], acc: HTTP_HEADERS,
-                cl: OPTION[NAT], te: BOOL, p: NAT, e: NAT)
+      cl: OPTION[NAT], te: BOOL, p: NAT, e: NAT)
     require
       ok: HTTP_REQUEST_WRITER.fields_ok(hs)
       some: hs.length > 0

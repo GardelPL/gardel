@@ -12,8 +12,8 @@ specify {ANY}
       Current
     do
       match Current
-        case Empty           then LIST.empty
-        case Leaf(v)         then LIST.empty.prepend(v)
+        case Empty then LIST.empty
+        case Leaf(v) then LIST.empty.prepend(v)
         case Concat(l, r, _) then l.model.append(r.model)
       end
     end
@@ -50,8 +50,8 @@ feature {ANY}
       Current
     do
       match Current
-        case Empty           then LIST.empty
-        case Leaf(v)         then LIST.empty.prepend(v)
+        case Empty then LIST.empty
+        case Leaf(v) then LIST.empty.prepend(v)
         case Concat(l, r, _) then l.to_list.append(r.to_list)
       end
     ensure
@@ -63,8 +63,8 @@ feature {ANY}
       Current
     do
       match Current
-        case Empty            then 0
-        case Leaf(_)          then 1
+        case Empty then 0
+        case Leaf(_) then 1
         case Concat(_, _, ln) then ln
       end
     end
@@ -289,8 +289,8 @@ specify {ANY}
           f(e, v) = v and LIST_OPS.fold_duality_first(s.model, f, e)
         case Concat(l, r, _) then
           reduce_folds(l, f, e) and reduce_folds(r, f, e) and
-            LIST_OPS.fold_homomorphism(l.model, r.model, f, e) and
-            LIST_OPS.fold_duality_first(s.model, f, e)
+          LIST_OPS.fold_homomorphism(l.model, r.model, f, e) and
+          LIST_OPS.fold_duality_first(s.model, f, e)
       end
     ensure
       left: s.reduce(f, e) = LIST_OPS.fold_left(s.model, f, e)
@@ -298,4 +298,3 @@ specify {ANY}
     end
 
 end
-

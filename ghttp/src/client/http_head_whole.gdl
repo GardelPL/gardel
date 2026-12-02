@@ -20,11 +20,11 @@ specify {ANY}
       lt.append(LIST.empty.prepend(10).prepend(13)).append(f).length >= lt.length + 2 and
       (forall k: NAT. k < lt.length + 2 implies
         LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)).append(f), k) =
-          LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)), k)) and
+        LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)), k)) and
       lt.append(LIST.empty.prepend(10).prepend(13)).append(f).append(ll).length >= lt.length + 2 and
       (forall k: NAT. k < lt.length + 2 implies
         LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)).append(f).append(ll), k) =
-          LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)).append(f), k)) and
+        LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)).append(f), k)) and
       h.length = lt.append(LIST.empty.prepend(10).prepend(13)).append(f).append(ll).length + 2 and
       (forall k: NAT. k < lt.length + 2 implies
         LIST_OPS.at(h, k) = LIST_OPS.at(lt.append(LIST.empty.prepend(10).prepend(13)).append(f).append(ll), k))

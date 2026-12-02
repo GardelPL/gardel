@@ -1,0 +1,237 @@
+-- The text of a number, a truth value, a character and a string (Task H.6b): `n.show` on a
+-- `NAT` is `SHOW_TEXT.nat(n)`. Each is written as Gardel source writes the value: `42`, `-7`,
+-- `True`, `'a'`, and a string in double quotes with the escapes of a literal, so a shown
+-- string reads back as the same string. Each contract states the text as its scalars, since
+-- a client does not see what another module's string literal holds.
+module SHOW_TEXT
+
+create {ANY}
+
+  -- `n` in decimal, with no leading zero: `NAT.show` and `U64.show`.
+  nat(n: NAT): STRING
+    do
+      SHOW_TEXT.add_decimal(STRING_BUILDER.empty, n).to_string
+    ensure
+      text: Result.chars = SHOW_TEXT.decimal(n)
+      short: Result.byte_length <= 20
+    end
+
+  -- `i` in decimal, with `-` before a negative number: `I64.show`.
+  i64(i: I64): STRING
+    do
+      if i >= 0 then
+        SHOW_TEXT.nat(NAT.from_i64(i))
+      else
+        SHOW_TEXT.add_decimal(STRING_BUILDER.empty.add_char('-'), NUMBER_TEXT.magnitude(i)).to_string
+      end
+    ensure
+      natural: i >= 0 implies Result.chars = SHOW_TEXT.decimal(NAT.from_i64(i))
+      negative: i < 0 implies
+        Result.chars = SHOW_TEXT.decimal(NUMBER_TEXT.magnitude(i)).prepend('-')
+      short: Result.byte_length <= 20
+    end
+
+  -- `True` or `False`: `BOOL.show`.
+  bool(b: BOOL): STRING
+    do
+      if b then "True" else "False" end
+    ensure
+      yes: b implies
+        Result.chars = LIST.empty.prepend('e').prepend('u').prepend('r').prepend('T')
+      no: not b implies
+        Result.chars = LIST.empty.prepend('e').prepend('s').prepend('l').prepend('a').prepend('F')
+    end
+
+  -- `c` in single quotes, escaped as in `string`, with `\'` for the quote: `CHAR.show`.
+  char(c: CHAR): STRING
+    do
+      SHOW_TEXT.add_escape(STRING_BUILDER.empty.add_char('\''), c, '\'').add_char('\'').to_string
+    ensure
+      text: Result.chars = SHOW_TEXT.escape(c, '\'').prepend('\'').append(LIST.singleton('\''))
+      short: Result.byte_length <= 8
+    end
+
+  -- `s` in double quotes, with `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, and `\u{..}` for the
+  -- other control characters: `STRING.show`. A string longer than a sixth of the longest
+  -- text, whose escapes might not fit, is shown as `"..."`.
+  string(s: STRING): STRING
+    do
+      if s.byte_length <= 3074457345618258602 then
+        SHOW_TEXT.add_escaped(STRING_BUILDER.empty.add_char('"'), s.to_chars, '"').add_char('"').to_string
+      else
+        "\"...\""
+      end
+    ensure
+      text: s.byte_length <= 3074457345618258602 implies
+        Result.chars = SHOW_TEXT.escaped(s.chars, '"').prepend('"').append(LIST.singleton('"'))
+    end
+
+  -- The models. They are public because the contracts above mention them.
+
+  -- The decimal digits of `n`, the first one the most significant.
+  decimal(n: NAT): LIST[CHAR]
+    variant
+      n
+    do
+      if n < 10 then
+        LIST.singleton(SHOW_TEXT.digit(n))
+      else
+        SHOW_TEXT.decimal(n / 10).append(LIST.singleton(SHOW_TEXT.digit(n % 10)))
+      end
+    ensure
+      def: Result = (if n < 10 then LIST.singleton(SHOW_TEXT.digit(n))
+      else SHOW_TEXT.decimal(n / 10).append(LIST.singleton(SHOW_TEXT.digit(n % 10))) end)
+      count: Result.length = NUMBER_TEXT.digit_count(n)
+    end
+
+  digit(d: NAT): CHAR
+    require
+      small: d < 10
+    do
+      CHAR.from_scalar(48 + d)
+    ensure
+      code: Result.code = 48 + d
+    end
+
+  -- How `c` is written between quotes `q`.
+  escape(c: CHAR, q: CHAR): LIST[CHAR]
+    do
+      if c = q or c = '\\' then
+        LIST.singleton(c).prepend('\\')
+      else if c = '\n' then
+        LIST.singleton('n').prepend('\\')
+      else if c = '\r' then
+        LIST.singleton('r').prepend('\\')
+      else if c = '\t' then
+        LIST.singleton('t').prepend('\\')
+      else if c = '\0' then
+        LIST.singleton('0').prepend('\\')
+      else if c.code < 32 or c.code = 127 then
+        SHOW_TEXT.hex(c.code).prepend('{').prepend('u').prepend('\\').append(LIST.singleton('}'))
+      else
+        LIST.singleton(c)
+      end end end end end end
+    ensure
+      def: Result = (if c = q or c = '\\' then LIST.singleton(c).prepend('\\')
+      else if c = '\n' then LIST.singleton('n').prepend('\\')
+      else if c = '\r' then LIST.singleton('r').prepend('\\')
+      else if c = '\t' then LIST.singleton('t').prepend('\\')
+      else if c = '\0' then LIST.singleton('0').prepend('\\')
+      else if c.code < 32 or c.code = 127 then
+        SHOW_TEXT.hex(c.code).prepend('{').prepend('u').prepend('\\').append(LIST.singleton('}'))
+      else LIST.singleton(c) end end end end end end)
+    end
+
+  -- The characters of `cs`, each written as `escape` writes it.
+  escaped(cs: LIST[CHAR], q: CHAR): LIST[CHAR]
+    variant
+      cs.length
+    do
+      if cs.length = 0 then
+        LIST.empty
+      else
+        SHOW_TEXT.escape(cs.head, q).append(SHOW_TEXT.escaped(cs.tail, q))
+      end
+    ensure
+      def: Result = (if cs.length = 0 then LIST.empty
+      else SHOW_TEXT.escape(cs.head, q).append(SHOW_TEXT.escaped(cs.tail, q)) end)
+    end
+
+  -- `n` in upper-case hexadecimal, with no leading zero.
+  hex(n: NAT): LIST[CHAR]
+    require
+      byte: n < 256
+    do
+      if n < 16 then
+        LIST.singleton(SHOW_TEXT.hex_digit(n))
+      else
+        LIST.singleton(SHOW_TEXT.hex_digit(n % 16)).prepend(SHOW_TEXT.hex_digit(n / 16))
+      end
+    ensure
+      def: Result = (if n < 16 then LIST.singleton(SHOW_TEXT.hex_digit(n))
+      else LIST.singleton(SHOW_TEXT.hex_digit(n % 16)).prepend(SHOW_TEXT.hex_digit(n / 16)) end)
+    end
+
+  hex_digit(d: NAT): CHAR
+    require
+      small: d < 16
+    do
+      if d < 10 then CHAR.from_scalar(48 + d) else CHAR.from_scalar(55 + d) end
+    ensure
+      def: Result.code = (if d < 10 then 48 + d else 55 + d end)
+    end
+
+  -- The builders. Each adds what its model says.
+
+  add_decimal(b: STRING_BUILDER, n: NAT): STRING_BUILDER
+    require
+      fits: b.byte_length + NUMBER_TEXT.digit_count(n) <= 18446744073709551615
+    variant
+      n
+    do
+      if n < 10 then
+        b.add_char(SHOW_TEXT.digit(n))
+      else
+        SHOW_TEXT.add_decimal(b, n / 10).add_char(SHOW_TEXT.digit(n % 10))
+      end
+    ensure
+      model: Result.model = b.model.append(SHOW_TEXT.decimal(n))
+      len: Result.byte_length = b.byte_length + NUMBER_TEXT.digit_count(n)
+    end
+
+  add_escape(b: STRING_BUILDER, c: CHAR, q: CHAR): STRING_BUILDER
+    require
+      fits: b.byte_length <= 18446744073709551609
+    do
+      if c = q or c = '\\' then
+        b.add_char('\\').add_char(c)
+      else if c = '\n' then
+        b.add_char('\\').add_char('n')
+      else if c = '\r' then
+        b.add_char('\\').add_char('r')
+      else if c = '\t' then
+        b.add_char('\\').add_char('t')
+      else if c = '\0' then
+        b.add_char('\\').add_char('0')
+      else if c.code < 32 or c.code = 127 then
+        SHOW_TEXT.add_hex(b.add_char('\\').add_char('u').add_char('{'), c.code).add_char('}')
+      else
+        b.add_char(c)
+      end end end end end end
+    ensure
+      model: Result.model = b.model.append(SHOW_TEXT.escape(c, q))
+      len: Result.byte_length <= b.byte_length + 6
+    end
+
+  add_hex(b: STRING_BUILDER, n: NAT): STRING_BUILDER
+    require
+      byte: n < 256
+      fits: b.byte_length <= 18446744073709551613
+    do
+      if n < 16 then
+        b.add_char(SHOW_TEXT.hex_digit(n))
+      else
+        b.add_char(SHOW_TEXT.hex_digit(n / 16)).add_char(SHOW_TEXT.hex_digit(n % 16))
+      end
+    ensure
+      model: Result.model = b.model.append(SHOW_TEXT.hex(n))
+      len: Result.byte_length <= b.byte_length + 2
+    end
+
+  add_escaped(b: STRING_BUILDER, cs: LIST[CHAR], q: CHAR): STRING_BUILDER
+    require
+      fits: b.byte_length + 6 * STRING.width_sum(cs) <= 18446744073709551614
+    variant
+      cs.length
+    do
+      if cs.length = 0 then
+        b
+      else
+        SHOW_TEXT.add_escaped(SHOW_TEXT.add_escape(b, cs.head, q), cs.tail, q)
+      end
+    ensure
+      model: Result.model = b.model.append(SHOW_TEXT.escaped(cs, q))
+      len: Result.byte_length <= b.byte_length + 6 * STRING.width_sum(cs)
+    end
+
+end

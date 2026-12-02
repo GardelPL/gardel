@@ -1,0 +1,38 @@
+-- `OPTION[A].show` when `A` satisfies `SHOW` (Task H.6b): `None`, or `Some(` the value's text
+-- `)`, as Gardel source writes them. A value whose text leaves no room for the six bytes
+-- around it is shown as `Some(...)`.
+module SHOW_OPTION[A: SHOW]
+
+create {ANY}
+
+  of(o: OPTION[A]): STRING
+    do
+      match o
+        case None then "None"
+        case Some(v) then
+          let s = v.show
+          if s.byte_length <= 18446744073709551609 then
+            STRING_BUILDER.empty.add("Some(").add(s).add_char(')').to_string
+          else
+            "Some(...)"
+          end
+      end
+    ensure
+      none: o.is_none implies
+        Result.chars = LIST.empty.prepend('e').prepend('n').prepend('o').prepend('N')
+      some: o.is_some and o.get.show.byte_length <= 18446744073709551609 implies
+        Result.chars = SHOW_OPTION.opening.append(o.get.show.chars).append(LIST.singleton(')'))
+      none_len: o.is_none implies Result.byte_length = 4
+      some_len: o.is_some and o.get.show.byte_length <= 18446744073709551609 implies
+        Result.byte_length = o.get.show.byte_length + 6
+    end
+
+  -- `Some(`.
+  opening: LIST[CHAR]
+    do
+      LIST.empty.prepend('(').prepend('e').prepend('m').prepend('o').prepend('S')
+    ensure
+      def: Result = LIST.empty.prepend('(').prepend('e').prepend('m').prepend('o').prepend('S')
+    end
+
+end

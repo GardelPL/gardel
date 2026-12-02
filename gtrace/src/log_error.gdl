@@ -1,0 +1,9 @@
+-- Why a text is not an event log: it does not start with a `gardel-log 1` header, or the line
+-- `line`, counted from 1, is not one the log format has.
+module LOG_ERROR
+
+representation {ANY}
+  | NotALog
+  | BadLine(line: NAT)
+
+end

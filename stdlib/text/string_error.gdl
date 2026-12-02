@@ -7,4 +7,3 @@ representation {ANY}
   | UnpairedSurrogate(offset: NAT)
 
 end
-

@@ -37,7 +37,7 @@ feature {ANY}
           split: xs.append(one) = xs.tail.append(one).prepend(xs.head)
         end
         LIST_FACTS.reverse_onto(xs.tail.append(one), none.prepend(xs.head)) and
-          LIST_FACTS.reverse_snoc(xs.tail, x) and LIST_FACTS.reverse_onto(xs.tail, none.prepend(xs.head))
+        LIST_FACTS.reverse_snoc(xs.tail, x) and LIST_FACTS.reverse_onto(xs.tail, none.prepend(xs.head))
       end
     ensure
       holds: Result
@@ -54,7 +54,7 @@ feature {ANY}
       else
         let none: LIST[A] = LIST.empty
         LIST_FACTS.reverse_onto(xs.tail, none.prepend(xs.head)) and
-          LIST_FACTS.reverse_snoc(LIST_CUT.reverse(xs.tail, none), xs.head) and LIST_FACTS.reverse_twice(xs.tail)
+        LIST_FACTS.reverse_snoc(LIST_CUT.reverse(xs.tail, none), xs.head) and LIST_FACTS.reverse_twice(xs.tail)
       end
     ensure
       holds: Result

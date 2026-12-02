@@ -6,4 +6,3 @@ concept CANONICAL_EQ refines EQ
     end
 
 end
-

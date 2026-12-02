@@ -15,10 +15,10 @@ feature {ANY}
   is_safe: BOOL
     do
       match Current
-        case Get     then True
-        case Head    then True
+        case Get then True
+        case Head then True
         case Options then True
-        case _       then False
+        case _ then False
       end
     ensure
       def: Result = (Current = Get or Current = Head or Current = Options)
@@ -29,7 +29,7 @@ feature {ANY}
     do
       match Current
         case Post then False
-        case _    then True
+        case _ then True
       end
     ensure
       def: Result = (Current != Post)
@@ -40,8 +40,8 @@ feature {ANY}
     do
       match Current
         case Post then True
-        case Put  then True
-        case _    then False
+        case Put then True
+        case _ then False
       end
     ensure
       def: Result = (Current = Post or Current = Put)
@@ -51,11 +51,11 @@ feature {ANY}
   to_string: STRING
     do
       match Current
-        case Get     then "GET"
-        case Head    then "HEAD"
-        case Post    then "POST"
-        case Put     then "PUT"
-        case Delete  then "DELETE"
+        case Get then "GET"
+        case Head then "HEAD"
+        case Post then "POST"
+        case Put then "PUT"
+        case Delete then "DELETE"
         case Options then "OPTIONS"
       end
     ensure
@@ -99,4 +99,3 @@ specify {ANY}
     end
 
 end
-

@@ -20,7 +20,7 @@ feature {ANY}
     do
       match Current
         case ConnReading then True
-        case _           then False
+        case _ then False
       end
     ensure
       def: Result = (Current = ConnReading)

@@ -8,7 +8,7 @@ functions HTTP_READS_ADD
 specify {ANY}
 
   law reads_add(buf: BYTES, pos: NAT, hs: LIST[HTTP_HEADER], acc: HTTP_HEADERS, p: NAT, e: NAT,
-                q: NAT, he: NAT, cl: OPTION[NAT], te: BOOL)
+      q: NAT, he: NAT, cl: OPTION[NAT], te: BOOL)
     require
       some: hs.length > 0
       few: hs.length <= 64
@@ -26,19 +26,19 @@ specify {ANY}
         HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get))
     ensure
       same_ok: HTTP_READ_FIELD.outcome_ok(HTTP_HEAD_PARSER.fields(buf, q, he,
-          HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
+        HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
         HTTP_READ_FIELD.outcome_ok(HTTP_HEAD_PARSER.fields(buf, q, he, HTTP_READ_FIELDS.reads(buf, pos, hs, acc), cl, te))
       same_names: HTTP_READ_FIELD.outcome_names(HTTP_HEAD_PARSER.fields(buf, q, he,
-          HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
+        HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
         HTTP_READ_FIELD.outcome_names(HTTP_HEAD_PARSER.fields(buf, q, he, HTTP_READ_FIELDS.reads(buf, pos, hs, acc), cl, te))
       same_values: HTTP_READ_FIELD.outcome_values(HTTP_HEAD_PARSER.fields(buf, q, he,
-          HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
+        HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
         HTTP_READ_FIELD.outcome_values(HTTP_HEAD_PARSER.fields(buf, q, he, HTTP_READ_FIELDS.reads(buf, pos, hs, acc), cl, te))
       same_length: HTTP_READ_FIELD.outcome_length(HTTP_HEAD_PARSER.fields(buf, q, he,
-          HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
+        HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
         HTTP_READ_FIELD.outcome_length(HTTP_HEAD_PARSER.fields(buf, q, he, HTTP_READ_FIELDS.reads(buf, pos, hs, acc), cl, te))
       same_chunked: HTTP_READ_FIELD.outcome_chunked(HTTP_HEAD_PARSER.fields(buf, q, he,
-          HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
+        HTTP_READ_FIELDS.reads(buf, pos, hs.tail, acc).add(HTTP_HEAD_PARSER.field_at(buf, p, e).get), cl, te)) =
         HTTP_READ_FIELD.outcome_chunked(HTTP_HEAD_PARSER.fields(buf, q, he, HTTP_READ_FIELDS.reads(buf, pos, hs, acc), cl, te))
     end
 

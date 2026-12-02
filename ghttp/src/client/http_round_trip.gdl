@@ -74,7 +74,7 @@ specify {ANY}
     ensure
       found: buf.index_of(HTTP_HEAD_PARSER.blank_line, HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_length).is_some and
         buf.index_of(HTTP_HEAD_PARSER.blank_line, HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_length).get =
-          HTTP_REQUEST_WRITER.head_text(req).byte_length - 4
+        HTTP_REQUEST_WRITER.head_text(req).byte_length - 4
     end
 
   -- Stage B. A head `h` that declares the length of the body `b` that follows it, as the

@@ -30,12 +30,12 @@ feature {ANY}
         case Error(e1) then
           match other
             case Error(e2) then e1.equals(e2)
-            case Ok(_)     then False
+            case Ok(_) then False
           end
         case Ok(v1) then
           match other
-            case Error(_)  then False
-            case Ok(v2)    then v1.equals(v2)
+            case Error(_) then False
+            case Ok(v2) then v1.equals(v2)
           end
       end
     ensure
@@ -48,7 +48,7 @@ feature {ANY}
     do
       match Current
         case Error(_) then False
-        case Ok(_)    then True
+        case Ok(_) then True
       end
     ensure
       def: Result = (match Current case Error(_) then False case Ok(_) then True end)
@@ -58,7 +58,7 @@ feature {ANY}
     do
       match Current
         case Error(_) then True
-        case Ok(_)    then False
+        case Ok(_) then False
       end
     ensure
       complement: Result = (not Current.is_ok)
@@ -90,7 +90,7 @@ feature {ANY}
     do
       match Current
         case Error(_) then default
-        case Ok(v)    then v
+        case Ok(v) then v
       end
     ensure
       when_ok: Current.is_ok implies Result = Current.get
@@ -101,7 +101,7 @@ feature {ANY}
     do
       match Current
         case Error(_) then None
-        case Ok(v)    then Some(v)
+        case Ok(v) then Some(v)
       end
     ensure
       preserves_status: Result.is_some = Current.is_ok
@@ -111,7 +111,7 @@ feature {ANY}
     do
       match Current
         case Error(e) then Error(e)
-        case Ok(v)    then Ok(f(v))
+        case Ok(v) then Ok(f(v))
       end
     ensure
       preserves_ok: Result.is_ok = Current.is_ok
@@ -123,7 +123,7 @@ feature {ANY}
     do
       match Current
         case Error(e) then Error(f(e))
-        case Ok(v)    then Ok(v)
+        case Ok(v) then Ok(v)
       end
     ensure
       preserves_ok: Result.is_ok = Current.is_ok
@@ -135,7 +135,7 @@ feature {ANY}
     do
       match Current
         case Error(e) then Error(e)
-        case Ok(v)    then f(v)
+        case Ok(v) then f(v)
       end
     ensure
       err_propagates: Current.is_error implies (Result.is_error and Result.get_error = Current.get_error)
@@ -226,8 +226,7 @@ specify {ANY}
   law and_then_associative[B, C](res: RESULT[E, A], f: A -> RESULT[E, B], g: B -> RESULT[E, C])
     ensure
       assoc: res.and_then(f).and_then(g) =
-             res.and_then(fn(x: A): RESULT[E, C] do f(x).and_then(g) end)
+        res.and_then(fn(x: A): RESULT[E, C] do f(x).and_then(g) end)
     end
 
 end
-

@@ -69,7 +69,7 @@ feature {ANY}
     end
 
   -- The module of the program a build's note names, or "".
-  program(ps: LIST[PROBLEM]): STRING
+  program (ps: LIST[PROBLEM]): STRING
     variant
       ps.length
     do

@@ -1,0 +1,124 @@
+-- What a `grest` service's event log must show (Task H.20), as `gtrace` properties that
+-- `gardelc check-log` runs over a recorded log. `REST_SERVER`'s contract bounds what a step
+-- sends, not what it says, so these are checked over runs, not proven. On each connection the
+-- bytes received are read as requests with `ghttp`'s parser, and the bytes sent as answers with
+-- its client's reader, so neither depends on where TCP cut them.
+functions REST_TRACE
+
+feature {ANY}
+
+  -- Each complete request on a connection gets an answer, in order, and not only a `Close`:
+  -- up to a request that asks to close, or an answer that closes. A request that never
+  -- arrived whole is owed nothing, and bytes that are not a request get one answer, the error.
+  each_request_answered(log: LIST[LOG_ENTRY]): BOOL
+    do
+      REST_TRACE.answered_on(log, TRACE.connections(log))
+    end
+
+  -- A request that asks to close, an HTTP/1.0 one, and bytes that are not a request close
+  -- the connection: their answer is the last thing sent on it, and the service then closes it.
+  closes_when_asked(log: LIST[LOG_ENTRY]): BOOL
+    do
+      REST_TRACE.closed_on(log, TRACE.connections(log))
+    end
+
+feature {NONE}
+
+  answered_on(log: LIST[LOG_ENTRY], cs: LIST[NAT]): BOOL
+    variant
+      cs.length
+    do
+      if cs.length = 0 then
+        True
+      else
+        let ins = TRACE.received(log, cs.head)
+        REST_TRACE.answers(ins, TRACE.sent(log, cs.head), ins.length) and
+        REST_TRACE.answered_on(log, cs.tail)
+      end
+    end
+
+  closed_on(log: LIST[LOG_ENTRY], cs: LIST[NAT]): BOOL
+    variant
+      cs.length
+    do
+      if cs.length = 0 then
+        True
+      else
+        let ins = TRACE.received(log, cs.head)
+        REST_TRACE.closes(log, cs.head, ins, TRACE.sent(log, cs.head), ins.length) and
+        REST_TRACE.closed_on(log, cs.tail)
+      end
+    end
+
+  -- The answer at the start of `outs` to a request with the method `m`.
+  answer(m: HTTP_METHOD, outs: BYTES): HTTP_RESPONSE_PARSE_RESULT
+    do
+      if outs.length > 1048576 then
+        HTTP_RESPONSE_PARSER.feed(HTTP_RESPONSE_READER.for_method(m), outs.slice(0, 1048576))
+      else
+        HTTP_RESPONSE_PARSER.feed(HTTP_RESPONSE_READER.for_method(m), outs)
+      end
+    end
+
+  -- Whether the requests at the start of `ins` get the answers at the start of `outs`, one
+  -- each, in order. `n` bounds the requests left to read: each takes a byte at least.
+  answers(ins: BYTES, outs: BYTES, n: NAT): BOOL
+    variant
+      n
+    do
+      if ins.length = 0 or n = 0 then
+        True
+      else
+        match HTTP_PARSER.parse(ins)
+          case Complete(req, rest) then
+            match REST_TRACE.answer(req.method, outs)
+              case CompleteResponse(resp, more) then
+                if not HTTP_PERSISTENCE.request_keeps_open(req) or
+                  not HTTP_PERSISTENCE.response_keeps_open(resp) or
+                  rest.length >= ins.length then
+                  True
+                else
+                  REST_TRACE.answers(rest, more, n - 1)
+                end
+              case _ then False
+            end
+          case NeedMore(_) then True
+          case Failed(_) then REST_TRACE.answer(Get, outs).is_complete
+        end
+      end
+    end
+
+  -- Whether, on the connection `c`, the answer to the first request at the start of `ins`
+  -- that asks to close, or that is not a request, is the last thing sent, at the start of
+  -- `outs`, and the service closes `c` after it. `n` is as for `answers`.
+  closes(log: LIST[LOG_ENTRY], c: NAT, ins: BYTES, outs: BYTES, n: NAT): BOOL
+    variant
+      n
+    do
+      if ins.length = 0 or n = 0 then
+        True
+      else
+        match HTTP_PARSER.parse(ins)
+          case Complete(req, rest) then
+            match REST_TRACE.answer(req.method, outs)
+              case CompleteResponse(_, more) then
+                if not HTTP_PERSISTENCE.request_keeps_open(req) then
+                  more.length = 0 and TRACE.closed_after_sends(log, c)
+                else if rest.length >= ins.length then
+                  True
+                else
+                  REST_TRACE.closes(log, c, rest, more, n - 1)
+                end end
+              case _ then True
+            end
+          case NeedMore(_) then True
+          case Failed(_) then
+            match REST_TRACE.answer(Get, outs)
+              case CompleteResponse(_, more) then more.length = 0 and TRACE.closed_after_sends(log, c)
+              case _ then True
+            end
+        end
+      end
+    end
+
+end

@@ -18,6 +18,9 @@ mod boogie_reserved;
 mod c11_typed;
 mod host_files;
 mod compat;
+mod check_log_cmd;
+mod doc_cmd;
+mod fmt_cmd;
 pub mod manifest;
 mod mutate_cmd;
 mod names;
@@ -3013,7 +3016,7 @@ pub fn check_and_expand_concepts(
 }
 
 /// The methods the compiler writes for an enumeration (H.0c), by the concept that asks for them.
-const DERIVABLE: [(&str, &str); 2] = [("EQ", "equals"), ("ORD", "less_than")];
+const DERIVABLE: [(&str, &str); 3] = [("EQ", "equals"), ("ORD", "less_than"), ("SHOW", "show")];
 
 /// The variants of an enumeration: a sum with no type parameters whose variants have no fields.
 fn enumeration_variants(m: &ModuleDecl) -> Option<Vec<String>> {
@@ -3039,6 +3042,18 @@ fn enumeration_source(name: &str, variants: &[String]) -> String {
     let has_each = variants.iter().map(|v| format!("Result.has({v})")).collect::<Vec<_>>().join(" and ");
     let repr = variants.iter().map(|v| format!("  | {v}\n")).collect::<String>();
     let ordinal_cases = cases(&|i, _| i.to_string());
+    // `show` gives the variant's name (Task H.6b), and says so as scalars, which a client sees.
+    let show_cases = cases(&|_, v| format!("\"{v}\""));
+    let shown = variants
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let chars: String = v.chars().rev().map(|c| format!(".prepend('{c}')")).collect();
+            format!("      shown_{i}: Current = {v} implies Result.chars = LIST.empty{chars}\n")
+        })
+        .collect::<String>();
+    let longest = variants.iter().map(String::len).max().unwrap_or(0);
+    let shown = format!("{shown}      short: Result.byte_length <= {longest}\n");
     let true_cases = cases(&|_, _| "True".to_string());
     format!(
         "module {name}
@@ -3085,6 +3100,13 @@ feature {{ANY}}
     ensure
       bound: Result < {n}
     end
+
+  show: STRING
+    do
+      match Current
+{show_cases}      end
+    ensure
+{shown}    end
 
 specify {{ANY}}
 
@@ -4271,6 +4293,10 @@ pub const STDLIB_SOURCES: &[(&str, &str)] = &[
         include_str!("../../stdlib/concepts/ord.gdl"),
     ),
     (
+        "stdlib/concepts/show.gdl",
+        include_str!("../../stdlib/concepts/show.gdl"),
+    ),
+    (
         "stdlib/core/option.gdl",
         include_str!("../../stdlib/core/option.gdl"),
     ),
@@ -4317,6 +4343,18 @@ pub const STDLIB_SOURCES: &[(&str, &str)] = &[
     (
         "stdlib/text/text_format.gdl",
         include_str!("../../stdlib/text/text_format.gdl"),
+    ),
+    (
+        "stdlib/text/show_text.gdl",
+        include_str!("../../stdlib/text/show_text.gdl"),
+    ),
+    (
+        "stdlib/text/show_option.gdl",
+        include_str!("../../stdlib/text/show_option.gdl"),
+    ),
+    (
+        "stdlib/text/show_list.gdl",
+        include_str!("../../stdlib/text/show_list.gdl"),
     ),
     (
         "stdlib/text/codec_error.gdl",
@@ -4429,6 +4467,8 @@ pub fn phase4_stdlib_source() -> &'static str {
         "\n",
         include_str!("../../stdlib/concepts/ord.gdl"),
         "\n",
+        include_str!("../../stdlib/concepts/show.gdl"),
+        "\n",
         include_str!("../../stdlib/core/option.gdl"),
         "\n",
         include_str!("../../stdlib/collections/seq.gdl"),
@@ -4452,6 +4492,12 @@ pub fn phase4_stdlib_source() -> &'static str {
         include_str!("../../stdlib/text/string_builder.gdl"),
         "\n",
         include_str!("../../stdlib/text/text_format.gdl"),
+        "\n",
+        include_str!("../../stdlib/text/show_text.gdl"),
+        "\n",
+        include_str!("../../stdlib/text/show_option.gdl"),
+        "\n",
+        include_str!("../../stdlib/text/show_list.gdl"),
         "\n",
         include_str!("../../stdlib/text/codec_error.gdl"),
         "\n",
@@ -6101,6 +6147,44 @@ fn emit_fold_range_theory() -> String {
     out
 }
 
+/// The prelude modules that hold the instances of `SHOW` for built-in types (Task H.6b).
+const SHOW_MODULES: [&str; 3] = ["SHOW_TEXT", "SHOW_OPTION", "SHOW_LIST"];
+
+/// The routine that shows a value of built-in type `ty` (Task H.6b), which has no module of
+/// its own to hold `show`: `n.show` on a `NAT` is `SHOW_TEXT.nat(n)`, and on a `LIST[A]` it is
+/// `SHOW_LIST.of(xs)`, whose bound `A: SHOW` gives each item's text.
+fn builtin_show_routine(ty: &str) -> Option<(&'static str, &'static str)> {
+    let t = ty.trim();
+    Some(match t {
+        "NAT" | "U64" => ("SHOW_TEXT", "nat"),
+        "I64" | "INT" => ("SHOW_TEXT", "i64"),
+        "BOOL" => ("SHOW_TEXT", "bool"),
+        "CHAR" => ("SHOW_TEXT", "char"),
+        "STRING" => ("SHOW_TEXT", "string"),
+        _ => match split_type_app(t) {
+            ("OPTION", args) if args.len() == 1 => ("SHOW_OPTION", "of"),
+            ("LIST", args) if args.len() == 1 => ("SHOW_LIST", "of"),
+            _ => return None,
+        },
+    })
+}
+
+/// `recv.show`, with `recv` of built-in type `ty`, as the call of its instance (Task H.6b).
+fn builtin_show_call(recv: &Expr, ty: &str) -> Option<Expr> {
+    let (module, routine) = builtin_show_routine(ty)?;
+    Some(Expr::MethodCall(
+        Box::new(Expr::Var(module.to_string())),
+        routine.to_string(),
+        vec![recv.clone()],
+    ))
+}
+
+/// `recv.show` as the call of its instance when the verifier's context types `recv` as a
+/// built-in type (Task H.6b).
+fn builtin_show_call_in(recv: &Expr, m: &ModuleDecl, ctx: &BoogiePreludeCtx) -> Option<Expr> {
+    builtin_show_call(recv, &infer_gardel_type(recv, m, ctx)?)
+}
+
 /// A concept method on a scalar, which has no module to hold it. Every type mapped to `int` is
 /// ordered by value, and `False` is below `True` (§9).
 fn scalar_concept_method(ty: &str, mname: &str, a: &str, b: &str) -> Option<String> {
@@ -6488,7 +6572,7 @@ fn write_if_changed(path: &str, text: &str) -> std::io::Result<()> {
 /// `STRING` is injected for modules that mention it, contain string literals or use `IO`
 /// (Task B.3: literals denote prelude `STRING` values); `LIST_OPS` / `FUNCTION_OPS` are realized by the built-in
 /// `Seq_*` / `Fn1_*` preamble theories already present in every Boogie file.
-const BOOGIE_INJECTED_PRELUDE: [&str; 36] = [
+const BOOGIE_INJECTED_PRELUDE: [&str; 39] = [
     "LIST_OPS",
     "GENERATOR",
     "OPTION",
@@ -6503,6 +6587,9 @@ const BOOGIE_INJECTED_PRELUDE: [&str; 36] = [
     "NUMBER_TEXT",
     "STRING_BUILDER",
     "TEXT_FORMAT",
+    "SHOW_TEXT",
+    "SHOW_OPTION",
+    "SHOW_LIST",
     "CODEC_ERROR",
     "HEX",
     "BASE64",
@@ -6655,6 +6742,14 @@ impl BoogiePreludeCtx {
             wanted.insert("NUMBER_TEXT");
             wanted.insert("NUMBER_ERROR");
             wanted.insert("STRING");
+        }
+        // The instances of `SHOW` build their text with `STRING_BUILDER`, and `SHOW_TEXT`
+        // counts digits with `NUMBER_TEXT` (Task H.6b).
+        if SHOW_MODULES.iter().any(|c| wanted.contains(c) || m.name == *c) {
+            wanted.insert("STRING_BUILDER");
+        }
+        if wanted.contains("SHOW_OPTION") || m.name == "SHOW_OPTION" {
+            wanted.insert("OPTION");
         }
         // `TEXT_FORMAT` builds with `STRING_BUILDER` (Task H.6).
         if wanted.contains("TEXT_FORMAT") || m.name == "TEXT_FORMAT" {
@@ -6865,6 +6960,11 @@ fn prelude_modules_wanted(m: &ModuleDecl) -> HashSet<&'static str> {
                 wanted.insert(name);
             }
         }
+    }
+    // `x.show` on a built-in type is a call of one of these (Task H.6b). The type is not known
+    // here, so any `show` with no argument brings them.
+    if debug.contains("\"show\", []") {
+        wanted.extend(SHOW_MODULES);
     }
     wanted
 }
@@ -7815,7 +7915,17 @@ pub(crate) fn satisfies_concept<'a>(
         ty,
         "U64" | "NAT" | "I64" | "INT" | "BOOL" | "CHAR" | "UNIT" | "()" | "EXIT_CODE" | "MATH_INT"
     ) {
-        return matches!(concept, "EQ" | "CANONICAL_EQ" | "ORD");
+        return matches!(concept, "EQ" | "CANONICAL_EQ" | "ORD")
+            || concept == "SHOW" && builtin_show_routine(ty).is_some();
+    }
+    // `STRING`, and `OPTION[A]` and `LIST[A]` when `A` satisfies `SHOW` (Task H.6b).
+    if concept == "SHOW" && builtin_show_routine(ty).is_some() {
+        return match split_type_app(ty) {
+            ("OPTION" | "LIST", args) if args.len() == 1 => {
+                satisfies_concept(args[0], concept, param_bound, module)
+            }
+            _ => true,
+        };
     }
     if let Some(bound) = param_bound(ty) {
         return bound.is_some_and(|b| concept_closure(&b).iter().any(|c| c == concept));
@@ -8010,6 +8120,14 @@ impl<'a> ConceptWalk<'a> {
                 bound: bound.clone(),
                 arg: arg.to_string(),
             });
+            // A `SHOW` bound at `LIST[X]` is linked to `SHOW_LIST.of`, whose own bound is then
+            // used at `X` (Task H.6b).
+            if concept_closure(bound).iter().any(|c| c == "SHOW") {
+                let x = "_shown".to_string();
+                if let Some(call) = builtin_show_call(&Expr::Var(x.clone()), arg) {
+                    with_scoped_boogie_types(&[(x, arg.to_string())], || self.expr(&call));
+                }
+            }
             return;
         }
         let name = &owner.name;
@@ -8187,6 +8305,12 @@ impl<'a> ConceptWalk<'a> {
         let (m, ctx) = (self.m, self.ctx);
         match e {
             Expr::MethodCall(recv, rname, args) => {
+                // `x.show` on a built-in type is a call of its instance (Task H.6b).
+                if rname == "show" && args.is_empty() {
+                    if let Some(call) = builtin_show_call_in(recv, m, ctx) {
+                        return self.expr(&call);
+                    }
+                }
                 self.expr(recv);
                 args.iter().for_each(|a| self.expr(a));
                 self.note_call(recv, rname, args);
@@ -9319,6 +9443,9 @@ fn infer_gardel_type(e: &Expr, m: &ModuleDecl, ctx: &BoogiePreludeCtx) -> Option
                 }
             }
             None
+        }
+        Expr::MethodCall(recv, r, args) if r == "show" && args.is_empty() && builtin_show_call_in(recv, m, ctx).is_some() => {
+            Some("STRING".to_string())
         }
         Expr::MethodCall(recv, r, args) => {
             let arg_tys: Vec<Option<String>> =
@@ -16395,6 +16522,21 @@ fn emit_boogie_expr_with_strings(
             }
         }
         Expr::MethodCall(recv, mname, args) => {
+            // `x.show` on a built-in type is its instance's routine (Task H.6b).
+            if mname == "show" && args.is_empty() {
+                if let Some(call) =
+                    boogie_prelude_ctx().and_then(|ctx| builtin_show_call_in(recv, m, &ctx))
+                {
+                    return emit_boogie_expr_with_strings(
+                        &call,
+                        m,
+                        implicit_fields,
+                        revealed,
+                        fuel_var,
+                        strings,
+                    );
+                }
+            }
             if let Expr::Var(v) = &**recv {
                 if v == "LIST" {
                     match mname.as_str() {
@@ -17351,7 +17493,10 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("boogie_params.rs", include_str!("boogie_params.rs")),
     ("boogie_reserved.rs", include_str!("boogie_reserved.rs")),
     ("c11_typed.rs", include_str!("c11_typed.rs")),
+    ("check_log_cmd.rs", include_str!("check_log_cmd.rs")),
     ("compat.rs", include_str!("compat.rs")),
+    ("doc_cmd.rs", include_str!("doc_cmd.rs")),
+    ("fmt_cmd.rs", include_str!("fmt_cmd.rs")),
     ("host_files.rs", include_str!("host_files.rs")),
     ("main.rs", include_str!("main.rs")),
     ("manifest.rs", include_str!("manifest.rs")),
@@ -22895,11 +23040,23 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "mutate") {
         std::process::exit(mutate_cmd::run(&args[2..]));
     }
+    if args.get(1).is_some_and(|a| a == "check-log") {
+        std::process::exit(check_log_cmd::run(&args[2..]));
+    }
+    if args.get(1).is_some_and(|a| a == "doc") {
+        std::process::exit(doc_cmd::run(&args[2..]));
+    }
+    if args.get(1).is_some_and(|a| a == "fmt") {
+        std::process::exit(fmt_cmd::run(&args[2..]));
+    }
     if args.len() < 2 && !std::path::Path::new("Gardel.toml").is_file() {
         eprintln!(
             "Usage: gardelc <input.gdl ... | DIR | --project <DIR> | --stdlib> [--no-prelude] [--inspect [MODULE]] [--emit-stdlib [DIR]] [--json-diagnostics] [--fuel <N>] [--z3-seed <N>] [--z3-rlimit <N>] [--audit] [--strict] [--bounded-check] [--verify-deps] [--run] [--no-verify]"
         );
         eprintln!("       gardelc test [DIR] [--filter <NAME>]  verify, build and run each program of DIR/tests (§4.2)");
+        eprintln!("       gardelc check-log <LOG> <MODULE.routine> [--project <DIR>]  run a trace property of the package in DIR over an event log (§11.6)");
+        eprintln!("       gardelc doc [DIR] [--out <DIR>]  write a Markdown page for each module of the package, with its contracts, to DIR/build/doc");
+        eprintln!("       gardelc fmt [PATH ...] [--check]  give .gdl files the one style; --check lists those that differ from it");
         eprintln!("       gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--list]  change the package's code in small ways, and report the changes that neither its proofs nor its tests refuse (§4.2)");
         eprintln!(
             "  --no-verify  with --inspect: show the short forms after type checking, proving nothing"
@@ -24163,8 +24320,8 @@ end
     fn test_phase4_stdlib_package_verifies_all_modules() {
         let stdlib = parse_phase4_stdlib().expect("Phase 4 stdlib should parse");
         assert_eq!(stdlib.group, None);
-        assert_eq!(stdlib.concepts.len(), 3);
-        assert_eq!(stdlib.modules.len(), 37);
+        assert_eq!(stdlib.concepts.len(), 4);
+        assert_eq!(stdlib.modules.len(), 40);
         for m in &stdlib.modules {
             let mut diags = check_visibility_and_semantics(m);
             diags.extend(verify_module_phase3(
@@ -24708,7 +24865,7 @@ end
     #[test]
     fn test_plan3_multi_module_stdlib_pipeline() {
         let ast = parse_phase4_stdlib().expect("stdlib parses cleanly");
-        assert_eq!(ast.modules.len(), 37);
+        assert_eq!(ast.modules.len(), 40);
         let mut prog_env = ProgramEnv {
             modules: HashMap::new(),
             concepts: HashMap::new(),

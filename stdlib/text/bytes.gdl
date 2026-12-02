@@ -40,8 +40,8 @@ create {ANY}
             if bs.head >= 224 and bs.head <= 239 then
               if bs.length >= 3 then
                 (if bs.head = 224 then (bs.tail.head >= 160 and bs.tail.head <= 191)
-                 else if bs.head = 237 then (bs.tail.head >= 128 and bs.tail.head <= 159)
-                 else (bs.tail.head >= 128 and bs.tail.head <= 191) end end) and
+                else if bs.head = 237 then (bs.tail.head >= 128 and bs.tail.head <= 159)
+                else (bs.tail.head >= 128 and bs.tail.head <= 191) end end) and
                 (bs.tail.tail.head >= 128 and bs.tail.tail.head <= 191) and
                 valid_utf8(bs.tail.tail.tail)
               else
@@ -51,8 +51,8 @@ create {ANY}
               if bs.head >= 240 and bs.head <= 244 then
                 if bs.length >= 4 then
                   (if bs.head = 240 then (bs.tail.head >= 144 and bs.tail.head <= 191)
-                   else if bs.head = 244 then (bs.tail.head >= 128 and bs.tail.head <= 143)
-                   else (bs.tail.head >= 128 and bs.tail.head <= 191) end end) and
+                  else if bs.head = 244 then (bs.tail.head >= 128 and bs.tail.head <= 143)
+                  else (bs.tail.head >= 128 and bs.tail.head <= 191) end end) and
                   (bs.tail.tail.head >= 128 and bs.tail.tail.head <= 191) and
                   (bs.tail.tail.tail.head >= 128 and bs.tail.tail.tail.head <= 191) and
                   valid_utf8(bs.tail.tail.tail.tail)
@@ -205,8 +205,8 @@ create {NONE}
     require
       lead: b0 >= 224 and b0 <= 239
       cont1: if b0 = 224 then (b1 >= 160 and b1 <= 191)
-             else if b0 = 237 then (b1 >= 128 and b1 <= 159)
-             else (b1 >= 128 and b1 <= 191) end end
+      else if b0 = 237 then (b1 >= 128 and b1 <= 159)
+      else (b1 >= 128 and b1 <= 191) end end
       cont2: b2 >= 128 and b2 <= 191
       xs_valid: valid_utf8(xs)
     do
@@ -222,8 +222,8 @@ create {NONE}
     require
       lead: b0 >= 240 and b0 <= 244
       cont1: if b0 = 240 then (b1 >= 144 and b1 <= 191)
-             else if b0 = 244 then (b1 >= 128 and b1 <= 143)
-             else (b1 >= 128 and b1 <= 191) end end
+      else if b0 = 244 then (b1 >= 128 and b1 <= 143)
+      else (b1 >= 128 and b1 <= 191) end end
       cont2: b2 >= 128 and b2 <= 191
       cont3: b3 >= 128 and b3 <= 191
       xs_valid: valid_utf8(xs)
@@ -510,8 +510,8 @@ specify {ANY}
     require
       lead: b0 >= 224 and b0 <= 239
       cont1: if b0 = 224 then (b1 >= 160 and b1 <= 191)
-             else if b0 = 237 then (b1 >= 128 and b1 <= 159)
-             else (b1 >= 128 and b1 <= 191) end end
+      else if b0 = 237 then (b1 >= 128 and b1 <= 159)
+      else (b1 >= 128 and b1 <= 191) end end
       cont2: b2 >= 128 and b2 <= 191
       xs_valid: valid_utf8(xs)
     trigger
@@ -530,8 +530,8 @@ specify {ANY}
     require
       lead: b0 >= 240 and b0 <= 244
       cont1: if b0 = 240 then (b1 >= 144 and b1 <= 191)
-             else if b0 = 244 then (b1 >= 128 and b1 <= 143)
-             else (b1 >= 128 and b1 <= 191) end end
+      else if b0 = 244 then (b1 >= 128 and b1 <= 143)
+      else (b1 >= 128 and b1 <= 191) end end
       cont2: b2 >= 128 and b2 <= 191
       cont3: b3 >= 128 and b3 <= 191
       xs_valid: valid_utf8(xs)
@@ -957,7 +957,7 @@ feature {ANY}
     ensure
       found: Result.is_some implies
         (from <= Result.get and Result.get < Current.length and
-         LIST_OPS.at(Current.model, Result.get) = b)
+          LIST_OPS.at(Current.model, Result.get) = b)
       first: Result.is_some implies
         (forall k: NAT. (from <= k and k < Result.get) implies LIST_OPS.at(Current.model, k) != b)
       absent: not Result.is_some implies
@@ -987,8 +987,8 @@ feature {ANY}
     ensure
       found: Result.is_some implies
         (from <= Result.get and Result.get + other.length <= Current.length and
-         (forall k: NAT. k < other.length implies
-           LIST_OPS.at(Current.model, Result.get + k) = LIST_OPS.at(other.model, k)))
+          (forall k: NAT. k < other.length implies
+            LIST_OPS.at(Current.model, Result.get + k) = LIST_OPS.at(other.model, k)))
       first: Result.is_some implies
         (forall p: NAT. (from <= p and p < Result.get) implies not Current.matches_at(other, p, 0))
       absent: not Result.is_some implies

@@ -139,8 +139,8 @@ feature {ANY}
       end end
     ensure
       def: Result = (cmds.length = 0
-        or (cmds.length = 1 and (REST_COMMANDS.closes(cmds.head, c) or REST_COMMANDS.sends(cmds.head, c)))
-        or (cmds.length >= 2 and REST_COMMANDS.sends(cmds.head, c) and REST_COMMANDS.for_conn(cmds.tail, c)))
+          or (cmds.length = 1 and (REST_COMMANDS.closes(cmds.head, c) or REST_COMMANDS.sends(cmds.head, c)))
+          or (cmds.length >= 2 and REST_COMMANDS.sends(cmds.head, c) and REST_COMMANDS.for_conn(cmds.tail, c)))
     end
 
   -- How many answers `cmds` sends to `c`.
@@ -255,9 +255,9 @@ feature {ANY}
       end end end
     ensure
       def: Result = (cmds.length = 0
-        or (cmds.length >= 1 and REST_COMMANDS.sends(cmds.head, c) and REST_COMMANDS.for_conn_out(cmds.tail, c, cs))
-        or (cmds.length >= 1 and not REST_COMMANDS.sends(cmds.head, c) and REST_COMMANDS.closes(cmds.head, c) and cmds.length = 1)
-        or (cmds.length >= 1 and not REST_COMMANDS.sends(cmds.head, c) and not REST_COMMANDS.closes(cmds.head, c) and REST_COMMANDS.all_foreign(cmds, cs)))
+          or (cmds.length >= 1 and REST_COMMANDS.sends(cmds.head, c) and REST_COMMANDS.for_conn_out(cmds.tail, c, cs))
+          or (cmds.length >= 1 and not REST_COMMANDS.sends(cmds.head, c) and REST_COMMANDS.closes(cmds.head, c) and cmds.length = 1)
+          or (cmds.length >= 1 and not REST_COMMANDS.sends(cmds.head, c) and not REST_COMMANDS.closes(cmds.head, c) and REST_COMMANDS.all_foreign(cmds, cs)))
     end
 
   -- `cmd` is a `Log` line (Task H.2): it names no connection and sets no timer.
@@ -292,7 +292,7 @@ feature {ANY}
       end
     ensure
       def: Result = (REST_COMMANDS.for_conn_out(cmds, c, cs)
-        or (cmds.length >= 1 and REST_COMMANDS.logs(cmds.head) and REST_COMMANDS.for_conn_logged(cmds.tail, c, cs)))
+          or (cmds.length >= 1 and REST_COMMANDS.logs(cmds.head) and REST_COMMANDS.for_conn_logged(cmds.tail, c, cs)))
     end
 
   -- A line for each of `reqs`, in order, then `cmds`: the shape and the answers to `c` stay
@@ -345,8 +345,8 @@ feature {ANY}
       end end
     ensure
       def: Result = (cmds.length = 0
-        or (cmds.length >= 1 and REST_COMMANDS.foreign(cmds.head, cs) and REST_COMMANDS.for_wake(cmds.tail, cs))
-        or (cmds.length >= 1 and not REST_COMMANDS.foreign(cmds.head, cs) and REST_COMMANDS.one_answer(cmds)))
+          or (cmds.length >= 1 and REST_COMMANDS.foreign(cmds.head, cs) and REST_COMMANDS.for_wake(cmds.tail, cs))
+          or (cmds.length >= 1 and not REST_COMMANDS.foreign(cmds.head, cs) and REST_COMMANDS.one_answer(cmds)))
     end
 
   -- `own` and then `ans`, an answer or nothing.
@@ -391,7 +391,7 @@ feature {ANY}
       end end
     ensure
       def: Result = ((cmds.length = 1 and REST_COMMANDS.rearms(cmds.head))
-        or (cmds.length >= 2 and (REST_COMMANDS.closes_one(cmds.head) or REST_COMMANDS.sends_one(cmds.head)) and REST_COMMANDS.for_sweep(cmds.tail)))
+          or (cmds.length >= 2 and (REST_COMMANDS.closes_one(cmds.head) or REST_COMMANDS.sends_one(cmds.head)) and REST_COMMANDS.for_sweep(cmds.tail)))
     end
 
   -- The closes of `ids`, then `cmds`.

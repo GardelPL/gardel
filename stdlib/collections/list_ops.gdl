@@ -619,7 +619,7 @@ specify {ANY}
   law fold_map_fusion[A, B, C](xs: LIST[A], g: A -> B, f: (acc: C, b: B) -> C, init: C)
     ensure
       fused: LIST_OPS.fold_left(LIST_OPS.map(xs, g), f, init) =
-             LIST_OPS.fold_left(xs, fn(acc: C, x: A): C do f(acc, g(x)) end, init)
+        LIST_OPS.fold_left(xs, fn(acc: C, x: A): C do f(acc, g(x)) end, init)
     end
 
   -- B&W §3.3: two maps are one map of the composition.
@@ -718,10 +718,10 @@ specify {ANY}
       else
         let none: LIST[A] = LIST.empty
         xs.tail.prepend(xs.head) = xs and
-          snoc_fact(xs) and
-          append_fact(LIST_OPS.reverse(xs.tail), none.prepend(xs.head)) and
-          snoc_fact(none.prepend(xs.head)) and
-          reverse_reverse(xs.tail)
+        snoc_fact(xs) and
+        append_fact(LIST_OPS.reverse(xs.tail), none.prepend(xs.head)) and
+        snoc_fact(none.prepend(xs.head)) and
+        reverse_reverse(xs.tail)
       end
     ensure
       twice: LIST_OPS.reverse(LIST_OPS.reverse(xs)) = xs
@@ -755,8 +755,8 @@ specify {ANY}
         True
       else
         xs.tail.prepend(xs.head) = xs and
-          f(e, xs.head) = xs.head and
-          monoid_acc_fact(xs.tail, f, e, xs.head) and fold_duality_first(xs.tail, f, e)
+        f(e, xs.head) = xs.head and
+        monoid_acc_fact(xs.tail, f, e, xs.head) and fold_duality_first(xs.tail, f, e)
       end
     ensure
       agree: LIST_OPS.fold_right(xs, f, e) = LIST_OPS.fold_left(xs, f, e)
@@ -774,8 +774,8 @@ specify {ANY}
         True
       else
         xs.tail.prepend(xs.head) = xs and
-          f(xs.head, a) = g(a, xs.head) and
-          mixed_acc_fact(xs.tail, f, g, xs.head, a) and fold_duality_second(xs.tail, f, g, a)
+        f(xs.head, a) = g(a, xs.head) and
+        mixed_acc_fact(xs.tail, f, g, xs.head, a) and fold_duality_second(xs.tail, f, g, a)
       end
     ensure
       agree: LIST_OPS.fold_right(xs, f, a) = LIST_OPS.fold_left(xs, g, a)
@@ -793,9 +793,9 @@ specify {ANY}
       else
         let none: LIST[A] = LIST.empty
         xs.tail.prepend(xs.head) = xs and
-          snoc_fact(xs) and
-          g(LIST_OPS.fold_left(LIST_OPS.reverse(xs.tail), g, a), xs.head) = f(xs.head, LIST_OPS.fold_left(LIST_OPS.reverse(xs.tail), g, a)) and
-          fold_duality_third(xs.tail, f, g, a)
+        snoc_fact(xs) and
+        g(LIST_OPS.fold_left(LIST_OPS.reverse(xs.tail), g, a), xs.head) = f(xs.head, LIST_OPS.fold_left(LIST_OPS.reverse(xs.tail), g, a)) and
+        fold_duality_third(xs.tail, f, g, a)
       end
     ensure
       agree: LIST_OPS.fold_right(xs, f, a) = LIST_OPS.fold_left(LIST_OPS.reverse(xs), g, a)
@@ -850,7 +850,7 @@ specify {ANY}
         True
       else
         xs.tail.prepend(xs.head) = xs and unit(xs.head) = LIST.empty.prepend(xs.head) and
-          concat_map_right_identity(xs.tail, unit)
+        concat_map_right_identity(xs.tail, unit)
       end
     ensure
       right_id: LIST_OPS.concat_map(xs, unit) = xs
@@ -866,9 +866,9 @@ specify {ANY}
         True
       else
         xs.tail.prepend(xs.head) = xs and
-          h(xs.head) = LIST_OPS.concat_map(f(xs.head), g) and
-          concat_map_append_fact(f(xs.head), LIST_OPS.concat_map(xs.tail, f), g) and
-          concat_map_associative(xs.tail, f, g, h)
+        h(xs.head) = LIST_OPS.concat_map(f(xs.head), g) and
+        concat_map_append_fact(f(xs.head), LIST_OPS.concat_map(xs.tail, f), g) and
+        concat_map_associative(xs.tail, f, g, h)
       end
     ensure
       assoc: LIST_OPS.concat_map(LIST_OPS.concat_map(xs, f), g) = LIST_OPS.concat_map(xs, h)

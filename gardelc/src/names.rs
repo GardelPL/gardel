@@ -411,11 +411,14 @@ impl<'a> Walker<'a, '_> {
             Expr::Call(f, _) if !self.in_scope(f) => {
                 self.result_type(&module_self_type(self.module), f)
             }
-            Expr::MethodCall(recv, name, _) => {
+            Expr::MethodCall(recv, name, args) => {
                 let owner = match &**recv {
                     Expr::Var(v) if self.is_static_receiver(v) => v.clone(),
                     other => self.type_of(other)?,
                 };
+                if name == "show" && args.is_empty() && builtin_show_routine(&owner).is_some() {
+                    return Some("STRING".to_string());
+                }
                 self.result_type(&owner, name)
             }
             Expr::If(_, _, then_e, _, else_e) => {
@@ -1088,6 +1091,10 @@ impl<'a> Walker<'a, '_> {
         if let Some(t) = self.type_of(recv) {
             let owner = type_head(&t).to_string();
             if self.type_params.contains(&owner) {
+                return;
+            }
+            // `show` of a built-in type belongs to the prelude's instance (Task H.6b).
+            if name == "show" && argc == 0 && builtin_show_routine(&t).is_some() {
                 return;
             }
             let argc = self.universe.member(&owner, name).and_then(|m| m.arity).map(|_| argc);

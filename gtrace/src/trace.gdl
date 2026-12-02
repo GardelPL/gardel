@@ -1,0 +1,212 @@
+-- Properties of a recorded run, over the entries of its event log, and the pieces to write
+-- others with. A property is a routine `holds(log: LIST[LOG_ENTRY]): BOOL`, which
+-- `gardelc check-log` runs over a log. It says something of the run that was recorded, and of
+-- no other: this is a test, not a proof.
+functions TRACE
+
+feature {ANY}
+
+  -- Every `Send` on a connection comes before the program's `Close` of it and before its
+  -- `Closed`.
+  no_send_after_close(log: LIST[LOG_ENTRY]): BOOL
+    do
+      TRACE.sends_while_open(log, LIST.empty)
+    end
+
+  -- Every `Received` on a connection is followed by a `Send` on it before its `Closed`. A
+  -- request is what one `Received` brings; a protocol whose messages span reads, as HTTP's
+  -- do, says it with a property of its own.
+  every_request_answered(log: LIST[LOG_ENTRY]): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        True
+      else
+        match log.head.connection
+          case Some(c) then
+            if log.head.is_event("Received") and not TRACE.sent_before_closed(log.tail, c) then
+              False
+            else
+              TRACE.every_request_answered(log.tail)
+            end
+          case None then TRACE.every_request_answered(log.tail)
+        end
+      end
+    end
+
+  -- Every `Received` on a connection is followed by a `Send` on it within the next `n`
+  -- entries of the log.
+  answered_within(log: LIST[LOG_ENTRY], n: NAT): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        True
+      else
+        match log.head.connection
+          case Some(c) then
+            if log.head.is_event("Received") and not TRACE.sent_within(log.tail, c, n) then
+              False
+            else
+              TRACE.answered_within(log.tail, n)
+            end
+          case None then TRACE.answered_within(log.tail, n)
+        end
+      end
+    end
+
+  -- The connections the run made or accepted, in order.
+  connections(log: LIST[LOG_ENTRY]): LIST[NAT]
+    do
+      TRACE.connections_from(log, LIST.empty)
+    end
+
+  -- The bytes received on the connection `c`, in order.
+  received(log: LIST[LOG_ENTRY], c: NAT): BYTES
+    do
+      TRACE.joined(log, "Received", False, c, BYTES_BUILDER.empty)
+    end
+
+  -- The bytes the program sent on the connection `c`, in order.
+  sent(log: LIST[LOG_ENTRY], c: NAT): BYTES
+    do
+      TRACE.joined(log, "Send", True, c, BYTES_BUILDER.empty)
+    end
+
+  -- Whether the program closed the connection `c`, and sent nothing on it after.
+  closed_after_sends(log: LIST[LOG_ENTRY], c: NAT): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        False
+      else if log.head.command_on("Close", c) then
+        TRACE.sends_none(log.tail, c) or TRACE.closed_after_sends(log.tail, c)
+      else
+        TRACE.closed_after_sends(log.tail, c)
+      end end
+    end
+
+  -- Whether `log` has no `Send` on the connection `c`.
+  sends_none(log: LIST[LOG_ENTRY], c: NAT): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        True
+      else if log.head.command_on("Send", c) then
+        False
+      else
+        TRACE.sends_none(log.tail, c)
+      end end
+    end
+
+  -- Whether `xs` holds `x`.
+  has(xs: LIST[NAT], x: NAT): BOOL
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        False
+      else if xs.head = x then
+        True
+      else
+        TRACE.has(xs.tail, x)
+      end end
+    end
+
+feature {NONE}
+
+  -- `no_send_after_close` of `log`, after a part of the log in which the connections
+  -- `closed` were closed.
+  sends_while_open(log: LIST[LOG_ENTRY], closed: LIST[NAT]): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        True
+      else
+        let e = log.head
+        match e.connection
+          case Some(c) then
+            if e.is_command("Send") and TRACE.has(closed, c) then
+              False
+            else if e.is_command("Close") or e.is_event("Closed") then
+              TRACE.sends_while_open(log.tail, closed.prepend(c))
+            else
+              TRACE.sends_while_open(log.tail, closed)
+            end end
+          case None then TRACE.sends_while_open(log.tail, closed)
+        end
+      end
+    end
+
+  -- Whether `log` has a `Send` on `c` before any `Closed` of it.
+  sent_before_closed(log: LIST[LOG_ENTRY], c: NAT): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        False
+      else if log.head.command_on("Send", c) then
+        True
+      else if log.head.event_on("Closed", c) then
+        False
+      else
+        TRACE.sent_before_closed(log.tail, c)
+      end end end
+    end
+
+  -- Whether one of the first `n` entries of `log` is a `Send` on `c`.
+  sent_within(log: LIST[LOG_ENTRY], c: NAT, n: NAT): BOOL
+    variant
+      log.length
+    do
+      if log.length = 0 or n = 0 then
+        False
+      else if log.head.command_on("Send", c) then
+        True
+      else
+        TRACE.sent_within(log.tail, c, n - 1)
+      end end
+    end
+
+  -- The connections of `log` in order, after `done`, which holds those before in reverse.
+  connections_from(log: LIST[LOG_ENTRY], done: LIST[NAT]): LIST[NAT]
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        LIST_OPS.reverse(done)
+      else if log.head.is_event("Accepted") or log.head.is_event("Connected") then
+        match log.head.connection
+          case Some(c) then TRACE.connections_from(log.tail, done.prepend(c))
+          case None then TRACE.connections_from(log.tail, done)
+        end
+      else
+        TRACE.connections_from(log.tail, done)
+      end end
+    end
+
+  -- The bytes of the events (or, when `command`, the commands) named `n` on the connection
+  -- `c`, in order, after `out`. Their data is their second field.
+  joined(log: LIST[LOG_ENTRY], n: STRING, command: BOOL, c: NAT, out: BYTES_BUILDER): BYTES
+    variant
+      log.length
+    do
+      if log.length = 0 then
+        out.to_bytes
+      else
+        let e = log.head
+        let mine = if command then e.command_on(n, c) else e.event_on(n, c) end
+        let data = e.field(1)
+        if mine and out.length <= 18446744073709551615 - data.length then
+          TRACE.joined(log.tail, n, command, c, out.add(data))
+        else
+          TRACE.joined(log.tail, n, command, c, out)
+        end
+      end
+    end
+
+end

@@ -51,7 +51,7 @@ feature {ANY}
   -- starting at column `start` and ending with `gap` unchanged cells; it is empty when no run
   -- is open.
   scan(olds: LIST[CELL], news: LIST[CELL], y: NAT, i: NAT, w: NAT, h: NAT,
-       start: NAT, run: LIST[CELL], gap: NAT, acc: LIST[SCREEN_WRITE]): LIST[SCREEN_WRITE]
+      start: NAT, run: LIST[CELL], gap: NAT, acc: LIST[SCREEN_WRITE]): LIST[SCREEN_WRITE]
     require
       row: y < h
       column: i <= w
