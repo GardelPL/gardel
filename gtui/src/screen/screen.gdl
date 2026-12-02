@@ -71,10 +71,10 @@ create {ANY}
       if cells.length = 0 then
         row
       else
-      let before = SCREEN.mend_last(LIST_CUT.take(row, x))
-      let pad = if row.length < x then LIST_CUT.repeat(CELL.blank, x - row.length, LIST.empty) else LIST.empty end
-      let after = SCREEN.mend_first(LIST_CUT.drop(row, x + cells.length))
-      before.append(pad).append(SCREEN.mend_last(SCREEN.mend_first(cells))).append(after)
+        let before = SCREEN.mend_last(LIST_CUT.take(row, x))
+        let pad = if row.length < x then LIST_CUT.repeat(CELL.blank, x - row.length, LIST.empty) else LIST.empty end
+        let after = SCREEN.mend_first(LIST_CUT.drop(row, x + cells.length))
+        before.append(pad).append(SCREEN.mend_last(SCREEN.mend_first(cells))).append(after)
       end
     end
 

@@ -294,7 +294,7 @@ feature {ANY}
   writing_now: BOOL
     do
       Current.writing and Current.keys_at.current = 1 and Current.views.selected = MODULE_VIEWS.text_view and
-        Current.source.editable and Current.reading = 0
+      Current.source.editable and Current.reading = 0
     end
 
   -- Whether the terminal's cursor shows where typing goes in Text.
@@ -608,11 +608,11 @@ feature {ANY}
             case Enter then
               let line = TABLON_STATE.input_line(Current.run_input.text)
               Next({ Current with run_input = INPUT_LINE.empty, run_log = Current.run_log.fed(line) },
-                   LIST.empty.prepend(WriteProcess(p, line)))
+                LIST.empty.prepend(WriteProcess(p, line)))
             case Ctrl(c) then
               if c = 'd' then
                 Next({ Current with typing = False, run_log = Current.run_log.with_line("(the input is ended)") },
-                     LIST.empty.prepend(CloseInput(p)))
+                  LIST.empty.prepend(CloseInput(p)))
               else Current.on_ctrl(c)
               end
             case Escape then TUI_NEXT.next({ Current with typing = False })
@@ -838,9 +838,9 @@ feature {ANY}
       let n = if Current.reads < 1000000 then Current.reads + 1 else 1 end
       let tag = 1000 + n
       Next({ Current with source_file = rel, reading = tag, reads = n, go_to = line, go_mark = mark,
-               source = OPEN_FILE.note(rel, LIST.empty.prepend(GLYPHS.join("Reading ", TABLON_STATE.shown_path(rel)))),
-               writing = False, mark_line = None },
-           LIST.empty.prepend(ReadFile(tag, TABLON_STATE.under(Current.project, rel))))
+        source = OPEN_FILE.note(rel, LIST.empty.prepend(GLYPHS.join("Reading ", TABLON_STATE.shown_path(rel)))),
+        writing = False, mark_line = None },
+        LIST.empty.prepend(ReadFile(tag, TABLON_STATE.under(Current.project, rel))))
     end
 
   -- The source shown from line `line`, which is marked when `mark` is set.
@@ -864,7 +864,7 @@ feature {ANY}
             got.at_line(Current.go_to, Current.go_mark)
           case Error(_) then
             let failed = { Current with source = OPEN_FILE.note(Current.source_file, LIST.empty.prepend("The file could not be read.")),
-                             reading = 0 }
+              reading = 0 }
             failed.logged(GLYPHS.join("Could not read ", Current.source_file))
         end
       else
@@ -892,8 +892,8 @@ feature {ANY}
               let more = FILE_TREE.dirs_of(dir, sorted)
               let first = if Current.dirs_asked.length < 800 then 100 + Current.dirs_asked.length else 900 end
               Next({ Current with file_tree = Current.file_tree.with_nodes(grown, rows), file_entries = entries,
-                       dirs_asked = Current.dirs_asked.append(more) },
-                   TABLON_STATE.listings(Current.project, more, first))
+                dirs_asked = Current.dirs_asked.append(more) },
+                TABLON_STATE.listings(Current.project, more, first))
             else
               TUI_NEXT.next(Current)
             end
@@ -1070,14 +1070,14 @@ feature {ANY}
       let shown = GLYPHS.join(GLYPHS.join("$ ", exe), if Current.run_words.length = 0 then "" else GLYPHS.join(" ", WORDS.joined(Current.run_words)) end)
       if reactive then
         Next({ Current with runner = PROC_SLOT.asked, attached_run = True, run_next = False, typing = False,
-                 run_log = STREAM_LINES.empty.with_line(GLYPHS.join(shown, "  (attached: it has the terminal)")),
-                 low_tabs = Current.low_tabs.choose(3) },
-             LIST.empty.prepend(RunAttached(5, path, Current.run_words, Current.project)))
+          run_log = STREAM_LINES.empty.with_line(GLYPHS.join(shown, "  (attached: it has the terminal)")),
+          low_tabs = Current.low_tabs.choose(3) },
+          LIST.empty.prepend(RunAttached(5, path, Current.run_words, Current.project)))
       else
         Next({ Current with runner = PROC_SLOT.asked, attached_run = False, run_next = False, typing = True,
-                 run_log = STREAM_LINES.empty.with_line(shown), run_input = INPUT_LINE.empty,
-                 keys_at = Current.keys_at.moved_to(2), low_tabs = Current.low_tabs.choose(3) },
-             LIST.empty.prepend(RunProcess(4, path, Current.run_words, Current.project)))
+          run_log = STREAM_LINES.empty.with_line(shown), run_input = INPUT_LINE.empty,
+          keys_at = Current.keys_at.moved_to(2), low_tabs = Current.low_tabs.choose(3) },
+          LIST.empty.prepend(RunProcess(4, path, Current.run_words, Current.project)))
       end
     end
 
@@ -1170,7 +1170,7 @@ feature {ANY}
         else
           let again = { Current with inspection = PROC_SLOT.asked, verifying = False }
           Next(again.logged("Inspecting again."),
-               LIST.empty.prepend(RunProcess(1, Current.compiler, TABLON_STATE.inspect_args, Current.project)))
+            LIST.empty.prepend(RunProcess(1, Current.compiler, TABLON_STATE.inspect_args, Current.project)))
         end end
       else if name.equals("build") or name.equals("run") then
         if Current.builder.running then
@@ -1180,8 +1180,8 @@ feature {ANY}
         else
           let words = if name.equals("run") then WORDS.of(args) else LIST.empty end
           Next({ Current with builder = PROC_SLOT.asked, run_next = name.equals("run"), run_words = words,
-                   build_log = STREAM_LINES.empty.with_line("Building the project."), low_tabs = Current.low_tabs.choose(2) },
-               LIST.empty.prepend(RunProcess(3, Current.compiler, TABLON_STATE.build_args, Current.project)))
+            build_log = STREAM_LINES.empty.with_line("Building the project."), low_tabs = Current.low_tabs.choose(2) },
+            LIST.empty.prepend(RunProcess(3, Current.compiler, TABLON_STATE.build_args, Current.project)))
         end end
       else if name.equals("stop") then
         Current.stopped
@@ -1195,7 +1195,7 @@ feature {ANY}
           TUI_NEXT.next(Current.logged("No editor; give its command as /edit EDITOR."))
         else
           Next({ Current with editor = editor, editing = True },
-               LIST.empty.prepend(RunAttached(6, editor.head, editor.tail.append(LIST.empty.prepend(Current.source_file)), Current.project)))
+            LIST.empty.prepend(RunAttached(6, editor.head, editor.tail.append(LIST.empty.prepend(Current.source_file)), Current.project)))
         end end end
       else if name.equals("new") then
         let words = WORDS.of(args)
@@ -1207,7 +1207,7 @@ feature {ANY}
         else
           let rel = NEW_MODULE.file_of(cs)
           Next({ Current with making = rel, made_text = NEW_MODULE.text_of(cs) },
-               LIST.empty.prepend(ReadFile(7, TABLON_STATE.under(Current.project, rel))))
+            LIST.empty.prepend(ReadFile(7, TABLON_STATE.under(Current.project, rel))))
         end end
       else
         TUI_NEXT.next(Current.logged(GLYPHS.join("Unknown command ", name)))
@@ -1223,7 +1223,7 @@ feature {ANY}
         TUI_NEXT.next(Current.logged("A save is being written already."))
       else
         Next({ Current with saving = Current.source.path, saving_at = Current.source.area.version },
-             LIST.empty.prepend(WriteFile(9, TABLON_STATE.under(Current.project, Current.source.path), Current.source.bytes)))
+          LIST.empty.prepend(WriteFile(9, TABLON_STATE.under(Current.project, Current.source.path), Current.source.bytes)))
       end end
     end
 
@@ -1320,7 +1320,7 @@ feature {ANY}
                   Next(s, cmds)
                 else
                   Next({ s with inspection = PROC_SLOT.asked, verifying = False },
-                       cmds.prepend(RunProcess(1, s.compiler, TABLON_STATE.inspect_args, s.project)))
+                    cmds.prepend(RunProcess(1, s.compiler, TABLON_STATE.inspect_args, s.project)))
                 end
               case Quit(c, cmds) then Quit(c, cmds)
             end

@@ -251,4 +251,3 @@ invariant
   no_zero_high_limb: normalized(limbs)
 
 end
-

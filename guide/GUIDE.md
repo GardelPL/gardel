@@ -99,6 +99,7 @@ This guide is written for two audiences:
   - [A Package for JSON: `gjson`](#a-package-for-json-gjson)
   - [Testing a Package: `gardelc test` and `gtest`](#testing-a-package-gardelc-test-and-gtest)
   - [Mutating a Package: `gardelc mutate`](#mutating-a-package-gardelc-mutate)
+  - [Formatting and Documenting a Package: `gardelc fmt` and `gardelc doc`](#formatting-and-documenting-a-package-gardelc-fmt-and-gardelc-doc)
   - [Checking a New Version](#checking-a-new-version)
   - [Name Resolution](#name-resolution)
   - [The Standard Library Sources (`stdlib/`)](#the-standard-library-sources-stdlib)
@@ -2637,6 +2638,59 @@ Each mutant is made in a private copy, verified with `--strict`, its own module 
 - `--jobs N` tries `N` at a time. A mutant can keep the solver busy for long: `--time-limit SECS` stops the verifier on one after that time (1800 when it is not given). A mutant the solver gives up on is refused, as any module it gives up on is, but it was not shown to be wrong, so it is counted apart, as "not proven".
 - A survivor is an invitation to state or to test more. One that means the same as the original goes in `Gardel.mutants`, beside the manifest: one a line, as the report writes it, with the reason above it as a `--` comment. It is not tried again. A line that fits no mutant any more is reported.
 
+### Formatting and Documenting a Package: `gardelc fmt` and `gardelc doc`
+
+Gardel has one style, with no options, and `gardelc fmt` puts files into it:
+
+```text
+$ gardelc fmt src
+3 of 12 files formatted
+$ gardelc fmt --check .
+0 of 12 files not formatted
+```
+
+Each path is a file or a directory, whose `.gdl` files are found as a project's are (default `.`). `--check` changes nothing: it lists the files that are not formatted and exits with 1 if there are any, for a CI step.
+
+The formatter changes only space. It keeps every token and every line break, so you decide where a long line breaks, and it sets the indentation of each line, the spaces between tokens, the blank lines (at most one in a row) and the column of comments after code. It checks that the formatted file has the same tokens on the same lines before it writes it, so it cannot change what a file means; a file that does not parse is reported and left as it is. The style is the one this guide's examples are written in; spec §4.2.5 states it in full:
+
+```gardel
+-- Comments above code take its indentation.
+module COUNTER
+
+representation {ANY}
+  n: NAT
+
+create {ANY}
+
+  zero: COUNTER
+    do
+      { n = 0 }
+    ensure
+      is_zero: Result.n = 0
+    end
+
+feature {ANY}
+
+  bumped: COUNTER
+    require
+      room: Current.n < 100
+    do
+      let next = if Current.n = 99 then
+          99
+        else
+          Current.n + 1
+        end
+      { n = next }
+    ensure
+      more: Current.n < 99 implies
+        Result.n = Current.n + 1
+    end
+
+end
+```
+
+`gardelc doc DIR` writes a Markdown page for each module and concept of the package in `DIR`, to `DIR/build/doc` (or `--out DIR`), and a front page, `index.md`, that lists them with the first sentence of each module's comment. A module's page is what a client sees of it, its contract-only interface: the signature, `require` and `ensure` of each routine it exports, its laws and invariant, and the comment written just above each. Private routines, bodies, and the clauses that mention what a client cannot see are left out. The front page also lists every `assume` of the package, which its proofs take as true without proof.
+
 ### Checking a New Version
 
 Before releasing a package, compare it with the version your clients use:
@@ -2850,6 +2904,12 @@ gardelc test [DIR] [--filter <NAME>]
 # Change the package's code in small ways, and report the changes that neither its proofs
 # nor its tests refuse
 gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--time-limit <SECS>] [--list]
+
+# Give .gdl files the one style; with --check, change nothing and list the files not in it
+gardelc fmt [PATH ...] [--check]
+
+# Write a Markdown page for each module of the package, with its contracts, to DIR/build/doc
+gardelc doc [DIR] [--out <DIR>]
 
 # Check MODULE first, and stop at the first module with an error
 gardelc <file.gdl> --fail-fast <MODULE>

@@ -142,9 +142,9 @@ create {ANY}
       else
         let n = t.code_point_count
         let path_end = match t.find_char('?', 1)
-            case Some(k) then k
-            case None then n
-          end
+          case Some(k) then k
+          case None then n
+        end
         let path = t.slice(1, path_end)
         if path.count_char('/', 0) >= 16 then
           Error(TooManySegments)

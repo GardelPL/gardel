@@ -39,7 +39,7 @@ feature {ANY}
     end
 
   -- A line after the last.
-  with(text: STRING, line: NAT, target: STRING): VIEW_LINES
+  with (text: STRING, line: NAT, target: STRING): VIEW_LINES
     do
       { shown = Current.shown.append(LIST.empty.prepend(text)), spots = Current.spots.append(LIST.empty.prepend(line)),
         to = Current.to.append(LIST.empty.prepend(target)) }

@@ -93,10 +93,10 @@ feature {ANY}
   is_keyword(w: STRING): BOOL
     do
       w.equals("module") or w.equals("functions") or w.equals("feature") or w.equals("create") or
-        w.equals("representation") or w.equals("invariant") or w.equals("require") or
-        w.equals("ensure") or w.equals("do") or w.equals("end") or w.equals("if") or
-        w.equals("then") or w.equals("else") or w.equals("let") or w.equals("match") or
-        w.equals("case") or w.equals("variant") or w.equals("specify") or w.equals("law")
+      w.equals("representation") or w.equals("invariant") or w.equals("require") or
+      w.equals("ensure") or w.equals("do") or w.equals("end") or w.equals("if") or
+      w.equals("then") or w.equals("else") or w.equals("let") or w.equals("match") or
+      w.equals("case") or w.equals("variant") or w.equals("specify") or w.equals("law")
     end
 
 end

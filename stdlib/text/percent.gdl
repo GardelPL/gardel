@@ -47,7 +47,7 @@ create {ANY}
   unreserved(x: U64): BOOL
     do
       (x >= 65 and x <= 90) or (x >= 97 and x <= 122) or (x >= 48 and x <= 57) or
-        x = 45 or x = 46 or x = 95 or x = 126
+      x = 45 or x = 46 or x = 95 or x = 126
     end
 
   -- The uppercase hex digit of `v`.
@@ -143,8 +143,8 @@ create {ANY}
             PERCENT.escape(xs.head).append(PERCENT.escaped(xs.tail)) = PERCENT.escaped(xs.tail).prepend(xs.head)
           coded: not PERCENT.unreserved(xs.head) implies
             PERCENT.escape(xs.head).append(PERCENT.escaped(xs.tail)) =
-              PERCENT.escaped(xs.tail).prepend(PERCENT.upper_digit(xs.head % 16))
-                .prepend(PERCENT.upper_digit(xs.head / 16 % 16)).prepend(37)
+            PERCENT.escaped(xs.tail).prepend(PERCENT.upper_digit(xs.head % 16))
+            .prepend(PERCENT.upper_digit(xs.head / 16 % 16)).prepend(37)
         end
         if PERCENT.unreserved(xs.head) then
           PERCENT.escapes_read(xs.tail, offset + 1)

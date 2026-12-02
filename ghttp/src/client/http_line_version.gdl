@@ -18,7 +18,7 @@ specify {ANY}
         buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10))
     ensure
       reads: match HTTP_HEAD_PARSER.version_of(
-          buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10))
+        buf.slice(m.to_string.byte_length + 2 + t.byte_length, m.to_string.byte_length + t.byte_length + 10))
         case Ok(x) then x = v
         case Error(_) then False
       end

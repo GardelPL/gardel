@@ -1,7 +1,7 @@
 # Phase H: Library Essentials
 
 **Date:** November 12, 2026
-**Status:** In progress. Done (2026-11-16 to 2026-12-02): H.0a to H.0e, H.1 to H.7, H.6b, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.8, H.15 and H.17 to H.20. Decisions 1 to 6, 10, 13 and 15 are taken.
+**Status:** In progress. Done (2026-11-16 to 2026-12-02): H.0a to H.0e, H.1 to H.7, H.6b, H.9, H.10, H.11, H.12, H.13, H.14, H.16, H.18, H.21, H.22 and H.22b, but for `HASH_MAP` (H.4) and `HASH` (H.12). H.7 closed 2026-11-30 with `ghttp`'s header fields and a shared quoted-string reader deferred, and `gjson` not moved. Not started: H.8, H.15, H.17, H.19 and H.20. Decisions 1 to 6, 10, 11, 13 and 15 are taken.
 **Follows:** [Phase F](verified_libraries.md) (verified libraries) and [Phase G](../ffi/ffi_plan.md) (foreign interfaces).
 
 ---
@@ -169,7 +169,7 @@ flowchart TD
 8. **Math functions: per platform or bundled.** Proposed: one bundled implementation, linked as a pure foreign routine, so `sin(x)` is the same bits everywhere, as §3 of the spec requires of `F64`.
 9. **Where TLS lives.** Proposed: in the host, as `ListenTls` and `ConnectTls`, so a program sees plain bytes and the same `Received` and `Send`. In Gardel code it would need a native command per record, and the keys would pass through the event log.
 10. **Test discovery.** Proposed: a package's `tests/` directory is a client package, as `ghttp/tests` and `gjson/tests` already are, and `gardelc test` runs each `program` in it.
-11. **Formatter style.** Proposed: one style, no options.
+11. **Formatter style.** Proposed: one style, no options. Taken as proposed (H.18, 2026-12-02); the style is spec §4.2.5.
 12. **Trace property language.** Proposed: a pure Gardel routine over a list of log entries, so no new language is needed.
 13. **Derived instances for enumerations (H.0c).** Proposed: a sum whose variants all have no fields may write `satisfies CANONICAL_EQ` or `satisfies ORD` with no method bodies, and the compiler supplies them, ordered by declaration as in B&W §8.1. No new syntax. A sum with fields still writes its own.
 14. **`LIST_OPS` calling style.** `LIST` uses `LIST_OPS.map(xs, f)`, while `SEQ`, `OPTION` and `RESULT` use `s.map(f)`. Proposed: keep both, since `LIST` is also the ghost model, but give every law the same name on every type (`map_fusion`, `filter_append`, ...), as there is no functor concept to share them.
@@ -1064,11 +1064,21 @@ Client: `todo_api` on SQLite (G.6b). Needs H.7 and P6.
 
 Client: every contributor and every reader of a package. Needs H.13 and P7.
 
-- [ ] `gardelc fmt`: one style (decision 11). It needs comments kept by the parser, which drops them today. `--check` for CI.
-- [ ] Proven by test: formatting twice gives the same text, and the formatted file parses to the same tree.
-- [ ] `gardelc doc`: a page per module from its contract-only interface (E.2), with each routine's `require` and `ensure`, its laws, and the first comment above it. Hidden clauses are left out, as a client does not see them.
-- [ ] The trust report (G.7) and the list of `assume`s (`--audit`) on the package's front page.
+**Status:** ✅ Completed (2026-12-02), but for the trust report, which waits for G.7. Decision 11 taken as proposed: one style, no options.
+
+- [x] `gardelc fmt`: one style (decision 11). It needs comments kept by the parser, which drops them today. `--check` for CI.
+- [x] Proven by test: formatting twice gives the same text, and the formatted file parses to the same tree.
+- [x] `gardelc doc`: a page per module from its contract-only interface (E.2), with each routine's `require` and `ensure`, its laws, and the first comment above it. Hidden clauses are left out, as a client does not see them.
+- [ ] The trust report (G.7) and the list of `assume`s (`--audit`) on the package's front page. The `assume`s are there; G.7 does not exist yet, and the front page says so.
 - Acceptance: the stdlib and every package are formatted with no change in any generated `.bpl` or `.c` file. `gardelc doc` on `grest` gives a page for each exported module.
+
+**Design.** The formatter does not rebuild the text from the tree. It keeps every token and every line break, and computes again only the indentation of each line, the spaces between tokens, the blank lines (at most one in a row, none at the start or the end) and the column of comments after code. So the parser did not have to keep comments: they are read from the text, between the spans of the tokens. As the main path parses tokens with no lines, the tree, and so the `.bpl` and the `.c`, depend only on the tokens, which do not change. Before it writes, the formatter lexes its own output again and requires the same tokens and the same line breaks; if not, it reports an error and leaves the file as it was. A file that does not lex or parse is refused. CRLF, a BOM and a missing last newline are handled. The style, in spec §4.2.5: sections at column 0, routines at 2, clauses at 4, their contents at 6; the body of `if`, `match`, `fn`, `with IO`, `check` and `assume` one level deeper, `case` lines at the `match`'s level plus 2; a bracket left open and a line that goes on from the one before one level deeper; trailing comments on neighbouring lines at the same indentation lined up. `gardelc doc` writes Markdown, one page per module and concept, from `contract_only_module`, so it shows what a client sees: no hidden clause, private routine or representation. The comment above a routine, read from the text, is its description. Programs get no page. `index.md` lists the modules, each with the first sentence of its comment, and the package's `assume`s with their files and lines.
+
+**Results.** Over the 388 `.gdl` files of the repository, 92 change, by about 835 lines, 479 of them in `gtui`'s `char_width.gdl`, whose table of comments is lined up. Some were wrong: two variant lines of `EVENT` at column 0, a `match` under `else` in `tui.gdl` at the `else`'s level. A second run changes nothing. The 82 files of the stdlib, the examples, the benchmarks, Tablon and the packages were formatted; every project was then built before and after (the stdlib, 8 examples and 30 projects, test projects among them), and every `.bpl` and `.c` is byte for byte the same, with no error. `gardelc doc` runs on every package: `grest` gets 18 pages, `ghttp` 74, `gtui` 36. No package has an `assume`.
+
+**Tests.** `fmt_cmd.rs`: seven unit tests, one of which formats every `.gdl` in the repository twice, and a copy with its indentation and spaces taken away, and requires one text and the same tree. `gardelc/tests/fmt_doc.rs`: the repository is formatted (`--check` over every directory above); `fmt` rewrites a file, `--check` reports it, and a file that does not parse is left as it was; `doc` shows a module's contracts and laws without its hidden clause, private routine or representation, and lists an `assume`; `grest` gets a page for each module.
+
+**Limits.** Lines are never split or joined, so a long line stays long. `then` in `case` arms is not lined up (that would change 2,180 lines, against 1,598 now). The fixtures under `gardelc/tests` are not formatted, as tests compare their text and lines. `doc` writes Markdown only, and the trust report waits for G.7.
 
 #### Task H.19: A Language Server
 

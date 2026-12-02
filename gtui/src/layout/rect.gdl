@@ -107,8 +107,8 @@ feature {ANY}
   inside(outer: RECT): BOOL
     do
       outer.left <= Current.left and outer.top <= Current.top and
-        Current.left + Current.wide <= outer.left + outer.wide and
-        Current.top + Current.high <= outer.top + outer.high
+      Current.left + Current.wide <= outer.left + outer.wide and
+      Current.top + Current.high <= outer.top + outer.high
     ensure
       def: Result = (outer.x <= Current.x and outer.y <= Current.y and
         Current.right <= outer.right and Current.bottom <= outer.bottom)
@@ -118,7 +118,7 @@ feature {ANY}
   disjoint(other: RECT): BOOL
     do
       Current.left + Current.wide <= other.left or other.left + other.wide <= Current.left or
-        Current.top + Current.high <= other.top or other.top + other.high <= Current.top
+      Current.top + Current.high <= other.top or other.top + other.high <= Current.top
     ensure
       def: Result = (Current.right <= other.x or other.right <= Current.x or
         Current.bottom <= other.y or other.bottom <= Current.y)

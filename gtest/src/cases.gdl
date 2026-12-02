@@ -96,7 +96,7 @@ feature {ANY}
   -- `rs` with the result of line `n` before it: `run` of its input against what follows
   -- ` => `, read with `text`. A blank line or a comment adds nothing, and a line with no
   -- ` => ` fails.
-  check(rs: LIST[TEST_RESULT], n: NAT, line: STRING, run: STRING -> STRING): LIST[TEST_RESULT]
+  check (rs: LIST[TEST_RESULT], n: NAT, line: STRING, run: STRING -> STRING): LIST[TEST_RESULT]
     do
       match CASES.read(line)
         case Blank then

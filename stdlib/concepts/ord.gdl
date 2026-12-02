@@ -28,4 +28,3 @@ concept ORD refines EQ
     end
 
 end
-

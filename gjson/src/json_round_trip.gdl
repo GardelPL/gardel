@@ -144,7 +144,6 @@ feature {ANY}
       octets: JSON_BYTES.octets(t)
     end
 
-
   -- Reading: the reader finds in each scalar's text the scalar, and what follows it.
 
   -- `word` and then `rest`: what follows `word` is `rest`.
@@ -348,7 +347,6 @@ feature {ANY}
       read: JSON_READER.value(JSON_WIRE.scalar_wire(JString(t), rest), d) = Ok(JSON_STEP.make(JString(t), rest, 0))
     end
 
-
   -- Numbers. The grammar takes a literal's bytes one by one, and stops at what follows it.
   scan_number(t: LIST[U64], rest: LIST[U64], s: NAT, racc: LIST[U64]): BOOL
     require
@@ -429,7 +427,6 @@ feature {ANY}
       holds: Result
       read: JSON_READER.value(t.append(rest), d) = Ok(JSON_STEP.make(JSON_CELL.number_cell(t), rest, 0))
     end
-
 
   -- Integers: their digits, with `-` before a negative one, are a number literal that
   -- reads back as the integer.
@@ -656,7 +653,6 @@ feature {ANY}
       read: JSON_READER.value(JSON_WIRE.int_wire(i, rest), d) = Ok(JSON_STEP.make(JInt(i), rest, 0))
     end
 
-
   -- The whole of stage 1.
 
   -- A string's escaped text is at least as long as the text.
@@ -708,7 +704,7 @@ feature {ANY}
             let w4 = w3.prepend(97)
             octets_prepend(101, ys) and octets_prepend(115, w1) and octets_prepend(108, w2) and
             octets_prepend(97, w3) and octets_prepend(102, w4)
-        end
+          end
         case JInt(whole) then
           check
             split: int_split(whole, ys)
@@ -828,7 +824,6 @@ feature {ANY}
       read: JSON_READER.document(JSON_WRITER.write(c), 64) = Ok(JSON_STEP.make(c, LIST.empty, 0))
       octets: JSON_BYTES.octets(JSON_WRITER.write(c))
     end
-
 
   -- Bounds on the length of a scalar's text, for the builders of `JSON`.
 

@@ -28,6 +28,6 @@ specify {ANY}
       if es.length = 0 then True else not TOML_ENTRIES.has(es.tail, es.head.key) and TOML_ENTRIES.distinct(es.tail) end
     end
 
-  -- No two tables of `ts` have one name.
+-- No two tables of `ts` have one name.
 
 end

@@ -318,7 +318,7 @@ feature {ANY}
     end
 
   -- The check named `name`: the server that starts with `st` does `expected` over `script`.
-  check(name: STRING, cs: LIST[CONN_ID], st: STEP[REST_SERVER[NAT]], script: STRING, expected: STRING): TEST_RESULT
+  check (name: STRING, cs: LIST[CONN_ID], st: STEP[REST_SERVER[NAT]], script: STRING, expected: STRING): TEST_RESULT
     do
       match GREST_SCRIPT.events(GREST_SCRIPT.words(script), cs)
         case Error(w) then Fail(name, GREST_TEXT.join("not an event: ", w))

@@ -80,7 +80,7 @@ create {ANY}
       end
     ensure
       def: Result = (if n < 10 then LIST.singleton(SHOW_TEXT.digit(n))
-        else SHOW_TEXT.decimal(n / 10).append(LIST.singleton(SHOW_TEXT.digit(n % 10))) end)
+      else SHOW_TEXT.decimal(n / 10).append(LIST.singleton(SHOW_TEXT.digit(n % 10))) end)
       count: Result.length = NUMBER_TEXT.digit_count(n)
     end
 
@@ -113,13 +113,13 @@ create {ANY}
       end end end end end end
     ensure
       def: Result = (if c = q or c = '\\' then LIST.singleton(c).prepend('\\')
-        else if c = '\n' then LIST.singleton('n').prepend('\\')
-        else if c = '\r' then LIST.singleton('r').prepend('\\')
-        else if c = '\t' then LIST.singleton('t').prepend('\\')
-        else if c = '\0' then LIST.singleton('0').prepend('\\')
-        else if c.code < 32 or c.code = 127 then
-          SHOW_TEXT.hex(c.code).prepend('{').prepend('u').prepend('\\').append(LIST.singleton('}'))
-        else LIST.singleton(c) end end end end end end)
+      else if c = '\n' then LIST.singleton('n').prepend('\\')
+      else if c = '\r' then LIST.singleton('r').prepend('\\')
+      else if c = '\t' then LIST.singleton('t').prepend('\\')
+      else if c = '\0' then LIST.singleton('0').prepend('\\')
+      else if c.code < 32 or c.code = 127 then
+        SHOW_TEXT.hex(c.code).prepend('{').prepend('u').prepend('\\').append(LIST.singleton('}'))
+      else LIST.singleton(c) end end end end end end)
     end
 
   -- The characters of `cs`, each written as `escape` writes it.
@@ -134,7 +134,7 @@ create {ANY}
       end
     ensure
       def: Result = (if cs.length = 0 then LIST.empty
-        else SHOW_TEXT.escape(cs.head, q).append(SHOW_TEXT.escaped(cs.tail, q)) end)
+      else SHOW_TEXT.escape(cs.head, q).append(SHOW_TEXT.escaped(cs.tail, q)) end)
     end
 
   -- `n` in upper-case hexadecimal, with no leading zero.
@@ -149,7 +149,7 @@ create {ANY}
       end
     ensure
       def: Result = (if n < 16 then LIST.singleton(SHOW_TEXT.hex_digit(n))
-        else LIST.singleton(SHOW_TEXT.hex_digit(n % 16)).prepend(SHOW_TEXT.hex_digit(n / 16)) end)
+      else LIST.singleton(SHOW_TEXT.hex_digit(n % 16)).prepend(SHOW_TEXT.hex_digit(n / 16)) end)
     end
 
   hex_digit(d: NAT): CHAR

@@ -23,7 +23,7 @@ specify {ANY}
       HTTP_HEAD_PARSER.all_field_bytes(h.value.to_utf8, 0, h.value.to_utf8.length) and
       (h.value.to_utf8.length > 0 implies
         (h.value.to_utf8.at(0) = LIST_OPS.at(h.value.byte_model, 0) and
-         h.value.to_utf8.at(h.value.to_utf8.length - 1) = LIST_OPS.at(h.value.byte_model, h.value.byte_length - 1))) and
+          h.value.to_utf8.at(h.value.to_utf8.length - 1) = LIST_OPS.at(h.value.byte_model, h.value.byte_length - 1))) and
       HTTP_READ_FIELD.field_reads(buf, pos, pos + h.serialize_line.byte_model.length - 2, h.name, h.value) and
       HTTP_HEAD_PARSER.field_at(buf, pos, pos + h.serialize_line.byte_model.length - 2).get.name.to_utf8.model = h.name.to_utf8.model
     ensure

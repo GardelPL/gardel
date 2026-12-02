@@ -44,7 +44,7 @@ feature {ANY}
         True
       else
         rs.head.inside(r) and from <= rs.head.x and rs.head.y = r.y and
-          rs.head.height = r.height and LAYOUT.across(rs.tail, rs.head.right, r)
+        rs.head.height = r.height and LAYOUT.across(rs.tail, rs.head.right, r)
       end
     end
 
@@ -57,7 +57,7 @@ feature {ANY}
         True
       else
         rs.head.inside(r) and from <= rs.head.y and rs.head.x = r.x and
-          rs.head.width = r.width and LAYOUT.down(rs.tail, rs.head.bottom, r)
+        rs.head.width = r.width and LAYOUT.down(rs.tail, rs.head.bottom, r)
       end
     end
 

@@ -290,7 +290,7 @@ create {ANY}
     ensure
       bounded: Result.is_some implies Result.get < 65536
       def: (NUMBER_TEXT.hex_value(bs.at(at)) < 16 and NUMBER_TEXT.hex_value(bs.at(at + 1)) < 16 and
-            NUMBER_TEXT.hex_value(bs.at(at + 2)) < 16 and NUMBER_TEXT.hex_value(bs.at(at + 3)) < 16)
+        NUMBER_TEXT.hex_value(bs.at(at + 2)) < 16 and NUMBER_TEXT.hex_value(bs.at(at + 3)) < 16)
         implies Result = Some(NUMBER_TEXT.hex_value(bs.at(at)) * 4096 +
           NUMBER_TEXT.hex_value(bs.at(at + 1)) * 256 + NUMBER_TEXT.hex_value(bs.at(at + 2)) * 16 +
           NUMBER_TEXT.hex_value(bs.at(at + 3)))

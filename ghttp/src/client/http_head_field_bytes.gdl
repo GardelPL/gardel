@@ -22,14 +22,14 @@ specify {ANY}
         HTTP_REQUEST_WRITER.length_line(req).byte_model.length + 2
       in_buf: HTTP_REQUEST_WRITER.head_text(req).byte_model.length <= buf.length
       fields_hold: forall k: NAT. (HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 <= k and
-          k < HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 +
-            HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length) implies
+        k < HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 +
+        HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length) implies
         LIST_OPS.at(buf.model, k) = LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model,
           k - (HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2))
       length_holds: forall k: NAT. (HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 +
-            HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length <= k and
-          k < HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 +
-            HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length + HTTP_REQUEST_WRITER.length_line(req).byte_model.length) implies
+        HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length <= k and
+        k < HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 +
+        HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length + HTTP_REQUEST_WRITER.length_line(req).byte_model.length) implies
         LIST_OPS.at(buf.model, k) = LIST_OPS.at(HTTP_REQUEST_WRITER.length_line(req).byte_model,
           k - (HTTP_REQUEST_WRITER.line_text(req.method, req.target, req.version).byte_model.length + 2 +
             HTTP_REQUEST_WRITER.fields_text(req.headers.fields).byte_model.length))

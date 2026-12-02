@@ -478,7 +478,7 @@ feature {ANY}
       served: match Result
         case Continue(n, _) then
           (if Current.holds(c) then n.state = Current.router.run_as(Current.state, Current.completed(c, data), Current.offered)
-           else n.state = Current.woken(Received(c, data)).state end)
+          else n.state = Current.woken(Received(c, data)).state end)
         case Stop(_, _) then False
       end
       -- With the answers sent before, no connection gets more than 100.

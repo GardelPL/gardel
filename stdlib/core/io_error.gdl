@@ -6,4 +6,3 @@ representation {ANY}
   | OsError(code: I64)
 
 end
-

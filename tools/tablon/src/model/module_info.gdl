@@ -18,7 +18,7 @@ representation {NONE}
 create {ANY}
 
   make(name: STRING, kind: STRING, package: STRING, file: STRING, line: NAT, concepts: LIST[STRING],
-       suppliers: LIST[STRING], parts: LIST[PART_INFO], short: LIST[STRING]): MODULE_INFO
+      suppliers: LIST[STRING], parts: LIST[PART_INFO], short: LIST[STRING]): MODULE_INFO
     do
       { title = name, sort = kind, owner = package, path = file, spot = line, ancestors = concepts,
         supplied = suppliers, all_parts = parts, short_lines = short }

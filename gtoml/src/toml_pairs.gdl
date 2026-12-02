@@ -28,6 +28,6 @@ specify {ANY}
       if ps.length = 0 then True else not TOML_PAIRS.has(ps.tail, ps.head.key) and TOML_PAIRS.distinct(ps.tail) end
     end
 
-  -- No two entries of `es` have one key.
+-- No two entries of `es` have one key.
 
 end

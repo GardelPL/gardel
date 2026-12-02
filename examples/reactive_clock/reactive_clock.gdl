@@ -9,7 +9,7 @@ feature {ANY}
   init(args: SEQ[STRING]): STEP[CLOCK_STATE]
     do
       Continue(CLOCK_STATE.make(3),
-               LIST.empty.prepend(SetTimer(1, 1000)).prepend(Print("Counting down from 3.")))
+        LIST.empty.prepend(SetTimer(1, 1000)).prepend(Print("Counting down from 3.")))
     end
 
   tick(s: CLOCK_STATE): STEP[CLOCK_STATE]

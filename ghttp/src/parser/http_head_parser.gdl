@@ -160,7 +160,7 @@ feature {ANY}
   -- The head of a request: its request line `line`, and the header lines from `pos` up to
   -- the blank line at `he`.
   parse_fields(buf: BYTES, line: HTTP_REQUEST, pos: NAT, he: NAT,
-               hs: HTTP_HEADERS, cl: OPTION[NAT], te: BOOL): RESULT[HTTP_ERROR, HTTP_HEAD]
+      hs: HTTP_HEADERS, cl: OPTION[NAT], te: BOOL): RESULT[HTTP_ERROR, HTTP_HEAD]
     require
       in_buf: he + 4 <= buf.length
       not_past: pos <= he + 2
@@ -177,7 +177,7 @@ feature {ANY}
   -- The header lines from `pos` up to the blank line at `he`, added to `hs`.
   -- `cl` is the `Content-Length` seen so far, and `te` whether `Transfer-Encoding` was.
   fields(buf: BYTES, pos: NAT, he: NAT,
-         hs: HTTP_HEADERS, cl: OPTION[NAT], te: BOOL): RESULT[HTTP_ERROR, HTTP_FIELDS]
+      hs: HTTP_HEADERS, cl: OPTION[NAT], te: BOOL): RESULT[HTTP_ERROR, HTTP_FIELDS]
     require
       in_buf: he + 4 <= buf.length
       not_past: pos <= he + 2

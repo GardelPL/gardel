@@ -70,7 +70,7 @@ feature {ANY}
     end
 
   -- The check of a script, whose connections are `cs`, and of what it gives.
-  check(cs: LIST[CONN_ID], script: STRING, expected: STRING): TEST_RESULT
+  check (cs: LIST[CONN_ID], script: STRING, expected: STRING): TEST_RESULT
     do
       let ws = script.split(' ')
       let name = GREST_SCRIPT.word(ws, 0)

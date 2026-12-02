@@ -460,6 +460,14 @@ A project may declare its identity and boundaries via a `Gardel.toml` file in it
 
 A receiver's type is followed through parameters, `let`s, routine results with their type arguments, `if`, `match`, pattern bindings and constructor calls. A `require` of an exported law may not mention what the law's clients cannot see, as for a routine: a client given the conclusion without the hypothesis could prove `False`. Beyond that, what the verifier cannot translate is `E0199: verifier_translation_failed`: the module is not verified, and the fault is reported as a limit of `gardelc`, not of the program. An unknown command-line flag is an error.
 
+#### 5. Source Formatting (`gardelc fmt`, Task H.18)
+Gardel has one source style, with no options. `gardelc fmt` rewrites a file into it, and `gardelc fmt --check` lists the files that are not in it. The formatter keeps every token and every line break, so a formatted file has the same tokens in the same order and parses to the same tree; it checks this before it writes, and leaves a file that does not lex or parse as it is. It sets:
+- **Indentation**, two spaces a level. A unit's sections (`representation`, `create`, `feature`, `specify`, `invariant`) and its `end` are at column 0; a routine or law at 2; its `require`, `variant`, `trigger`, `do`, `ensure` and `end` at 4, and their contents at 6. The block of an `if`, `match` arm, `fn`, `with IO`, `check` or `assume` is one level deeper than the line that opened it, and its `else` or `end` is at that line's level; an `if` after `=` is one level deeper than its line. Lines inside brackets left open are one level deeper than the line that opened them, two in a routine's header. A line that continues another is one level deeper when that one ended with `=`, `:`, `->`, `<-`, `.` or `not`, or when it starts with a binary operator or `.`; after a line that ends with a binary operator, the next one is at the same level. In `require`, `ensure`, `invariant`, `check` and `assume`, a line that is not a `tag:` is one level deeper than the tags.
+- **Spaces** between tokens on a line: one around binary operators, `->` and `<-`, after `:` and `,`, inside the braces of a record (`{ n = 0 }`) and none inside those of an export list (`{ANY}`), and none around `.`, after `(` and `[`, before `)`, `]`, `,` and `:`, before the `(` of a call or the `[` of type arguments, or after a sign. A quantifier's `.` has a space after it (`forall k: NAT. ...`).
+- **Comments and blank lines.** A comment alone on its line takes the indentation of the code after it. Comments after code, on lines in a row at one level, start in one column, two spaces after the longest code. At most one blank line follows another line, and none starts or ends the file.
+
+A file keeps its line endings. Lines are not split or joined, so the author chooses where a long line breaks.
+
 ---
 
 ### 4.3 Semantic Re-Scoping of `group { A, B }`

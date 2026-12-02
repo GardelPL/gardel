@@ -16,7 +16,7 @@ representation {NONE}
 create {ANY}
 
   make(level: STRING, rule: STRING, owner: STRING, routine: STRING, tag: STRING, file: STRING, line: NAT,
-       message: STRING): PROBLEM
+      message: STRING): PROBLEM
     do
       { grade = level, rule_name = rule, owner = owner, routine_name = routine, label = tag, path = file,
         spot = line, text = message }
@@ -99,7 +99,7 @@ feature {ANY}
   summary: STRING
     do
       let file = if Current.path.starts_with("./") and Current.path.code_point_count >= 2 then
-        Current.path.slice(2, Current.path.code_point_count) else Current.path end
+          Current.path.slice(2, Current.path.code_point_count) else Current.path end
       let at = GLYPHS.join(GLYPHS.join(file, ":"), NUMBER_TEXT.nat_to_text(Current.spot))
       GLYPHS.join(GLYPHS.join(GLYPHS.join(GLYPHS.join(at, "  "), Current.grade), "  "), PROBLEM.first_line(Current.text))
     end

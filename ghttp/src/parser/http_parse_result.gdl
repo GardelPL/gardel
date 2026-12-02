@@ -12,7 +12,7 @@ feature {ANY}
     do
       match Current
         case Complete(_, _) then True
-        case _              then False
+        case _ then False
       end
     ensure
       def: Result = (match Current case Complete(_, _) then True case _ then False end)
@@ -22,7 +22,7 @@ feature {ANY}
     do
       match Current
         case NeedMore(_) then True
-        case _           then False
+        case _ then False
       end
     ensure
       def: Result = (match Current case NeedMore(_) then True case _ then False end)
@@ -32,7 +32,7 @@ feature {ANY}
     do
       match Current
         case Failed(_) then True
-        case _         then False
+        case _ then False
       end
     ensure
       def: Result = (match Current case Failed(_) then True case _ then False end)
@@ -49,4 +49,3 @@ specify {ANY}
     end
 
 end
-

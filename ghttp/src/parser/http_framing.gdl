@@ -27,7 +27,7 @@ feature {ANY}
   -- The body starts at `start`. Its length is `Content-Length`, or 0 without one; or it comes
   -- in chunks. No other coding is supported, and both framings at once are refused.
   frame(state: HTTP_PARSER_STATE, buf: BYTES, req: HTTP_REQUEST,
-        cl: OPTION[NAT], te: BOOL, start: NAT): HTTP_PARSE_RESULT
+      cl: OPTION[NAT], te: BOOL, start: NAT): HTTP_PARSE_RESULT
     require
       head_fits: start <= state.request_line_limit + state.header_limit
       in_buf: start <= buf.length

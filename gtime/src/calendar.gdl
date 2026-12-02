@@ -88,7 +88,7 @@ feature {ANY}
       end end
     ensure
       def: Result = (if month = 2 then (if CALENDAR.is_leap(year) then 29 else 28 end)
-        else if month = 4 or month = 6 or month = 9 or month = 11 then 30 else 31 end end)
+      else if month = 4 or month = 6 or month = 9 or month = 11 then 30 else 31 end end)
     end
 
   -- Whether `year`-`month`-`day` is a day of the calendar, in years 1 to 9999.
@@ -98,7 +98,7 @@ feature {ANY}
         and day <= CALENDAR.month_length(year, month)
     ensure
       def: Result = (year >= 1 and year <= 9999 and month >= 1 and month <= 12 and day >= 1
-        and day <= CALENDAR.month_length(year, month))
+          and day <= CALENDAR.month_length(year, month))
     end
 
   -- The days of the years before `year`.

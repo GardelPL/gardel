@@ -84,7 +84,7 @@ create {ANY}
   -- (`limited_admits`). A request `key` names no caller for is not limited. The client
   -- refills the limiter, as on a timer of its own.
   limited(r: REST_ROUTE[S], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
-          store: (s: S, l: RATE_LIMITER[STRING]) -> S): REST_ROUTE[S]
+      store: (s: S, l: RATE_LIMITER[STRING]) -> S): REST_ROUTE[S]
     do
       { verb = r.verb, path = r.path, pattern = r.pattern,
         run = fn(s: S, q: REST_REQUEST, w: OPTION[NAT]): REST_OUTCOME[S] do
@@ -132,7 +132,7 @@ create {ANY}
   -- The state `s` with a request of the caller of `q` counted, when it is admitted; `s` when
   -- `key` names no caller.
   counted(key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
-          store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST): S
+      store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST): S
     do
       let who: OPTION[STRING] = key(q)
       match who
@@ -181,7 +181,7 @@ specify {ANY}
 
   -- A caller the limiter does not admit is answered `429`, and the state is kept.
   law limited_refuses(r: REST_ROUTE[S], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
-                      store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST, w: OPTION[NAT])
+      store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST, w: OPTION[NAT])
     require
       refused: REST_ROUTE.refuses(key, load, s, q)
     trigger
@@ -194,7 +194,7 @@ specify {ANY}
 
   -- A caller the limiter admits is counted in the state the route is given.
   law limited_admits(r: REST_ROUTE[S], key: (q: REST_REQUEST) -> OPTION[STRING], load: (s: S) -> RATE_LIMITER[STRING],
-                     store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST, w: OPTION[NAT])
+      store: (s: S, l: RATE_LIMITER[STRING]) -> S, s: S, q: REST_REQUEST, w: OPTION[NAT])
     require
       admitted: not REST_ROUTE.refuses(key, load, s, q)
     trigger

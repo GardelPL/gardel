@@ -42,7 +42,7 @@ create {ANY}
       end
     ensure
       def: Result = (if xs.length = 0 then LIST.empty
-        else SHOW_LIST.separator(first).append(xs.head.show.chars).append(SHOW_LIST.items(xs.tail, False)) end)
+      else SHOW_LIST.separator(first).append(xs.head.show.chars).append(SHOW_LIST.items(xs.tail, False)) end)
     end
 
   items_size(xs: LIST[A], first: BOOL): MATH_INT
@@ -56,7 +56,7 @@ create {ANY}
       end
     ensure
       def: Result = (if xs.length = 0 then 0
-        else (if first then 0 else 2 end) + xs.head.show.byte_length + SHOW_LIST.items_size(xs.tail, False) end)
+      else (if first then 0 else 2 end) + xs.head.show.byte_length + SHOW_LIST.items_size(xs.tail, False) end)
       natural: Result >= 0
     end
 

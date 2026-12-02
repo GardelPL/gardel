@@ -165,7 +165,7 @@ feature {ANY}
   -- The body starts at `start`, after a head that gave the version `v`, the status `st`, the
   -- fields `hs`, and the framing `cl` and `te`.
   frame(r: HTTP_RESPONSE_READER, buf: BYTES, v: HTTP_VERSION, st: HTTP_STATUS, hs: HTTP_HEADERS,
-        cl: OPTION[NAT], te: BOOL, start: NAT, closed: BOOL): HTTP_RESPONSE_PARSE_RESULT
+      cl: OPTION[NAT], te: BOOL, start: NAT, closed: BOOL): HTTP_RESPONSE_PARSE_RESULT
     require
       head_fits: start <= r.head_limit
       in_buf: start <= buf.length
@@ -206,10 +206,9 @@ feature {ANY}
       closed_ends: closed implies not Result.is_need_more
     end
 
-
   -- The body starts at `start` and comes in chunks, which `hs` says.
   chunked(r: HTTP_RESPONSE_READER, buf: BYTES, v: HTTP_VERSION, st: HTTP_STATUS, hs: HTTP_HEADERS,
-          start: NAT, closed: BOOL): HTTP_RESPONSE_PARSE_RESULT
+      start: NAT, closed: BOOL): HTTP_RESPONSE_PARSE_RESULT
     require
       in_buf: start <= buf.length
       framed: hs.frames_by_chunks

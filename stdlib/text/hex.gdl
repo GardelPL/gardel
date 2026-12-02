@@ -103,7 +103,7 @@ create {ANY}
           sum: xs.head / 16 % 16 * 16 + xs.head % 16 = xs.head
           front: HEX.pair(xs.head).append(HEX.digits_of(xs.tail)) =
             HEX.digits_of(xs.tail).prepend(NUMBER_TEXT.hex_digit(xs.head % 16))
-              .prepend(NUMBER_TEXT.hex_digit(xs.head / 16 % 16))
+            .prepend(NUMBER_TEXT.hex_digit(xs.head / 16 % 16))
         end
         HEX.pairs_read(xs.tail, offset + 2)
       end

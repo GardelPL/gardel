@@ -113,15 +113,15 @@ feature {ANY}
   is_keyword(w: STRING): BOOL
     do
       w.equals("module") or w.equals("functions") or w.equals("program") or w.equals("reactive") or
-        w.equals("concept") or w.equals("refines") or w.equals("satisfies") or
-        w.equals("feature") or w.equals("create") or w.equals("representation") or
-        w.equals("invariant") or w.equals("require") or w.equals("ensure") or w.equals("do") or
-        w.equals("end") or w.equals("if") or w.equals("then") or w.equals("else") or
-        w.equals("let") or w.equals("match") or w.equals("case") or w.equals("variant") or
-        w.equals("specify") or w.equals("law") or w.equals("check") or w.equals("fn") or
-        w.equals("with") or w.equals("and") or w.equals("or") or w.equals("not") or
-        w.equals("implies") or w.equals("forall") or w.equals("exists") or w.equals("trigger") or
-        w.equals("True") or w.equals("False") or w.equals("Current") or w.equals("Result")
+      w.equals("concept") or w.equals("refines") or w.equals("satisfies") or
+      w.equals("feature") or w.equals("create") or w.equals("representation") or
+      w.equals("invariant") or w.equals("require") or w.equals("ensure") or w.equals("do") or
+      w.equals("end") or w.equals("if") or w.equals("then") or w.equals("else") or
+      w.equals("let") or w.equals("match") or w.equals("case") or w.equals("variant") or
+      w.equals("specify") or w.equals("law") or w.equals("check") or w.equals("fn") or
+      w.equals("with") or w.equals("and") or w.equals("or") or w.equals("not") or
+      w.equals("implies") or w.equals("forall") or w.equals("exists") or w.equals("trigger") or
+      w.equals("True") or w.equals("False") or w.equals("Current") or w.equals("Result")
     end
 
 end

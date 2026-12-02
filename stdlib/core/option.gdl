@@ -25,7 +25,7 @@ feature {ANY}
   is_some: BOOL
     do
       match Current
-        case None    then False
+        case None then False
         case Some(_) then True
       end
     ensure
@@ -35,7 +35,7 @@ feature {ANY}
   is_none: BOOL
     do
       match Current
-        case None    then True
+        case None then True
         case Some(_) then False
       end
     ensure
@@ -57,7 +57,7 @@ feature {ANY}
   unwrap_or(default: A): A
     do
       match Current
-        case None    then default
+        case None then default
         case Some(v) then v
       end
     ensure
@@ -68,7 +68,7 @@ feature {ANY}
   map[B](f: A -> B): OPTION[B]
     do
       match Current
-        case None    then None
+        case None then None
         case Some(v) then Some(f(v))
       end
     ensure
@@ -80,7 +80,7 @@ feature {ANY}
   and_then[B](f: A -> OPTION[B]): OPTION[B]
     do
       match Current
-        case None    then None
+        case None then None
         case Some(v) then f(v)
       end
     ensure
@@ -172,8 +172,7 @@ specify {ANY}
   law and_then_associative[B, C](opt: OPTION[A], f: A -> OPTION[B], g: B -> OPTION[C])
     ensure
       assoc: opt.and_then(f).and_then(g) =
-             opt.and_then(fn(x: A): OPTION[C] do f(x).and_then(g) end)
+        opt.and_then(fn(x: A): OPTION[C] do f(x).and_then(g) end)
     end
 
 end
-

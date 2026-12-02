@@ -46,7 +46,7 @@ feature {ANY}
     end
 
   -- With `item` declared after the others.
-  with(item: CLI_ITEM): CLI
+  with (item: CLI_ITEM): CLI
     do
       { title = Current.title, blurb = Current.blurb, list = Current.list.prepend(item) }
     ensure

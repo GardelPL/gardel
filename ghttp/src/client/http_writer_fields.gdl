@@ -30,9 +30,9 @@ specify {ANY}
       none: hs.length = 0 implies HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length = 0
       some: hs.length > 0 implies
         (HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length >= 2 and
-         LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, 0) != 13 and
-         LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 2) = 13 and
-         LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 1) = 10)
+          LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, 0) != 13 and
+          LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 2) = 13 and
+          LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 1) = 10)
       apart: forall k: NAT. forall j: NAT. (k < j and j < HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length and
         LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, k) = 13 and LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, j) = 13) implies j != k + 2
     end
@@ -60,8 +60,8 @@ specify {ANY}
       none: hs.length = 0 implies HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length = 0
       some: hs.length > 0 implies
         (HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length >= 2 and
-         LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 2) = 13 and
-         LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 1) = 10)
+          LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 2) = 13 and
+          LIST_OPS.at(HTTP_REQUEST_WRITER.fields_text(hs).byte_model, HTTP_REQUEST_WRITER.fields_text(hs).byte_model.length - 1) = 10)
     end
 
 end

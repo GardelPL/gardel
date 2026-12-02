@@ -463,7 +463,7 @@ create {ANY}
   -- ends as it did: `acc` in order, those lexed in order, then the rest of `ends`. `acc` holds
   -- the state the first line starts in, then those lexed, the last first.
   relex_below(ls: LIST[LIST[CHAR]], ends: LIST[NAT], lex: (start: NAT, line: LIST[CHAR]) -> NAT,
-              acc: LIST[NAT]): LIST[NAT]
+      acc: LIST[NAT]): LIST[NAT]
     require
       paired: ends.length = ls.length
       started: acc.length > 0

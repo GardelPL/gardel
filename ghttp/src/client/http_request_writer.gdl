@@ -117,7 +117,7 @@ feature {ANY}
       long: Result.byte_model.length = 0 or Result.byte_model.length >= 18
       ends: Result.byte_model.length > 0 implies
         (Result.byte_model.length >= 2 and LIST_OPS.at(Result.byte_model, Result.byte_model.length - 2) = 13 and
-         LIST_OPS.at(Result.byte_model, Result.byte_model.length - 1) = 10)
+          LIST_OPS.at(Result.byte_model, Result.byte_model.length - 1) = 10)
       no_cr: forall k: NAT. k + 2 < Result.byte_model.length implies LIST_OPS.at(Result.byte_model, k) != 13
     end
 
@@ -166,8 +166,8 @@ feature {ANY}
       bounded: Result.byte_length <= 531 + 73984 + 28 + 2
       bytes: Result.byte_model =
         line_text(req.method, req.target, req.version).byte_model.append(LIST.empty.prepend(10).prepend(13))
-          .append(fields_text(req.headers.fields).byte_model).append(length_line(req).byte_model)
-          .append(LIST.empty.prepend(10).prepend(13))
+        .append(fields_text(req.headers.fields).byte_model).append(length_line(req).byte_model)
+        .append(LIST.empty.prepend(10).prepend(13))
     end
 
   -- `req` on the wire: its head, then its body.
@@ -203,7 +203,7 @@ specify {ANY}
       digits: HTTP_REQUEST_WRITER.length_digits(req).byte_model = NUMBER_TEXT.nat_to_text(req.request_body_length).byte_model
       bytes: HTTP_REQUEST_WRITER.length_line(req).byte_model =
         HTTP_REQUEST_WRITER.content_length_field.byte_model.append(LIST.empty.prepend(32).prepend(58))
-          .append(HTTP_REQUEST_WRITER.length_digits(req).byte_model).append(LIST.empty.prepend(10).prepend(13))
+        .append(HTTP_REQUEST_WRITER.length_digits(req).byte_model).append(LIST.empty.prepend(10).prepend(13))
     end
 
 end

@@ -260,14 +260,14 @@ feature {ANY}
   anchor_first: BOOL
     do
       Current.anchor_line_at < Current.zip.line_number or
-        (Current.anchor_line_at = Current.zip.line_number and Current.anchor_column_at < Current.zip.column)
+      (Current.anchor_line_at = Current.zip.line_number and Current.anchor_column_at < Current.zip.column)
     end
 
   -- Whether some text is selected.
   has_selection: BOOL
     do
       Current.marking and
-        (Current.anchor_line_at != Current.zip.line_number or Current.anchor_column_at != Current.zip.column)
+      (Current.anchor_line_at != Current.zip.line_number or Current.anchor_column_at != Current.zip.column)
     end
 
   -- Where the selection starts and ends: the anchor and the cursor, the first first.
@@ -678,7 +678,7 @@ feature {ANY}
   -- it in their own styles; the selection in `chosen`, a line feed in it as a space; and the
   -- terminal's cursor at the cursor.
   draw_code(s: SCREEN, r: RECT, st: STYLE, gutter: STYLE, chosen: STYLE,
-            spans: (start: NAT, line: LIST[CHAR]) -> LIST[SPAN]): SCREEN
+      spans: (start: NAT, line: LIST[CHAR]) -> LIST[SPAN]): SCREEN
     do
       Current.draw_marked(s, r, st, gutter, chosen, spans, None, st, True)
     ensure
@@ -690,7 +690,7 @@ feature {ANY}
   -- `mark`, its number and its spans too; and the terminal's cursor shown only when `cursor`
   -- is set, as when the area has the keys.
   draw_marked(s: SCREEN, r: RECT, st: STYLE, gutter: STYLE, chosen: STYLE,
-              spans: (start: NAT, line: LIST[CHAR]) -> LIST[SPAN], marked: OPTION[NAT], mark: STYLE, cursor: BOOL): SCREEN
+      spans: (start: NAT, line: LIST[CHAR]) -> LIST[SPAN], marked: OPTION[NAT], mark: STYLE, cursor: BOOL): SCREEN
     do
       let v = Current.followed(r)
       let z = v.zip
@@ -717,8 +717,8 @@ feature {ANY}
   -- `lines`, the first of which is line `i`, from row `y` on: each starts in the state at the
   -- head of `starts`.
   draw_rows(s: SCREEN, numbers: RECT, t: RECT, lines: LIST[LIST[CHAR]], starts: LIST[NAT], i: NAT, y: NAT,
-            digits: NAT, st: STYLE, gutter: STYLE, chosen: STYLE,
-            spans: (start: NAT, line: LIST[CHAR]) -> LIST[SPAN], marked: OPTION[NAT], mark: STYLE): SCREEN
+      digits: NAT, st: STYLE, gutter: STYLE, chosen: STYLE,
+      spans: (start: NAT, line: LIST[CHAR]) -> LIST[SPAN], marked: OPTION[NAT], mark: STYLE): SCREEN
     require
       narrow: digits <= 20
     variant
@@ -775,7 +775,7 @@ feature {ANY}
         let b = if i = Current.selection_end_line then Current.selection_end_column else n end
         let feed = i < Current.selection_end_line
         let part = if b > a then LIST_CUT.take(LIST_CUT.drop(visible, if a >= k then a - k else 0 end),
-            if a >= k then b - a else (if b >= k then b - k else 0 end) end) else LIST.empty end
+          if a >= k then b - a else (if b >= k then b - k else 0 end) end) else LIST.empty end
         let with_feed = if feed then part.append(LIST.empty.prepend(' ')) else part end
         let from = if a >= k then a - k else 0 end
         let x = GLYPHS.width_of(LIST_CUT.take(visible, from))

@@ -131,12 +131,12 @@ feature {ANY}
     ensure
       read: Result.is_ok implies
         (Result.get.input.model = Current.input.model and
-         Result.get.offset = Current.offset + word.length and
-         (forall k: NAT. k < word.length implies
-           LIST_OPS.at(Current.input.model, Current.offset + k) = LIST_OPS.at(word.model, k)))
+          Result.get.offset = Current.offset + word.length and
+          (forall k: NAT. k < word.length implies
+            LIST_OPS.at(Current.input.model, Current.offset + k) = LIST_OPS.at(word.model, k)))
       found: (word.length <= Current.remaining and
-         (forall k: NAT. k < word.length implies
-           LIST_OPS.at(Current.input.model, Current.offset + k) = LIST_OPS.at(word.model, k)))
+        (forall k: NAT. k < word.length implies
+          LIST_OPS.at(Current.input.model, Current.offset + k) = LIST_OPS.at(word.model, k)))
         implies Result.is_ok
       progress: Result.is_ok implies Result.get.offset > Current.offset
       refused: Result.is_error implies

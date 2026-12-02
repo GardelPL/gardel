@@ -122,7 +122,7 @@ feature {ANY}
   -- styles. The line `marked`, when it is shown, is drawn across its row in `mark`, and its
   -- spans on the mark's background. Rows below the last line are left as they are.
   draw_code(s: SCREEN, r: RECT, st: STYLE, gutter: STYLE, marked: OPTION[NAT], mark: STYLE,
-            spans: (i: NAT, line: STRING) -> LIST[SPAN]): SCREEN
+      spans: (i: NAT, line: STRING) -> LIST[SPAN]): SCREEN
     do
       let d = NUMBER_TEXT.nat_to_text(Current.body.length).byte_length
       let digits = if d <= 20 then d else 20 end
@@ -140,8 +140,8 @@ create {ANY}
   -- `lines`, the first of which is line `i`, drawn as source from row `y` on: numbers in
   -- `numbers`, `digits` wide, and text in `text`.
   draw_code_lines(s: SCREEN, numbers: RECT, text: RECT, lines: LIST[STRING], i: NAT, y: NAT,
-                  digits: NAT, st: STYLE, gutter: STYLE, marked: OPTION[NAT], mark: STYLE,
-                  spans: (i: NAT, line: STRING) -> LIST[SPAN]): SCREEN
+      digits: NAT, st: STYLE, gutter: STYLE, marked: OPTION[NAT], mark: STYLE,
+      spans: (i: NAT, line: STRING) -> LIST[SPAN]): SCREEN
     require
       narrow: digits <= 20
     variant

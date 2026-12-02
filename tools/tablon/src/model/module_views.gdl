@@ -118,9 +118,9 @@ feature {ANY}
       else
         let n = names.head
         let line = match MODULE_TREE.named(ms, n)
-            case Some(_) then acc.with(n, 0, n)
-            case None then acc.with(GLYPHS.join(n, "  (prelude)"), 0, "")
-          end
+          case Some(_) then acc.with(n, 0, n)
+          case None then acc.with(GLYPHS.join(n, "  (prelude)"), 0, "")
+        end
         MODULE_VIEWS.modules_named(names.tail, ms, line)
       end
     end

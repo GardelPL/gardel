@@ -60,7 +60,6 @@ feature {ANY}
       end
     end
 
-
 specify {ANY}
 
   law field_reads(buf: BYTES, pos: NAT, e: NAT, nm: STRING, vl: STRING)
@@ -71,7 +70,7 @@ specify {ANY}
       value_fits: vl.byte_length <= 1024
       trimmed: vl.byte_length > 0 implies
         (LIST_OPS.at(vl.byte_model, 0) != 32 and LIST_OPS.at(vl.byte_model, 0) != 9 and
-         LIST_OPS.at(vl.byte_model, vl.byte_length - 1) != 32 and LIST_OPS.at(vl.byte_model, vl.byte_length - 1) != 9)
+          LIST_OPS.at(vl.byte_model, vl.byte_length - 1) != 32 and LIST_OPS.at(vl.byte_model, vl.byte_length - 1) != 9)
       ends: e = pos + nm.byte_length + 2 + vl.byte_length
       in_buf: e <= buf.length
       name_at: forall k: NAT. (pos <= k and k < pos + nm.byte_length) implies

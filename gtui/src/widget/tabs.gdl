@@ -42,7 +42,7 @@ create {ANY}
   -- `names` from tab `i` on, drawn on the row `row` from column `x`, separated by ` | `, the
   -- tab `picked` in `chosen` and the others in `st`, each key after its title in `st`.
   draw_tabs(s: SCREEN, row: RECT, names: LIST[STRING], keys: LIST[CHAR], i: NAT, picked: NAT,
-            x: NAT, st: STYLE, chosen: STYLE): SCREEN
+      x: NAT, st: STYLE, chosen: STYLE): SCREEN
     variant
       names.length
     do
@@ -101,7 +101,7 @@ feature {ANY}
     end
 
   -- Another tab, last, with the key `key`.
-  with(title: STRING, key: CHAR): TABS
+  with (title: STRING, key: CHAR): TABS
     do
       { names = Current.names.append(LIST.empty.prepend(title)),
         hot = Current.hot.append(LIST.empty.prepend(key)),

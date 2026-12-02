@@ -33,7 +33,7 @@ specify {ANY}
   law framing(req: HTTP_REQUEST)
     do
       HTTP_REQUEST_WRITER.length_line(req).byte_model.length = 0 or
-        HTTP_REQUEST_WRITER.length_line(req).byte_model.length >= 3
+      HTTP_REQUEST_WRITER.length_line(req).byte_model.length >= 3
     ensure
       framing: HTTP_HEAD_PARTS.framing_part(HTTP_REQUEST_WRITER.length_line(req).byte_model)
     end

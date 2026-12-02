@@ -36,9 +36,9 @@ create {ANY}
         case Ok(count) then
           let cap = if bytes.length = 0 then 1 else bytes.length end
           Ok({ bytes = bytes.to_list,
-               size = bytes.length,
-               char_count = count,
-               limit = cap })
+            size = bytes.length,
+            char_count = count,
+            limit = cap })
       end
     ensure
       ok_iff_valid: Result.is_ok = BYTES.valid_utf8(bytes.model)
@@ -215,7 +215,7 @@ create {NONE}
         if bs.head < 128 then
           match validate_and_count(bs.tail, offset + 1)
             case Error(e) then Error(e)
-            case Ok(n)    then Ok(n + 1)
+            case Ok(n) then Ok(n + 1)
           end
         else
           if bs.head >= 194 and bs.head <= 223 then
@@ -227,7 +227,7 @@ create {NONE}
               else
                 match validate_and_count(bs.tail.tail, offset + 2)
                   case Error(e) then Error(e)
-                  case Ok(n)    then Ok(n + 1)
+                  case Ok(n) then Ok(n + 1)
                 end
               end
             end
@@ -253,7 +253,7 @@ create {NONE}
                         else
                           match validate_and_count(bs.tail.tail.tail, offset + 3)
                             case Error(e) then Error(e)
-                            case Ok(n)    then Ok(n + 1)
+                            case Ok(n) then Ok(n + 1)
                           end
                         end
                       end
@@ -289,7 +289,7 @@ create {NONE}
                               else
                                 match validate_and_count(bs.tail.tail.tail.tail, offset + 4)
                                   case Error(e) then Error(e)
-                                  case Ok(n)    then Ok(n + 1)
+                                  case Ok(n) then Ok(n + 1)
                                 end
                               end
                             end
@@ -489,8 +489,8 @@ feature {ANY}
     ensure
       found: Result.is_some implies
         (from <= Result.get and Result.get + other.code_point_count <= Current.code_point_count and
-         (forall k: NAT. k < other.code_point_count implies
-           LIST_OPS.at(Current.chars, Result.get + k) = LIST_OPS.at(other.chars, k)))
+          (forall k: NAT. k < other.code_point_count implies
+            LIST_OPS.at(Current.chars, Result.get + k) = LIST_OPS.at(other.chars, k)))
       first: Result.is_some implies
         (forall p: NAT. (from <= p and p < Result.get) implies not Current.matches_at(other, p, 0))
       absent: not Result.is_some implies
@@ -517,7 +517,7 @@ feature {ANY}
     ensure
       found: Result.is_some implies
         (from <= Result.get and Result.get < Current.code_point_count and
-         LIST_OPS.at(Current.chars, Result.get) = c)
+          LIST_OPS.at(Current.chars, Result.get) = c)
       first: Result.is_some implies
         (forall k: NAT. (from <= k and k < Result.get) implies LIST_OPS.at(Current.chars, k) != c)
       absent: not Result.is_some implies
@@ -722,8 +722,8 @@ feature {ANY}
     require
       valid_prefix: b0 >= 224 and b0 <= 239
       valid_cont1: if b0 = 224 then (b1 >= 160 and b1 <= 191)
-                   else if b0 = 237 then (b1 >= 128 and b1 <= 159)
-                   else (b1 >= 128 and b1 <= 191) end end
+      else if b0 = 237 then (b1 >= 128 and b1 <= 159)
+      else (b1 >= 128 and b1 <= 191) end end
       valid_cont2: b2 >= 128 and b2 <= 191
       has_room: Current.byte_length + 3 <= Current.capacity
     do
@@ -744,8 +744,8 @@ feature {ANY}
     require
       valid_prefix: b0 >= 240 and b0 <= 244
       valid_cont1: if b0 = 240 then (b1 >= 144 and b1 <= 191)
-                   else if b0 = 244 then (b1 >= 128 and b1 <= 143)
-                   else (b1 >= 128 and b1 <= 191) end end
+      else if b0 = 244 then (b1 >= 128 and b1 <= 143)
+      else (b1 >= 128 and b1 <= 191) end end
       valid_cont2: b2 >= 128 and b2 <= 191
       valid_cont3: b3 >= 128 and b3 <= 191
       has_room: Current.byte_length + 4 <= Current.capacity

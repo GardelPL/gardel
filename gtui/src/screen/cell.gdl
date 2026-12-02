@@ -183,7 +183,7 @@ feature {ANY}
   same(other: CELL): BOOL
     do
       Current.glyph = other.glyph and Current.look.same(other.look) and Current.part = other.part and
-        CELL.same_chars(Current.extra, other.extra)
+      CELL.same_chars(Current.extra, other.extra)
     end
 
 end

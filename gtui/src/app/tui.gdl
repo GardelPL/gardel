@@ -36,7 +36,7 @@ representation {NONE}
 create {ANY}
 
   make(s: S, update: (s: S, e: EVENT) -> TUI_NEXT[S],
-       view: (s: S, blank: SCREEN) -> SCREEN): TUI[S]
+      view: (s: S, blank: SCREEN) -> SCREEN): TUI[S]
     do
       { app = s, shown = SCREEN.blank(0, 0), sized = False, away = 0, on_event = update, draw = view }
     ensure
@@ -45,7 +45,7 @@ create {ANY}
 
   -- The first step of an application in the state `s`.
   start(s: S, update: (s: S, e: EVENT) -> TUI_NEXT[S],
-        view: (s: S, blank: SCREEN) -> SCREEN): STEP[TUI[S]]
+      view: (s: S, blank: SCREEN) -> SCREEN): STEP[TUI[S]]
     do
       Continue(TUI.make(s, update, view), LIST.empty.prepend(ReadKey).prepend(TerminalSize).prepend(Write(VT_TEXT.enter)))
     end
@@ -114,27 +114,27 @@ feature {ANY}
               else if ended > 0 then
                 Continue({ Current with app = s, sized = False, away = 0 }, own.prepend(Write(VT_TEXT.enter)).append(reading))
               else
-              match e
-                case Resized(w, h) then
-                  let blank = SCREEN.blank(w, h)
-                  let next = SCREEN.fitted(Current.draw(s, blank), blank)
-                  let text = VT_TEXT.drawn(SCREEN_DIFF.whole(next), True, Current.shown.cursor_shown, next)
-                  Continue({ Current with app = s, shown = next, sized = True }, own.append(reading.prepend(Write(text))))
-                case _ then
-                  if Current.sized then
-                    let blank = SCREEN.blank(Current.shown.width, Current.shown.height)
+                match e
+                  case Resized(w, h) then
+                    let blank = SCREEN.blank(w, h)
                     let next = SCREEN.fitted(Current.draw(s, blank), blank)
-                    let writes = Current.frame_writes(next)
-                    if writes.length = 0 and Current.shown.same_cursor(next) then
-                      Continue({ Current with app = s, shown = next }, own.append(reading))
+                    let text = VT_TEXT.drawn(SCREEN_DIFF.whole(next), True, Current.shown.cursor_shown, next)
+                    Continue({ Current with app = s, shown = next, sized = True }, own.append(reading.prepend(Write(text))))
+                  case _ then
+                    if Current.sized then
+                      let blank = SCREEN.blank(Current.shown.width, Current.shown.height)
+                      let next = SCREEN.fitted(Current.draw(s, blank), blank)
+                      let writes = Current.frame_writes(next)
+                      if writes.length = 0 and Current.shown.same_cursor(next) then
+                        Continue({ Current with app = s, shown = next }, own.append(reading))
+                      else
+                        let text = VT_TEXT.drawn(writes, False, Current.shown.cursor_shown, next)
+                        Continue({ Current with app = s, shown = next }, own.append(reading.prepend(Write(text))))
+                      end
                     else
-                      let text = VT_TEXT.drawn(writes, False, Current.shown.cursor_shown, next)
-                      Continue({ Current with app = s, shown = next }, own.append(reading.prepend(Write(text))))
+                      Continue({ Current with app = s }, own.append(reading))
                     end
-                  else
-                    Continue({ Current with app = s }, own.append(reading))
-                  end
-              end
+                end
               end end
           end
       end

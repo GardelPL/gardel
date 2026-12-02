@@ -348,7 +348,7 @@ create {NONE}
       j_inside: j < a.length
     do
       (j = i or HEAP_ORDER.edge(a, j)) and
-        (if 0 < i and 0 < j then (j - 1) / 2 != i or not a.at(j).less_than(a.at((i - 1) / 2)) else True end)
+      (if 0 < i and 0 < j then (j - 1) / 2 != i or not a.at(j).less_than(a.at((i - 1) / 2)) else True end)
     ensure
       def: Result = ((j = i or HEAP_ORDER.edge(a, j)) and
         (if 0 < i and 0 < j then (j - 1) / 2 != i or not a.at(j).less_than(a.at((i - 1) / 2)) else True end))
