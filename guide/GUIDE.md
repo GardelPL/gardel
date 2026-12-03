@@ -77,6 +77,7 @@ This guide is written for two audiences:
   - [The Time and Random Bytes: `IO.now`, `IO.random`](#the-time-and-random-bytes-ionow-iorandom)
   - [Logging and the Environment: `IO.log`, `IO.env`](#logging-and-the-environment-iolog-ioenv)
   - [Boundary Ingestion: Untrusted Data to Verified ADTs](#boundary-ingestion-untrusted-data-to-verified-adts)
+  - [Calling C: Foreign Routines](#calling-c-foreign-routines)
 - [14. Reactive Programs](#14-reactive-programs)
   - [Two Total Routines](#two-total-routines)
   - [The State Proves Itself](#the-state-proves-itself)
@@ -1606,6 +1607,124 @@ parse_port(raw_string: STRING): OPTION[PORT_NUMBER]
 
 Once inside `Some(port)`, all downstream code relies on the static guarantees of `PORT_NUMBER` with zero runtime validation overhead!
 
+### Calling C: Foreign Routines
+
+When a program needs a native library or kernel that is not written in Gardel, a `functions` module can declare a `foreign` routine over the C ABI. The `.gdl` file names the C symbol and its contract; linking is declared in `Gardel.toml`:
+
+```toml
+[native]
+c    = ["native/hash_shim.c"]
+link = ["m"]
+```
+
+A foreign routine has no `do` block and no `variant`. Its kind depends on its return type:
+- **Pure** (any crossable return type other than `IO[A]`): callable from any executable Gardel code, including `reactive program`s and parallel code. The verifier models it as an uninterpreted function whose `ensure` clauses are assumed after each call.
+- **Effectful** (`IO[A]`): may be declared in a `functions` module (the one exception to keeping `IO` inside `program` modules) and called only from a `program`'s `with IO` or another `IO` routine. Each call returns a fresh value, so the verifier never assumes two calls with the same arguments are equal.
+
+**If in doubt, make it `IO`.** A pure foreign routine must be deterministic, total (always returns), stateless, and thread-safe (OpenMP may call it from multiple threads at once). If a shim reads global state, a clock, or a file while declared pure, the verifier's proofs become unsound with no static check to catch it. When unsure, type it `IO[A]`.
+
+#### A Pure Foreign Routine and Its C Shim
+
+```eiffel
+functions HASH
+
+feature {ANY}
+
+  fnv1a(data: BYTES): U64
+    foreign "C" "ghash_fnv1a"
+    end
+
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1048576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+    end
+
+end
+```
+
+Its C shim includes `"gardel_ffi.h"` (emitted into `build/` beside the generated C file, or printed by `gardelc ffi-header`):
+
+```c
+#include "gardel_ffi.h"
+#include <stdint.h>
+
+uint64_t ghash_fnv1a(const uint8_t *ptr, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)ptr[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+gardel_bytes ghash_sha256(const uint8_t *ptr, size_t len) {
+    gardel_bytes out = gardel_ffi_bytes_new(32);
+    /* fill out.data[0..32] from ptr[0..len] */
+    return out;
+}
+```
+
+Arguments of type `BYTES` or `STRING` cross as borrowed `const uint8_t *ptr, size_t len` valid only during the call; the shim must never keep the pointer after returning. A `BYTES` result must be allocated with `gardel_ffi_bytes_new(len)` so Gardel's runtime owns and frees it. `STRING` is not a valid foreign return type: return `BYTES` and decode with `STRING.from_utf8`. A `BOOL` crosses as `uint8_t` (0 or 1), not as C's `bool`.
+
+#### An Effectful Foreign Routine
+
+An effectful routine returns `IO[A]`. Expected failures cross as `RESULT[IO_ERROR, A]`, where the C function returns an `int32_t` status (`0` = `GARDEL_FFI_OK` for `Ok(a)`, any non-zero `s` for `Error(OsError(s))`) and writes `A` through a trailing out pointer, which the program reads only when the status is `0` (on an error, leave it unset and allocate nothing). `IO[A]` crosses as `A`, so an `IO[UNIT]` routine is a C function returning `void`:
+
+```eiffel
+functions COUNTER
+
+feature {ANY}
+
+  next: IO[RESULT[IO_ERROR, U64]]
+    foreign "C" "gcounter_next"
+    end
+
+end
+```
+
+```c
+#include "gardel_ffi.h"
+#include <stdint.h>
+
+static uint64_t counter = 0;
+
+int32_t gcounter_next(uint64_t *out) {
+    counter += 1;
+    *out = counter;
+    return GARDEL_FFI_OK;
+}
+```
+
+#### Runtime Checks, `trusted` Clauses, and Exit Code 70
+
+Because the verifier cannot see inside C code, every `ensure` clause on a foreign routine that can be compiled to C is checked immediately after each call, along with implicit `range` checks that a returned `CHAR` is a valid Unicode scalar value and a returned `BOOL` is `0` or `1`.
+
+If a compiled `ensure` or `range` check fails at run time, the program prints:
+
+```text
+error: foreign contract violated: HASH.sha256.digest_length
+```
+
+to standard error and exits with code **70** (`EX_SOFTWARE`). Exit code 70 means a native shim broke its contract—a bug in the shim, not an expected external condition—so the runtime stops before a false value can reach verified Gardel code.
+
+When a postcondition mentions ghost concepts (such as `model`, `specify`, or a quantifier) that cannot be evaluated in C, the compiler rejects it (`E0505`) unless you explicitly mark the clause `trusted`:
+
+```eiffel
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1048576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+      trusted deterministic_model: Result.model.length = 32
+    end
+```
+
+`trusted` is allowed only in the `ensure` block of a `foreign` routine (`E0506`), keeping every unchecked assumption visible in the source. Foreign routines also cannot be called inside contracts or ghost code (`E0507`), so no proof depends on a foreign value that never crossed a runtime check.
+
 ---
 
 ## 14. Reactive Programs
@@ -2999,9 +3118,11 @@ SpecifySection::= "specify" VisList ( RoutineDecl | LawDecl )+
 
 RoutineDecl   ::= LowerIdent TypeParams? Params? ":" Type
                     RequireBlock? VariantBlock?
-                    "do" Block
+                    RoutineBody
                     EnsureBlock?
                   "end"
+RoutineBody   ::= "do" Block
+                | "foreign" String String
 
 LawDecl       ::= "law" LowerIdent Params
                     RequireBlock? TriggerBlock? VariantBlock?
@@ -3010,7 +3131,8 @@ LawDecl       ::= "law" LowerIdent Params
                   "end"
 
 RequireBlock  ::= "require" TaggedPred+
-EnsureBlock   ::= "ensure" TaggedPred+
+EnsureBlock   ::= "ensure" EnsureClause+
+EnsureClause  ::= "trusted"? LowerIdent ":" Expr
 InvariantBlock::= "invariant" TaggedPred+
 VariantBlock  ::= "variant" Expr ( "," Expr )*
 TaggedPred    ::= LowerIdent ":" Expr

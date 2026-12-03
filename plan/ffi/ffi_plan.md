@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: proposal. How Gardel calls code written in other languages, and how other languages will later call Gardel.
+Status: G.0 complete (2026-12-02; spec §11.7, §11.8, §12, §15 and guide updated). How Gardel calls code written in other languages, and how other languages will later call Gardel. Core implementation steps G.0 to G.3b are detailed in [`ffi_core_plan.md`](ffi_core_plan.md).
 
 ---
 
@@ -134,7 +134,7 @@ feature {ANY}
 
   sha256(data: BYTES): BYTES
     require
-      bounded: data.length <= 1_048_576
+      bounded: data.length <= 1048576
     foreign "C" "ghash_sha256"
     ensure
       digest_length: Result.length = 32          -- checked after every call
@@ -168,10 +168,12 @@ Static linking only. A dependency's `[native]` section is linked into the projec
 
 | Gardel | C argument | C result |
 |---|---|---|
-| `U64`, `I64`, `F64`, `BOOL`, `CHAR` | the C type the backend already uses | same |
+| `NAT`, `U64`, `I64`, `F64`, `BOOL`, `CHAR` | the C type the backend already uses (`uint64_t`, `int64_t`, `double`, `uint8_t` for `BOOL`, `uint32_t`) | same (`CHAR` checked Unicode scalar, `BOOL` checked 0 or 1, as implicit clause `range`; `BOOL` is not C's `bool`, whose other values are undefined behaviour) |
 | `BYTES` | `const uint8_t *ptr, size_t len`, borrowed for the call | `gardel_bytes` built with `gardel_ffi_bytes_new(len)` from `gardel_ffi.h` |
-| `STRING` | UTF-8 `ptr, len`, borrowed | not allowed: return `BYTES` and decode with `STRING.from_utf8` |
-| `RESULT[E, A]` (result only, `A` crossable, `E` a prelude error) | — | `int32_t` status, `A` through an out pointer |
+| `STRING` | UTF-8 `const uint8_t *ptr, size_t len`, borrowed | not allowed: return `BYTES` and decode with `STRING.from_utf8` |
+| `RESULT[IO_ERROR, A]` (result only, `A` crossable and not a `RESULT`) | — | `int32_t` status (`0` = `Ok(a)`, non-zero `s` = `Error(OsError(s))`), `A` through a trailing out pointer, read only on status 0 |
+| `UNIT` (result only) | — | `void` |
+| `IO[A]` (result only) | — | as `A` |
 | opaque handle (G.6) | `void *` | `void *`, freed by a declared release symbol |
 
 Other ADTs, `SEQ`, `LIST` and closures do not cross. Encode them as `BYTES` (for example with `gjson`).
@@ -188,7 +190,7 @@ pub extern "C" fn ghash_sha256(ptr: *const u8, len: usize) -> gardel_ffi::BytesO
 }
 ```
 
-**G-D5. `ensure` on a foreign routine.** An `ensure` clause the C backend can compile is checked after each call. A failure stops the program with `foreign contract violated: <module>.<routine>.<label>` and exit code 70. A clause it cannot compile is error `E07xx foreign_ensure_unchecked` unless written `trusted label: expr`. `require` is checked statically at call sites, like any routine.
+**G-D5. `ensure` on a foreign routine.** An `ensure` clause the C backend can compile is checked after each call. A failure stops the program with `error: foreign contract violated: <MODULE>.<routine>.<label>` and exit code 70. A clause it cannot compile is error `E0505 foreign_ensure_unchecked` unless written `trusted label: expr`. `require` is checked statically at call sites, like any routine.
 
 This is the first contract that runs, so it changes two statements of the spec, and G.0 must amend both:
 
@@ -225,19 +227,19 @@ The format of the request and reply bytes belongs to the service. `gjson` is the
 | 3 | A replay differed from its log | §11.6 |
 | 70 | A foreign contract was violated (`EX_SOFTWARE`) | G-D5, new |
 
-A program can return 2, 3 or 70 itself, so a code does not prove where it came from. The message on standard error does: each runtime exit prints one line that starts with `gardel:`.
+A program can return 2, 3 or 70 itself, so a code does not prove where it came from. The message on standard error does: each runtime exit prints a line that starts with `error:`.
 
 ### 2.2 Steps
 
-Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlier phases.
+Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlier phases. See [`ffi_core_plan.md`](ffi_core_plan.md) for the detailed breakdown of G.0 to G.3b.
 
 #### G.0 Specification
-- [ ] Spec §12 "Foreign routines": §1.4 requirements, G-D1 to G-D6, the type table, the shim obligations and the error codes.
-- [ ] Amend Principle 3 (§2) and §7.2.1 for run-time checks of foreign `ensure` clauses, and add the row to the obligations table, with the text of G-D5.
-- [ ] One table of runtime exit codes (G-D8), referred to from §11 and §11.6.
-- [ ] §11.6: `Native` and `NativeReply`, their rules (§1.6), and their scripted and log forms.
-- [ ] Guide section with the `HASH` example, a C shim and a Rust shim.
-- Acceptance: spec and this plan agree.
+- [x] Spec §11.7 "Foreign routines": §1.4 requirements, G-D1 to G-D6, N1–N8, the type table, the shim obligations and error codes `E0501`–`E0508`.
+- [x] Amend Principle 3 (§2) and §7.2.1 for run-time checks of foreign `ensure` clauses, add the row to §12's obligations table, and document foreign verification semantics in §12 and grammar in §15.
+- [x] One table of runtime exit codes (§11.8, G-D8), referred to from §11 and §11.6.
+- [ ] §11.6: `Native` and `NativeReply`, their rules (§1.6), and their scripted and log forms (deferred to G.6b).
+- [x] Guide section "Calling C: Foreign Routines" with pure and effectful C shims, `trusted`, exit 70, and "if in doubt, make it `IO`" (Rust shim example waits for G.4/G.5).
+- Acceptance: spec, guide, and both plans agree.
 
 #### G.1 Parser and checker
 - [ ] Parse `foreign "C" "<symbol>"` as a routine body. `<symbol>` must be a C identifier.
@@ -249,7 +251,7 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the `HASH` module type-checks.
 
 #### G.2 Verifier
-- [ ] Pure foreign: a Boogie function with no body, plus the `ensure` clauses as axioms guarded by `require`. Reuse the E.2 contract-only path (`linked_contract_interface`).
+- [ ] Pure foreign: a Boogie function with no body, its `ensure` clauses assumed after each call, never as a global axiom (a contract no value meets would make every module that sees it prove anything). Reuse the E.2 contract-only path (`linked_contract_interface`).
 - [ ] Effectful foreign: a procedure that returns a fresh value with the `ensure` clauses as postconditions.
 - [ ] Tests:
   - a client proves `sha256(x).length = 32` from the contract;
@@ -332,9 +334,9 @@ G.0 → G.1 → G.2 → G.3 is the core and can ship alone: Gardel calls C. G.4 
 - **False confidence.** A foreign routine declared pure that is not deterministic makes proofs unsound in ways no check finds. The guide must say "if in doubt, make it `IO`", and the trust report makes every pure foreign routine visible.
 - **`gardelc` has no crate dependencies.** None of this adds any: `gardelc` runs `cargo` and `gcc` as programs. Only `tools/gardel-ffi` and the shims are Rust crates.
 
-### 2.5 Open questions
+### 2.5 Open questions (resolved in G.0)
 
-1. Should `trusted` clauses also be allowed outside foreign routines (for example on lemmas)? This plan says no.
-2. Should a pure foreign routine be usable in `ensure`/`specify` (ghost use)? This plan says no: the verifier would rely on code it cannot see, in a place with no run-time check.
-3. Exit code 70 (`EX_SOFTWARE`) for a broken foreign contract, or the code used today for other run-time faults? G-D8 proposes 70: codes 2 and 3 already mean something else, and no other run-time fault has a code today.
-4. Should a native service get its own helper thread (G-D7), or should all services share a pool? One thread each keeps a service free of locks. A pool would let one slow service delay another.
+1. Should `trusted` clauses also be allowed outside foreign routines (for example on lemmas)? **Resolved: No.** `trusted` is allowed only in the `ensure` of a foreign routine (`E0506`).
+2. Should a pure foreign routine be usable in `ensure`/`specify` (ghost use)? **Resolved: No.** A foreign routine may be called only from executable code (`E0507`), so no proof rests on a value no runtime check saw.
+3. Exit code 70 (`EX_SOFTWARE`) for a broken foreign contract, or the code used today for other run-time faults? **Resolved: 70 (`EX_SOFTWARE`)** (spec §11.8), with `error:` prefix on standard error.
+4. Should a native service get its own helper thread (G-D7), or should all services share a pool? **Resolved: One thread per service** (not needed before G.6b).
