@@ -1671,7 +1671,7 @@ Arguments of type `BYTES` or `STRING` cross as borrowed `const uint8_t *ptr, siz
 
 #### An Effectful Foreign Routine
 
-An effectful routine returns `IO[A]`. Expected failures cross as `RESULT[IO_ERROR, A]`, where the C function returns an `int32_t` status (`0` = `GARDEL_FFI_OK` for `Ok(a)`, any non-zero `s` for `Error(OsError(s))`) and writes `A` through a trailing out pointer, which the program reads only when the status is `0` (on an error, leave it unset and allocate nothing). `IO[A]` crosses as `A`, so an `IO[UNIT]` routine is a C function returning `void`:
+An effectful routine returns `IO[A]`. Expected failures cross as `RESULT[IO_ERROR, A]`, where the C function returns an `int32_t` status (`0` = `GARDEL_FFI_OK` for `Ok(a)`, any non-zero `s` for `Error(OsError(s))`) and writes `A` through a trailing out pointer, which the program reads only when the status is `0` (on an error, leave it unset and allocate nothing). `IO[A]` crosses as `A`, so an `IO[UNIT]` routine is a C function returning `void`. Like any `IO` action, it may be called only inside `with IO` in a `program`, as `r <- COUNTER.next`; a call from a pure routine, or nested inside an expression, is an `IO` boundary error:
 
 ```eiffel
 functions COUNTER
@@ -1710,7 +1710,7 @@ error: foreign contract violated: HASH.sha256.digest_length
 
 to standard error and exits with code **70** (`EX_SOFTWARE`). Exit code 70 means a native shim broke its contract—a bug in the shim, not an expected external condition—so the runtime stops before a false value can reach verified Gardel code.
 
-When a postcondition mentions ghost concepts (such as `model`, `specify`, or a quantifier) that cannot be evaluated in C, the compiler rejects it (`E0505`) unless you explicitly mark the clause `trusted`:
+When a postcondition mentions ghost concepts (such as `model`, `specify`, or a quantifier) that cannot be evaluated in C, the compiler rejects it (`E0505`) unless you explicitly mark the clause `trusted`. The same holds for arithmetic: a contract computes `+`, `-`, `*`, `/`, `%`, the shifts and negation over unbounded numbers, and a 64-bit C check could wrap and reach a different answer, so a clause such as `Result > x + 1` must be `trusted` (the wrapping operators `+%`, `-%`, `*%` and the bitwise `&`, `|`, `^` are exact in C and are checked):
 
 ```eiffel
   sha256(data: BYTES): BYTES

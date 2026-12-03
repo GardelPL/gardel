@@ -1152,7 +1152,9 @@ impl<'a> Walker<'a, '_> {
             "Current" => Some(module_self_type(self.module)),
             t => Some(t.to_string()),
         };
-        self.block_returning(&r.stmts, &r.body, want);
+        if r.foreign.is_none() {
+            self.block_returning(&r.stmts, &r.body, want);
+        }
         for (_, e) in &r.ensures {
             self.expr(e);
         }

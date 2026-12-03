@@ -2543,7 +2543,7 @@ Placement rules:
 - An effectful (`IO[A]`) foreign routine is the one exception to §11's rule that `IO` appears only in a `program` module: it may be declared in a `functions` module so libraries can expose native effects, while remaining callable only from a `program`'s `with IO` or another `IO` routine. A `reactive program` has no `IO` and cannot call effectful foreign routines.
 - A foreign routine may not have a `do` body, local statements, or a `variant` (`E0502`).
 - A foreign routine may not be called in contracts or ghost code (`require`, `ensure`, `invariant`, `check`, `assume`, a `law`, or a `specify` routine: `E0507`), so no proof rests on a value that no runtime check observed.
-- One C symbol may not be declared with two different signatures anywhere in the build, dependencies included (`E0504`). The symbol name must be a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`) and must not begin with the reserved prefix `gardel_` (`E0508`).
+- One C symbol may not be declared with two different signatures anywhere in the build, dependencies included (`E0504`). The symbol name must be a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`) and must not be reserved (`E0508`): a C keyword, `main`, a C library function the runtime uses (such as `malloc`, `free` or `exit`), a name C reserves (starting with `__` or `_` and an uppercase letter), or a name the C backend generates (starting with `gardel_`, `drop_`, `dup_`, `make_`, `string_` or `TAG_`, or containing `__`).
 
 #### Syntax
 
@@ -2619,7 +2619,7 @@ Only the types in the table below may appear in a foreign routine's parameters o
 
 - **Preconditions (`require`)** are proved statically at call sites as for any Gardel routine; they are never checked at run time.
 - **Value bounds.** Every C value of `uint64_t`, `int64_t`, and `double` is a valid `NAT`/`U64`, `I64`, or `F64`. A `CHAR` result is checked after every call to be a Unicode scalar value ($[0, \text{0xD7FF}] \cup [\text{0xE000}, \text{0x10FFFF}]$), and a `BOOL` result (a `uint8_t`) is checked to be `0` or `1`, under the implicit clause label `range`.
-- **Postconditions (`ensure`).** Every `ensure` clause that the C backend can compile (no ghost symbols such as `specify`, `model`, or quantifiers) is evaluated immediately after the foreign call, with parameters and `Result` bound. A clause that cannot be compiled is a static error (`E0505`) unless marked `trusted`.
+- **Postconditions (`ensure`).** Every `ensure` clause that the C backend can compile is evaluated immediately after the foreign call, with parameters and `Result` bound. A clause is compilable when it uses no ghost symbols (such as `specify` routines and `model`), no quantifiers, and none of `+`, `-`, `*`, `/`, `%`, `<<`, `>>` or negation (other than of a literal): contract arithmetic is over unbounded numbers, and a 64-bit C evaluation could wrap or trap and so disagree with what the verifier assumes. The wrapping operators `+%`, `-%`, `*%` and the bitwise `&`, `|`, `^` mean the same on both sides and are compilable. A clause that cannot be compiled is a static error (`E0505`) unless marked `trusted`.
 - **Violation handling.** If an implicit `range` check or a compiled `ensure` clause evaluates to `False`, the runtime prints:
   ```text
   error: foreign contract violated: <MODULE>.<routine>.<label>
@@ -2647,7 +2647,7 @@ Every C shim linked into a Gardel program must uphold the following obligations 
 | `E0505: foreign_ensure_unchecked` | An `ensure` clause on a `foreign` routine cannot be compiled to a runtime C check and is not marked `trusted` |
 | `E0506: trusted_outside_foreign` | `trusted` appears on a clause outside the `ensure` block of a `foreign` routine |
 | `E0507: foreign_in_contract` | A `foreign` routine is called inside a `require`, `ensure`, `invariant`, `check`, `assume`, `law`, or `specify` routine |
-| `E0508: foreign_symbol_invalid` | A `foreign` symbol is not a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`), starts with the reserved prefix `gardel_`, or uses an unsupported ABI string |
+| `E0508: foreign_symbol_invalid` | A `foreign` symbol is not a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`), is reserved (a C keyword, `main`, a C library function the runtime uses, a name C reserves, or a name the C backend generates, §11.7), or uses an unsupported ABI string |
 
 ### 11.8 Runtime exit codes
 

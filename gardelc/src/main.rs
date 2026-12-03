@@ -21,6 +21,7 @@ mod compat;
 mod check_log_cmd;
 mod doc_cmd;
 mod fmt_cmd;
+mod foreign;
 pub mod manifest;
 mod mutate_cmd;
 mod names;
@@ -433,6 +434,16 @@ pub struct VariantDecl {
     pub fields: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignDecl {
+    pub abi: String,
+    pub symbol: String,
+    /// 1-based line number of the `foreign` clause.
+    pub span: usize,
+    /// True if a `do` block was also written on this foreign routine (`E0502`).
+    pub has_do: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoutineDecl {
     pub name: String,
@@ -444,6 +455,9 @@ pub struct RoutineDecl {
     pub stmts: Vec<Stmt>,
     pub body: Expr,
     pub ensures: Vec<(String, Expr)>,
+    pub foreign: Option<ForeignDecl>,
+    /// Labels of `ensure` clauses marked `trusted` (§11.7).
+    pub trusted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -904,7 +918,13 @@ pub fn tokenize_with_spans(src: &str) -> Result<SpannedTokens, LexError> {
         } else if c.is_ascii_digit() {
             let start = i;
             let start_line = current_line;
-            while i < chars.len() && chars[i].is_ascii_digit() {
+            let mut digits = String::new();
+            while i < chars.len() {
+                if chars[i].is_ascii_digit() {
+                    digits.push(chars[i]);
+                } else if !(chars[i] == '_' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
+                    break;
+                }
                 i += 1;
             }
             if i < chars.len()
@@ -912,21 +932,27 @@ pub fn tokenize_with_spans(src: &str) -> Result<SpannedTokens, LexError> {
                 && i + 1 < chars.len()
                 && chars[i + 1].is_ascii_digit()
             {
+                digits.push('.');
                 i += 1; // skip '.'
-                while i < chars.len() && chars[i].is_ascii_digit() {
+                while i < chars.len() {
+                    if chars[i].is_ascii_digit() {
+                        digits.push(chars[i]);
+                    } else if !(chars[i] == '_'
+                        && chars.get(i + 1).is_some_and(char::is_ascii_digit))
+                    {
+                        break;
+                    }
                     i += 1;
                 }
-                let s: String = chars[start..i].iter().collect();
-                let val = s.parse::<f64>().map_err(|e| LexError {
-                    message: format!("Invalid float literal '{s}': {e}"),
+                let val = digits.parse::<f64>().map_err(|e| LexError {
+                    message: format!("Invalid float literal '{digits}': {e}"),
                     position: start,
                 })?;
                 tokens.push(Token::Float(val));
                 lines.push(start_line);
             } else {
-                let s: String = chars[start..i].iter().collect();
-                let val = s.parse::<u128>().map_err(|e| LexError {
-                    message: format!("Invalid integer literal '{s}': {e}"),
+                let val = digits.parse::<u128>().map_err(|e| LexError {
+                    message: format!("Invalid integer literal '{digits}': {e}"),
                     position: start,
                 })?;
                 tokens.push(Token::Int(val));
@@ -1431,7 +1457,38 @@ impl Parser {
                     && s != "variant"
                     && s != "trigger"
                     && s != "do"
+                    && s != "foreign"
         )
+    }
+
+    fn is_trusted_pred_start(&self) -> bool {
+        matches!(
+            (
+                &self.tokens[self.pos],
+                self.tokens.get(self.pos + 1),
+                self.tokens.get(self.pos + 2)
+            ),
+            (Token::Ident(t), Some(Token::Ident(s)), Some(Token::Colon))
+                if t == "trusted"
+                    && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                    && s != "end"
+                    && s != "ensure"
+                    && s != "invariant"
+                    && s != "variant"
+                    && s != "trigger"
+                    && s != "do"
+                    && s != "foreign"
+        )
+    }
+
+    fn expect_str_lit(&mut self) -> Result<String, ParseError> {
+        match self.next() {
+            Token::Str(s) => Ok(s),
+            other => Err(ParseError {
+                message: format!("Expected string literal, got {other:?}"),
+                token_pos: self.pos,
+            }),
+        }
     }
 
     fn expect(&mut self, expected: Token) -> Result<(), ParseError> {
@@ -2137,18 +2194,56 @@ impl Parser {
             }
         }
 
-        self.expect_kw("do")?;
-        let body_start = self.pos;
-        let (stmts, body) = self.parse_block()?;
-        self.site(body_start, SiteKind::Body);
+        let (stmts, body, foreign) = if self.is_kw("foreign") {
+            let line = self.lines.get(self.pos).copied().unwrap_or(1);
+            self.next();
+            let abi = self.expect_str_lit()?;
+            let symbol = self.expect_str_lit()?;
+            let mut has_do = false;
+            let mut stmts = Vec::new();
+            let mut body = Expr::Int(0);
+            if self.is_kw("do") {
+                has_do = true;
+                self.next();
+                let body_start = self.pos;
+                let (s, b) = self.parse_block()?;
+                self.site(body_start, SiteKind::Body);
+                stmts = s;
+                body = b;
+            }
+            (stmts, body, Some(ForeignDecl { abi, symbol, span: line, has_do }))
+        } else {
+            self.expect_kw("do")?;
+            let body_start = self.pos;
+            let (stmts, body) = self.parse_block()?;
+            self.site(body_start, SiteKind::Body);
+            let foreign = if self.is_kw("foreign") {
+                let line = self.lines.get(self.pos).copied().unwrap_or(1);
+                self.next();
+                let abi = self.expect_str_lit()?;
+                let symbol = self.expect_str_lit()?;
+                Some(ForeignDecl { abi, symbol, span: line, has_do: true })
+            } else {
+                None
+            };
+            (stmts, body, foreign)
+        };
 
         let mut ensures = Vec::new();
+        let mut trusted = Vec::new();
         if self.is_kw("ensure") {
             self.next();
-            while self.is_tagged_pred_start() {
+            while self.is_tagged_pred_start() || self.is_trusted_pred_start() {
+                let is_trusted = self.is_trusted_pred_start();
+                if is_trusted {
+                    self.next();
+                }
                 let tag = self.expect_lower_ident()?;
                 self.expect(Token::Colon)?;
                 let expr = self.parse_ghost_expr()?;
+                if is_trusted {
+                    trusted.push(tag.clone());
+                }
                 ensures.push((tag, expr));
             }
         }
@@ -2165,6 +2260,8 @@ impl Parser {
             stmts,
             body,
             ensures,
+            foreign,
+            trusted,
         })
     }
 
@@ -3451,7 +3548,10 @@ pub fn check_visibility_and_semantics(m: &ModuleDecl) -> Vec<Diagnostic> {
                     r.name, m.name
                 ),
             ));
-        } else if (is_io_ret || uses_io) && m.kind != ModuleKind::Program {
+        } else if (is_io_ret || uses_io)
+            && m.kind != ModuleKind::Program
+            && !(r.foreign.is_some() && m.kind == ModuleKind::Functions && !uses_io)
+        {
             diags.push(Diagnostic::basic(
                 "error",
                 "Phase 4 (IO Boundary Violation)",
@@ -4787,6 +4887,8 @@ fn convert_expr_lambdas(
                     stmts: stmts.clone(),
                     body: (**body).clone(),
                     ensures: Vec::new(),
+                    foreign: None,
+                    trusted: Vec::new(),
                 };
                 combinators.push(TopLevelCombinator {
                     env_struct: None,
@@ -4828,6 +4930,8 @@ fn convert_expr_lambdas(
                     stmts: sub_stmts,
                     body: sub_body,
                     ensures: Vec::new(),
+                    foreign: None,
+                    trusted: Vec::new(),
                 };
 
                 combinators.push(TopLevelCombinator {
@@ -11175,11 +11279,11 @@ fn emit_own_boogie_parts(
         } else {
             fn_f_app.clone()
         };
-        let body_expr = match scope {
-            BoogieEmitScope::Full => {
-                emit_boogie_block_expr(&r.stmts, &r.body, m, &empty_fields, "_fuel", &strings)
-            }
-            BoogieEmitScope::ContractOnly => String::new(),
+        let no_body = scope == BoogieEmitScope::ContractOnly || r.foreign.is_some();
+        let body_expr = if no_body {
+            String::new()
+        } else {
+            emit_boogie_block_expr(&r.stmts, &r.body, m, &empty_fields, "_fuel", &strings)
         };
         let guard_str = if pre_guards.is_empty() {
             String::new()
@@ -11202,14 +11306,13 @@ fn emit_own_boogie_parts(
         };
         // A routine that binds values from the outside world (`x <- IO.read_line`) is not a
         // function of its arguments: it gets no definitional axiom (it stays opaque).
-        let binds_io = match scope {
-            BoogieEmitScope::Full => {
-                r.stmts
-                    .iter()
-                    .any(|st| matches!(st, Stmt::Let(_, e) if expr_has_io_bind(e)))
-                    || expr_has_io_bind(&r.body)
-            }
-            BoogieEmitScope::ContractOnly => r.ret_type.starts_with("IO[") || r.ret_type == "IO",
+        let binds_io = if no_body {
+            r.ret_type.starts_with("IO[") || r.ret_type == "IO"
+        } else {
+            r.stmts
+                .iter()
+                .any(|st| matches!(st, Stmt::Let(_, e) if expr_has_io_bind(e)))
+                || expr_has_io_bind(&r.body)
         };
         // Task H.0b: a Boolean routine with no `require` is false of a list out of its type's
         // range, such as a `LIST[U64]` with a negative element. Its definition is then whole
@@ -11227,7 +11330,7 @@ fn emit_own_boogie_parts(
         } else {
             format!("{} ==> ", number_guards.iter().map(|g| g.as_str()).collect::<Vec<_>>().join(" && "))
         };
-        if !binds_io && scope == BoogieEmitScope::Full {
+        if !binds_io && !no_body {
             if range_defined {
                 out.push_str(&format!(
                     "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {number_guard_str}{fn_succ_app} == ({} && ({body_expr})));\n",
@@ -11241,7 +11344,7 @@ fn emit_own_boogie_parts(
                 ));
             }
         }
-        if range_defined && !binds_io {
+        if range_defined && !binds_io && !no_body {
             let numbers = number_guards.iter().map(|g| format!("{g} && ")).collect::<String>();
             out.push_str(&format!(
                 "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {numbers}{fn_succ_app} ==> {});\n",
@@ -11260,13 +11363,13 @@ fn emit_own_boogie_parts(
         // higher term and only makes the lower one, so it cannot loop. Guarding the definition
         // at the fuel of its application instead, or dropping the step's guard, unfolded more,
         // and stage C of `ghttp`'s round trip ran out of resources with either.
-        if !binds_io && scope == BoogieEmitScope::Full {
+        if !binds_io && !no_body {
             out.push_str(&format!(
                 "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {guard_str}{fn_succ_app} == {fn_f_app});\n",
                 q_params.join(", ")
             ));
         }
-        if scope == BoogieEmitScope::Full && BV_TWINS.with(|t| t.borrow().contains(&r.name)) {
+        if !no_body && BV_TWINS.with(|t| t.borrow().contains(&r.name)) {
             out.push_str(&emit_bv_twin(r, m, &strings));
             // The routine is its twin, at any fuel, as a twin has no recursion to bound. So a
             // fact proven of twins, as a law, holds of the routine where a body uses it. The
@@ -11286,7 +11389,7 @@ fn emit_own_boogie_parts(
         // unfold. Its laws speak of it at `DefaultFuel`, while a body that calls it, such as
         // `find(id) do Current.items.get(id) end`, unfolds to a call at one fuel less, which
         // the laws never reached.
-        if !binds_io && scope == BoogieEmitScope::ContractOnly {
+        if !binds_io && no_body {
             let default_app = format!(
                 "fn_{}({})",
                 r.name,
@@ -12310,6 +12413,9 @@ fn emit_boogie_verify_routine(
     m: &ModuleDecl,
     strings: &[String],
 ) -> String {
+    if r.foreign.is_some() {
+        return String::new();
+    }
     let mut s = String::new();
     let mut all_tps = m.type_params.clone();
     for tp in &r.type_params {
@@ -17497,6 +17603,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("compat.rs", include_str!("compat.rs")),
     ("doc_cmd.rs", include_str!("doc_cmd.rs")),
     ("fmt_cmd.rs", include_str!("fmt_cmd.rs")),
+    ("foreign.rs", include_str!("foreign.rs")),
     ("host_files.rs", include_str!("host_files.rs")),
     ("main.rs", include_str!("main.rs")),
     ("manifest.rs", include_str!("manifest.rs")),
@@ -21683,6 +21790,8 @@ pub fn contract_only_module(m: &ModuleDecl) -> ModuleDecl {
                 stmts: Vec::new(),
                 body: Expr::Int(0),
                 ensures,
+                foreign: r.foreign.clone(),
+                trusted: r.trusted.clone(),
             },
         ))
     };
@@ -22811,7 +22920,8 @@ pub fn check_and_verify_project(units: &mut [SourceUnit], opts: VerifyOptions) -
             };
         }
     }
-    let name_errors = names::check_names(units, opts.prelude_mode, &concept_map);
+    let mut name_errors = names::check_names(units, opts.prelude_mode, &concept_map);
+    name_errors.extend(foreign::check_foreign(units, opts.prelude_mode));
     if !name_errors.is_empty() {
         // Nothing can be verified, but what the static checks found still stands.
         let mut fatal: Vec<Diagnostic> = pre
@@ -23032,7 +23142,24 @@ fn print_inspect_json(verified: bool, modules: &[String], concepts: &[String], d
     println!("}}");
 }
 
+/// The stack of the thread `gardelc` runs on. Parsing, checking and translating are
+/// recursive over expressions, and a long generated one (as `gtui`'s `CHAR_WIDTH`, a
+/// chain of hundreds of `or`s) passes the 1 MiB a main thread has on Windows,
+/// particularly in a debug build. This is address space, committed only as used.
+const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
+    let worker = std::thread::Builder::new()
+        .name("gardelc".into())
+        .stack_size(COMPILER_STACK_BYTES)
+        .spawn(compiler_main)
+        .expect("start the compiler thread");
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn compiler_main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|a| a == "test") {
         std::process::exit(test_cmd::run(&args[2..]));
