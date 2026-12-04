@@ -336,6 +336,33 @@ fn make_diag(
     d
 }
 
+pub(crate) const FOREIGN_NOT_BUILT: &str = "Phase G (Foreign Build Unavailable)";
+
+/// Until G.3 compiles foreign routines (wrappers, run-time checks of their `ensure`
+/// clauses, `[native]` sources), the C backend would give each one the parser's
+/// placeholder body, so a build that reaches one is refused. Checking (`--inspect`)
+/// is not a build and stays allowed.
+pub(crate) fn check_foreign_not_built(units: &[SourceUnit]) -> Vec<(usize, Diagnostic)> {
+    let mut out = Vec::new();
+    for (ui, u) in units.iter().enumerate() {
+        for m in &u.ast.modules {
+            for (_, r) in m.feature_routines.iter().chain(m.create_routines.iter()) {
+                let Some(f) = &r.foreign else { continue };
+                let message = format!(
+                    "foreign routine `{}.{}` (C symbol `{}`) cannot be built yet: compiling foreign routines is Phase G.3. \
+                     Check the project with `--inspect` until then",
+                    m.name, r.name, f.symbol
+                );
+                let tag = "foreign_not_built";
+                let mut d = make_diag(FOREIGN_NOT_BUILT, &m.name, &r.name, tag, message, u, None);
+                d.span = Some(locate_span(&u.src, &u.path, "foreign", &r.name));
+                out.push((ui, d));
+            }
+        }
+    }
+    out
+}
+
 /// Runs all Phase G.1 static checks (`E0501`–`E0508`) across every module in `units`.
 pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Diagnostic> {
     let mut diags = Vec::new();

@@ -582,13 +582,19 @@ end
 }
 
 #[test]
-fn effectful_foreign_call_sequenced_in_program_passes_g1_checks() {
-    // Translating and verifying the call is G.2 work; G.1 only accepts its placement.
-    let src = format!(
-        "{COUNTER}
-program MAIN
+fn effectful_foreign_call_sequenced_in_program_verifies() {
+    // In Gardel, cross-module references link across files in a project.
+    let d = Dir::new("io_call_ok");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"io-call-ok\"\nversion = \"0.1.0\"\n",
+    );
+    d.write("src/counter.gdl", COUNTER);
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
 
-feature {{ANY}}
+feature {ANY}
 
   main(args: SEQ[STRING]): IO[EXIT_CODE]
     do
@@ -604,15 +610,13 @@ feature {{ANY}}
     end
 
 end
-"
+"#,
     );
-    let out = check_single("io_call_ok", "f.gdl", &src);
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
     let text = all(&out);
-    // TODO(G.2): the call is not yet translated for the verifier (`E0199 ...
-    // undeclared function: fn_next`); once it is, assert `out.status.success()`.
     assert!(
-        !text.contains("IO Boundary Violation") && !text.contains("E050"),
-        "a sequenced IO foreign call in a program should pass the G.1 checks:\n{text}"
+        out.status.success() && !text.contains("[ERROR]"),
+        "a sequenced IO foreign call in a program should verify:\n{text}"
     );
 }
 
@@ -699,11 +703,12 @@ feature {ANY}
 
 end
 "#;
-    let out = check_single("unit_ok", "log.gdl", ok);
+    let out = verify_single("unit_ok", ok);
     let text = all(&out);
-    // TODO(G.2): the verifier's translation has no `UNIT` type yet (`E0199 ...
-    // undeclared type: UNIT`); once it does, assert `out.status.success()`.
-    assert!(!text.contains("E050"), "UNIT results should cross:\n{text}");
+    assert!(
+        out.status.success() && !text.contains("[ERROR]"),
+        "UNIT results should cross and verify:\n{text}"
+    );
 
     // A `UNIT` parameter does not (a routine with nothing to pass takes none).
     let bad = "functions F\nfeature {ANY}\n  f(u: UNIT): U64\n    foreign \"C\" \"f_unit\"\n    end\nend\n";
@@ -729,5 +734,498 @@ fn toml_arrays_only_in_native() {
     assert!(
         !out.status.success() && text.contains("arrays are supported only in the `[native]` table"),
         "an array outside [native] must be refused:\n{text}"
+    );
+}
+
+// --- Phase G.2: Verifier tests ---
+
+const HASH_MOD: &str = r#"functions HASH
+
+feature {ANY}
+
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1_048_576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+    end
+
+end
+"#;
+
+#[test]
+fn g2_pure_foreign_client_proves_length_and_byte_range() {
+    let d = Dir::new("g2_pure_client");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"g2-client\"\nversion = \"0.1.0\"\n",
+    );
+    d.write("src/hash.gdl", HASH_MOD);
+    d.write(
+        "src/client.gdl",
+        r#"functions CLIENT
+
+feature {ANY}
+
+  first_digest_byte(data: BYTES): U64
+    require
+      bounded: data.length <= 1_048_576
+    do
+      let d = HASH.sha256(data)
+      d.at(0)
+    ensure
+      is_octet: Result < 256
+    end
+
+  digest_size(data: BYTES): NAT
+    require
+      bounded: data.length <= 1_048_576
+    do
+      HASH.sha256(data).length
+    ensure
+      is_32: Result = 32
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        out.status.success() && !text.contains("[ERROR]"),
+        "client should prove digest length and byte range from HASH.sha256:\n{text}"
+    );
+}
+
+#[test]
+fn g2_pure_foreign_cannot_prove_unclaimed_inequality() {
+    let d = Dir::new("g2_not_equal");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"g2-neq\"\nversion = \"0.1.0\"\n",
+    );
+    d.write("src/hash.gdl", HASH_MOD);
+    d.write(
+        "src/client.gdl",
+        r#"functions CLIENT
+
+feature {ANY}
+
+  not_identity(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1_048_576
+    do
+      HASH.sha256(data)
+    ensure
+      differs: not Result.equals(data)
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        text.contains("Postcondition Violation") && text.contains("differs"),
+        "unclaimed inequality HASH.sha256(x) /= x must fail naming the clause:\n{text}"
+    );
+}
+
+#[test]
+fn g2_contradictory_trusted_ensures_do_not_prove_false_when_uncalled() {
+    // Same module: `innocent` never calls `bogus`, so it must NOT prove `False`.
+    let same_mod = r#"functions CONTRADICT
+
+feature {ANY}
+
+  bogus(x: U64): U64
+    foreign "C" "c_bogus"
+    ensure
+      trusted is_zero: Result = 0
+      trusted is_one: Result = 1
+    end
+
+  innocent(x: U64): U64
+    do
+      x
+    ensure
+      absurd: False
+    end
+
+end
+"#;
+    let out = verify_single("g2_contra_same", same_mod);
+    let text = all(&out);
+    assert!(
+        text.contains("Postcondition Violation") && text.contains("absurd"),
+        "contradictory foreign contract must not prove False in an uncalled sibling:\n{text}"
+    );
+
+    // Cross-module: `CLIENT` links `CONTRADICT` (calls `ok`) and never calls `bogus`.
+    let d = Dir::new("g2_contra_cross");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"g2-contra\"\nversion = \"0.1.0\"\n",
+    );
+    d.write(
+        "src/contradict.gdl",
+        r#"functions CONTRADICT
+
+feature {ANY}
+
+  bogus(x: U64): U64
+    foreign "C" "c_bogus"
+    ensure
+      trusted is_zero: Result = 0
+      trusted is_one: Result = 1
+    end
+
+  ok(x: U64): U64
+    do
+      x
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/client.gdl",
+        r#"functions CLIENT
+
+feature {ANY}
+
+  try_false(x: U64): U64
+    do
+      CONTRADICT.ok(x)
+    ensure
+      absurd: False
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        text.contains("Postcondition Violation") && text.contains("absurd"),
+        "contradictory foreign contract must not prove False in a client that never calls it:\n{text}"
+    );
+}
+
+#[test]
+fn g2_effectful_foreign_two_calls_cannot_be_proved_equal_but_use_ensure() {
+    let d = Dir::new("g2_eff_neq");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"g2-eff\"\nversion = \"0.1.0\"\n",
+    );
+    d.write(
+        "src/rng.gdl",
+        r#"functions RNG
+
+feature {ANY}
+
+  next(seed: U64): IO[U64]
+    require
+      nonzero: seed > 0
+    foreign "C" "grng_next"
+    ensure
+      positive: Result > 0
+    end
+
+end
+"#,
+    );
+    // First: proving the `ensure` (`positive`) holds on both calls succeeds.
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  need_positive(n: U64): NAT
+    require
+      pos: n > 0
+    do
+      0
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        a <- RNG.next(7)
+        b <- RNG.next(7)
+        IO.exit(need_positive(a) + need_positive(b))
+      end
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        out.status.success() && !text.contains("[ERROR]"),
+        "effectful foreign ensure should be assumed on each bound result:\n{text}"
+    );
+
+    // Second: claiming two calls with the same argument are equal must be rejected.
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  need_equal(a: U64, b: U64): NAT
+    require
+      same: a = b
+    do
+      0
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        a <- RNG.next(7)
+        b <- RNG.next(7)
+        IO.exit(need_equal(a, b))
+      end
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        text.contains("Precondition Violation") && text.contains("same"),
+        "two calls of an effectful foreign routine with the same argument must not prove equal:\n{text}"
+    );
+
+    // Third: breaking the effectful foreign routine's `require` is rejected.
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        a <- RNG.next(0)
+        IO.exit(0)
+      end
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        text.contains("Precondition Violation") && text.contains("nonzero"),
+        "breaking an effectful foreign routine's require must be rejected:\n{text}"
+    );
+}
+
+#[test]
+fn g2_foreign_in_dependency_package() {
+    let d = Dir::new("g2_dep");
+    d.write(
+        "hash-dep/Gardel.toml",
+        "[project]\nname = \"hash-dep\"\nversion = \"0.1.0\"\n",
+    );
+    d.write("hash-dep/src/hash.gdl", HASH_MOD);
+
+    d.write(
+        "app/Gardel.toml",
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nhash-dep = { path = \"../hash-dep\" }\n",
+    );
+    d.write(
+        "app/src/client.gdl",
+        r#"functions CLIENT
+
+feature {ANY}
+
+  digest_len(data: BYTES): NAT
+    require
+      bounded: data.length <= 1_048_576
+    do
+      HASH.sha256(data).length
+    ensure
+      is_32: Result = 32
+    end
+
+  first_byte(data: BYTES): U64
+    require
+      bounded: data.length <= 1_048_576
+    do
+      HASH.sha256(data).at(0)
+    ensure
+      is_octet: Result < 256
+    end
+
+end
+"#,
+    );
+    let out = gardelc(&d.path.join("app"), &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        out.status.success() && !text.contains("[ERROR]"),
+        "client should prove digest length and byte range across a package boundary:\n{text}"
+    );
+}
+
+#[test]
+fn g2_foreign_contract_well_definedness_checked() {
+    // Division by zero in `require` must be caught by `Verify_<r>`.
+    let bad_req = r#"functions BAD_REQ
+
+feature {ANY}
+
+  f(x: U64): U64
+    require
+      div_zero: 10 / x > 0
+    foreign "C" "c_bad_req"
+    end
+
+end
+"#;
+    let out = verify_single("g2_wf_req", bad_req);
+    let text = all(&out);
+    assert!(
+        text.contains("Division by Zero"),
+        "foreign require with unchecked division by zero must fail verification:\n{text}"
+    );
+
+    // Out-of-bounds `Result.at(0)` in `ensure` without `Result.length > 0` must be caught.
+    let bad_ens = r#"functions BAD_ENS
+
+feature {ANY}
+
+  f(data: BYTES): BYTES
+    foreign "C" "c_bad_ens"
+    ensure
+      first_zero: Result.at(0) = 0
+    end
+
+end
+"#;
+    let out = verify_single("g2_wf_ens", bad_ens);
+    let text = all(&out);
+    assert!(
+        text.contains("Precondition Violation"),
+        "foreign ensure with unchecked Result.at(0) must fail verification:\n{text}"
+    );
+}
+
+const TICKS: &str = r#"functions TICKS
+
+feature {ANY}
+
+  next: IO[U64]
+    foreign "C" "gticks_next"
+    ensure
+      positive: Result > 0
+    end
+
+end
+"#;
+
+fn ticks_project(name: &str, main: &str) -> Dir {
+    let d = Dir::new(name);
+    d.write("Gardel.toml", "[project]\nname = \"ticks\"\nversion = \"0.1.0\"\n");
+    d.write("src/ticks.gdl", TICKS);
+    d.write("src/main.gdl", main);
+    d
+}
+
+#[test]
+fn g2_build_with_foreign_refused_until_g3() {
+    // The C backend has no foreign routines until G.3: it would compile the parser's
+    // placeholder body (`return 0`), breaking the `ensure` the verifier assumed.
+    let main = r#"program MAIN
+
+feature {ANY}
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        n <- TICKS.next
+        IO.exit(0)
+      end
+    end
+
+end
+"#;
+    let d = ticks_project("g2_no_build", main);
+    let out = gardelc(&d.path, &["--project", "."]);
+    let text = all(&out);
+    assert!(
+        !out.status.success() && text.contains("Foreign Build Unavailable") && text.contains("TICKS.next"),
+        "a build reaching a foreign routine must be refused until G.3:\n{text}"
+    );
+    assert!(!d.path.join("build").join("main.c").exists(), "no C may be emitted:\n{text}");
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    assert!(out.status.success(), "checking stays allowed:\n{}", all(&out));
+}
+
+#[test]
+fn g2_effectful_calls_in_every_io_position_verify() {
+    // The tail of an `IO` helper, the branches of a bind, a branching action and a helper
+    // whose body branches: every position G.1 accepts is translated.
+    let main = r#"program MAIN
+
+feature {ANY}
+
+  roll: IO[U64]
+    do
+      with IO
+        TICKS.next
+      end
+    end
+
+  pick(b: BOOL): IO[U64]
+    do
+      if b then TICKS.next else TICKS.next end
+    end
+
+  need_positive(n: U64): NAT
+    require
+      pos: n > 0
+    do
+      0
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        if args.length > 0 then TICKS.next else TICKS.next end
+        a <- roll
+        b <- pick(True)
+        n <- if args.length > 0 then TICKS.next else 7 end
+        IO.exit(need_positive(n))
+      end
+    end
+
+end
+"#;
+    let d = ticks_project("g2_io_positions", main);
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        out.status.success() && !text.contains("[ERROR]"),
+        "every IO position of an effectful foreign call should verify, keeping the ensure through an `if`:\n{text}"
+    );
+
+    // The other branch's value is not covered by the foreign `ensure`.
+    let bad = main.replace("else 7 end", "else 0 end");
+    let d = ticks_project("g2_io_positions_bad", &bad);
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    let text = all(&out);
+    assert!(
+        text.contains("Precondition Violation") && text.contains("pos"),
+        "a branch value outside the ensure must be caught:\n{text}"
     );
 }

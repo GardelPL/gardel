@@ -8467,7 +8467,8 @@ impl<'a> ConceptWalk<'a> {
                         IoStmt::Bind(v, x) => {
                             self.expr(x);
                             if let Some(t) = infer_gardel_type(x, m, ctx) {
-                                bind_boogie_env_type(v, &t);
+                                let inner = foreign::unwrap_io_type(&t).unwrap_or(t.as_str());
+                                bind_boogie_env_type(v, inner);
                             }
                         }
                         IoStmt::Action(x) => self.expr(x),
@@ -9018,7 +9019,8 @@ pub fn check_string_semantics(m: &ModuleDecl, src: &str, input_path: &str) -> Ve
                         IoStmt::Bind(v, x) => {
                             walk(x, rn, m, ctx, out);
                             if let Some(t) = infer_gardel_type(x, m, ctx) {
-                                bind_boogie_env_type(v, &t);
+                                let inner = foreign::unwrap_io_type(&t).unwrap_or(t.as_str());
+                                bind_boogie_env_type(v, inner);
                             }
                         }
                         IoStmt::Action(x) => walk(x, rn, m, ctx, out),
@@ -9041,7 +9043,12 @@ pub fn check_string_semantics(m: &ModuleDecl, src: &str, input_path: &str) -> Ve
         .chain(m.specify_routines.iter())
         .map(|(_, r)| r);
     for r in routines {
-        set_boogie_type_env(m, &r.params, Some(&r.ret_type));
+        let ret_ty = if r.foreign.is_some() {
+            foreign::unwrap_io_type(&r.ret_type).unwrap_or(r.ret_type.as_str())
+        } else {
+            r.ret_type.as_str()
+        };
+        set_boogie_type_env(m, &r.params, Some(ret_ty));
         let ghost = m.specify_routines.iter().any(|(_, g)| std::ptr::eq(g, r));
         let body = EqSite { routine: &r.name, type_params: &r.type_params, runtime: !ghost };
         let contract = body.contract();
@@ -10126,6 +10133,30 @@ fn emit_prelude_contract_interface(p: &ModuleDecl) -> (String, HashSet<String>) 
             ));
             names.insert(name);
         }
+        // Foreign routines have no global postcondition axiom (a contradictory contract
+        // with no body would otherwise prove False everywhere). Instead, each ensure
+        // clause is emitted as an inline predicate assumed at call sites (Phase G.2).
+        if r.foreign.is_some() && !r.ensures.is_empty() {
+            let payload_ty = foreign::unwrap_io_type(&r.ret_type).unwrap_or(r.ret_type.as_str());
+            let ret_bty = map_boogie_type(payload_ty, &cp);
+            let mut post_params = params.clone();
+            post_params.push(format!("Result: {ret_bty}"));
+            let mut post_tys = tys.clone();
+            post_tys.push(ret_bty);
+            set_boogie_type_env(&cp, &r.params, Some(payload_ty));
+            for (idx, (_, ens)) in r.ensures.iter().enumerate() {
+                let body = emit(ens);
+                let Some(tq) = sig_tps(&r.type_params, &post_tys, &body) else {
+                    continue;
+                };
+                let name = format!("post_{}_{idx}", r.name);
+                out.push_str(&format!(
+                    "function {{:inline}} {name}{tq}({}) returns (bool) {{ {body} }}\n",
+                    post_params.join(", "),
+                ));
+                names.insert(name);
+            }
+        }
     }
     clear_boogie_type_env();
     for (idx, law) in prelude_law_markers(p) {
@@ -11180,6 +11211,11 @@ fn emit_own_boogie_parts(
     }
 
     for (r, has_current) in &all_routines {
+        // An effectful (`IO[A]`) foreign routine is never a Boogie function: each call
+        // in `with IO` yields a fresh value (`havoc`) with no relation between calls (G.2).
+        if r.foreign.is_some() && foreign::unwrap_io_type(&r.ret_type).is_some() {
+            continue;
+        }
         set_boogie_type_env(m, &r.params, Some(&r.ret_type));
         let uses_curr = *has_current && !current_indep.contains(&r.name);
         let mut r_all_tps = m.type_params.clone();
@@ -11313,6 +11349,8 @@ fn emit_own_boogie_parts(
                 .iter()
                 .any(|st| matches!(st, Stmt::Let(_, e) if expr_has_io_bind(e)))
                 || expr_has_io_bind(&r.body)
+                // An effectful foreign routine has no Boogie function to define it by (G.2).
+                || calls_effectful_foreign(&r.body, m)
         };
         // Task H.0b: a Boolean routine with no `require` is false of a list out of its type's
         // range, such as a `LIST[U64]` with a negative element. Its definition is then whole
@@ -11429,6 +11467,15 @@ fn emit_own_boogie_parts(
                 "axiom (forall{r_tp_quant} {} :: {ri_trig} {app_c1} == {app_c2});\n",
                 ri_q_params.join(", ")
             ));
+        }
+
+        // Pure foreign routines have no global postcondition axiom (Phase G.2): with no
+        // body to witness satisfiability, a contradictory contract would otherwise prove
+        // `False` in any module that sees it. Their ensures and range facts are assumed
+        // at each call site instead.
+        if r.foreign.is_some() {
+            out.push('\n');
+            continue;
         }
 
         // Opaque Postcondition Frame Axiom (holds at any fuel `_fuel`, including `ZeroFuel`)
@@ -12297,6 +12344,7 @@ fn map_boogie_type(ty: &str, m: &ModuleDecl) -> String {
             return "int".to_string();
         }
         "BOOL" => return "bool".to_string(),
+        "UNIT" | "()" => return "Unit".to_string(),
         "STRING" => {
             if m.name == "STRING" || prelude_string_mode() {
                 return "STRING".to_string();
@@ -12407,6 +12455,153 @@ fn map_boogie_type(ty: &str, m: &ModuleDecl) -> String {
     ty.to_string()
 }
 
+/// Range and type-invariant facts guaranteed of a foreign routine's result `term` of
+/// payload type `ty` (Phase G.2): machine integer ranges, `CHAR` scalar range (enforced
+/// by N8's runtime check), `BYTES` invariant (elements < 256), and `RESULT[IO_ERROR, A]`.
+fn foreign_result_range_facts(ty: &str, term: &str) -> Vec<String> {
+    let ty = ty.trim();
+    match ty {
+        "NAT" | "U64" => vec![format!("in_u64({term})")],
+        "INT" | "I64" => vec![format!("in_i64({term})")],
+        "CHAR" => vec![format!("in_char({term})")],
+        "BYTES" => {
+            if boogie_prelude_ctx().is_some_and(|c| c.module("BYTES").is_some()) {
+                vec![format!("BYTES__BYTES_Invariant({term})")]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => {
+            if let Some(ok_ty) = foreign::unwrap_result_io_error(ty) {
+                let mut facts = Vec::new();
+                if boogie_prelude_ctx().is_some_and(|c| c.module("RESULT").is_some()) {
+                    facts.push(format!("RESULT__RESULT_Invariant({term})"));
+                    let inner =
+                        foreign_result_range_facts(ok_ty, &format!("RESULT__Ok_val({term})"));
+                    if !inner.is_empty() {
+                        facts.push(format!(
+                            "(RESULT__is_Ok({term}) ==> ({}))",
+                            inner.join(" && ")
+                        ));
+                    }
+                }
+                facts
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Contract well-definedness procedure for a `foreign` routine (Phase G.2).
+/// There is no body to verify, and `ensure` clauses are not proved here (they are checked
+/// at run time or marked `trusted`), but both `require` and `ensure` clauses must still
+/// be well-defined (no div-by-zero, no `head` on an empty list, callees' `require`s hold).
+fn emit_boogie_verify_foreign_routine(
+    r: &RoutineDecl,
+    m: &ModuleDecl,
+    strings: &[String],
+) -> String {
+    if r.requires.is_empty() && r.ensures.is_empty() {
+        return String::new();
+    }
+    let payload_ty = foreign::unwrap_io_type(&r.ret_type).unwrap_or(r.ret_type.as_str());
+    set_boogie_type_env(m, &r.params, Some(payload_ty));
+
+    let mut params = Vec::new();
+    for (pn, pt) in &r.params {
+        params.push(format!("{pn}: {}", map_boogie_type(pt, m)));
+    }
+    let ret_bty = map_boogie_type(payload_ty, m);
+    let mut s = format!(
+        "procedure Verify_{}({}) returns (Result: {ret_bty})\n",
+        r.name,
+        params.join(", ")
+    );
+    for (pn, pt) in &r.params {
+        if pt == "NAT" || pt == "U64" {
+            s.push_str(&format!("  requires in_u64({pn});\n"));
+        } else if pt == "INT" || pt == "I64" {
+            s.push_str(&format!("  requires in_i64({pn});\n"));
+        } else if pt == "CHAR" {
+            s.push_str(&format!("  requires in_char({pn});\n"));
+        } else if let Some(fact) = elements_fact(pt, pn) {
+            s.push_str(&format!("  requires {fact};\n"));
+        } else if let Some(p) = boogie_prelude_ctx().and_then(|ctx| {
+            ctx.module(type_head(pt))
+                .filter(|p| !p.invariants.is_empty())
+                .cloned()
+        }) {
+            s.push_str(&format!("  requires {0}__{0}_Invariant({pn});\n", p.name));
+        }
+    }
+    s.push_str("{\n");
+
+    // Contract expressions use unbounded mathematical arithmetic (no 64-bit overflow checks),
+    // while still checking division by zero, shift bounds, list non-emptiness, and callee
+    // preconditions.
+    let mut contract_r = r.clone();
+    contract_r.ret_type = "MATH_INT".to_string();
+    let empty_fields = HashSet::new();
+    let revealed = HashSet::new();
+    let mut code = String::new();
+    code.push_str(&emit_string_literal_lemma_calls());
+    code.push_str("  //LITERAL_BYTE_LEMMAS_MARKER\n");
+
+    for (tag, req_e) in &r.requires {
+        code.push_str(&emit_from_scalar_obligation(
+            req_e, &r.name, m, &revealed, "  ", strings,
+        ));
+        code.push_str(&emit_boogie_expr_obligations(
+            req_e, &contract_r, m, &revealed, 2, strings,
+        ));
+        let req_bpl = emit_boogie_expr_with_strings(
+            req_e,
+            m,
+            &empty_fields,
+            &revealed,
+            "DefaultFuel",
+            strings,
+        );
+        code.push_str(&format!("  assume {req_bpl}; // require:{tag}\n"));
+    }
+
+    if !r.ensures.is_empty() {
+        code.push_str("  havoc Result;\n");
+        for fact in foreign_result_range_facts(payload_ty, "Result") {
+            code.push_str(&format!("  assume {fact};\n"));
+        }
+        for (tag, ens_e) in &r.ensures {
+            code.push_str(&emit_from_scalar_obligation(
+                ens_e, &r.name, m, &revealed, "  ", strings,
+            ));
+            code.push_str(&emit_boogie_expr_obligations(
+                ens_e, &contract_r, m, &revealed, 2, strings,
+            ));
+            let ens_bpl = emit_boogie_expr_with_strings(
+                ens_e,
+                m,
+                &empty_fields,
+                &revealed,
+                "DefaultFuel",
+                strings,
+            );
+            code.push_str(&format!("  assume {ens_bpl}; // ensure:{tag}\n"));
+        }
+    }
+
+    let locals = BOOGIE_OBLIGATION_LOCALS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let mut seen_locals = HashSet::new();
+    for (vname, bty) in &locals {
+        if seen_locals.insert(vname.clone()) {
+            s.push_str(&format!("  var {vname}: {bty};\n"));
+        }
+    }
+    s.push_str(&code);
+    s.push_str("}\n\n");
+    s
+}
+
 fn emit_boogie_verify_routine(
     r: &RoutineDecl,
     has_current: bool,
@@ -12414,7 +12609,7 @@ fn emit_boogie_verify_routine(
     strings: &[String],
 ) -> String {
     if r.foreign.is_some() {
-        return String::new();
+        return emit_boogie_verify_foreign_routine(r, m, strings);
     }
     let mut s = String::new();
     let mut all_tps = m.type_params.clone();
@@ -13464,14 +13659,26 @@ fn collect_proc_locals(
         Expr::WithIo(io_stmts, final_e) => {
             for s in io_stmts {
                 if let IoStmt::Bind(v, e) = s {
-                    // Record the Gardel type too, so a later `match v` instantiates binders.
-                    if let Some(gty) =
-                        boogie_prelude_ctx().and_then(|ctx| infer_gardel_type(e, m, &ctx))
-                    {
-                        bind_boogie_env_type(v, &gty);
+                    let mut leaves = Vec::new();
+                    effectful_foreign_leaves(e, m, &mut leaves);
+                    if let Some((_, callee, _)) = leaves.first() {
+                        let payload_ty =
+                            foreign::unwrap_io_type(&callee.ret_type).unwrap_or(&callee.ret_type);
+                        bind_boogie_env_type(v, payload_ty);
+                        if matches!(payload_ty, "I64" | "INT") {
+                            bind_signed_local(v);
+                        }
+                        out.push((v.clone(), map_boogie_type(payload_ty, m)));
+                    } else {
+                        // Record the Gardel type too, so a later `match v` instantiates binders.
+                        if let Some(gty) =
+                            boogie_prelude_ctx().and_then(|ctx| infer_gardel_type(e, m, &ctx))
+                        {
+                            bind_boogie_env_type(v, &gty);
+                        }
+                        let bty = infer_boogie_expr_type(e, r, m);
+                        out.push((v.clone(), bty));
                     }
-                    let bty = infer_boogie_expr_type(e, r, m);
-                    out.push((v.clone(), bty));
                 }
             }
             collect_proc_locals(&[], final_e, r, m, out);
@@ -13655,6 +13862,164 @@ fn io_fresh_wf(e: &Expr, v: &str, count: Option<&str>) -> Option<String> {
             ))
         }
     }
+}
+
+/// Resolves an effectful (`IO[A]`) foreign call `MOD.r(args)` in `m` to
+/// `(module_name, callee_decl, args)`.
+fn effectful_foreign_call_target(
+    e: &Expr,
+    m: &ModuleDecl,
+) -> Option<(String, RoutineDecl, Vec<Expr>)> {
+    let Expr::MethodCall(recv, rname, args) = e else {
+        return None;
+    };
+    let Expr::Var(v) = &**recv else {
+        return None;
+    };
+    if v == &m.name || v == "Current" || boogie_env_type(v).is_some() {
+        return None;
+    }
+    let ctx = boogie_prelude_ctx()?;
+    let p = ctx.module(v)?;
+    let (callee, _) = find_module_routine(p, rname)?;
+    if callee.foreign.is_some() && foreign::unwrap_io_type(&callee.ret_type).is_some() {
+        Some((v.clone(), callee.clone(), args.clone()))
+    } else {
+        None
+    }
+}
+
+/// The effectful foreign calls that `e` makes in an `IO` position (what G.1's check allows):
+/// the binds and actions of a `with IO`, its tail, and the branches of an `if`/`match` there.
+fn effectful_foreign_leaves(e: &Expr, m: &ModuleDecl, out: &mut Vec<(String, RoutineDecl, Vec<Expr>)>) {
+    match e {
+        Expr::WithIo(stmts, fin) => {
+            for st in stmts {
+                let (IoStmt::Bind(_, x) | IoStmt::Action(x)) = st;
+                effectful_foreign_leaves(x, m, out);
+            }
+            effectful_foreign_leaves(fin, m, out);
+        }
+        Expr::If(_, ts, t, es, el) => {
+            for st in ts.iter().chain(es.iter()) {
+                if let Stmt::Let(_, x) = st {
+                    effectful_foreign_leaves(x, m, out);
+                }
+            }
+            effectful_foreign_leaves(t, m, out);
+            effectful_foreign_leaves(el, m, out);
+        }
+        Expr::Match(_, cases) => {
+            for c in cases {
+                for st in &c.stmts {
+                    if let Stmt::Let(_, x) = st {
+                        effectful_foreign_leaves(x, m, out);
+                    }
+                }
+                effectful_foreign_leaves(&c.body, m, out);
+            }
+        }
+        _ => out.extend(effectful_foreign_call_target(e, m)),
+    }
+}
+
+fn calls_effectful_foreign(e: &Expr, m: &ModuleDecl) -> bool {
+    let mut leaves = Vec::new();
+    effectful_foreign_leaves(e, m, &mut leaves);
+    !leaves.is_empty()
+}
+
+/// Lowers `v <- e` where `e` reaches an effectful foreign routine (Phase G.2). A direct call,
+/// or an `if` whose branches are such calls or plain values, keeps each call's `ensure`
+/// clauses. Any other shape (a `match`, branches with `let`s) gives `v` a fresh value with
+/// only its type's range facts: sound, and a proof that needs more can bind the call itself.
+fn emit_effectful_bind_tree(
+    v: &str,
+    e: &Expr,
+    m: &ModuleDecl,
+    revealed: &HashSet<String>,
+    pad: &str,
+    strings: &[String],
+) -> String {
+    if let Some((pname, callee, args)) = effectful_foreign_call_target(e, m) {
+        return emit_effectful_foreign_bind(v, &pname, &callee, &args, m, revealed, pad, strings);
+    }
+    let empty_fields = HashSet::new();
+    let emit = |x: &Expr| emit_boogie_expr_with_strings(x, m, &empty_fields, revealed, "DefaultFuel", strings);
+    if let Expr::If(c, ts, t, es, el) = e {
+        if ts.is_empty() && es.is_empty() {
+            let inner = format!("{pad}  ");
+            let branch = |x: &Expr| {
+                if calls_effectful_foreign(x, m) {
+                    emit_effectful_bind_tree(v, x, m, revealed, &inner, strings)
+                } else {
+                    format!("{inner}{v} := {};\n", emit(x))
+                }
+            };
+            return format!("{pad}if ({}) {{\n{}{pad}}} else {{\n{}{pad}}}\n", emit(c), branch(t), branch(el));
+        }
+    }
+    let mut leaves = Vec::new();
+    effectful_foreign_leaves(e, m, &mut leaves);
+    let mut s = format!("{pad}havoc {v};\n");
+    if let Some((_, callee, _)) = leaves.first() {
+        let payload_ty = foreign::unwrap_io_type(&callee.ret_type).unwrap_or(&callee.ret_type);
+        for fact in foreign_result_range_facts(payload_ty, v) {
+            s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+        }
+    }
+    s
+}
+
+/// Emits `havoc v;` plus range/invariant and `ensure` assumptions for a bound call
+/// `v <- pname.callee(args)` to an effectful (`IO[A]`) foreign routine (Phase G.2).
+fn emit_effectful_foreign_bind(
+    v: &str,
+    pname: &str,
+    callee: &RoutineDecl,
+    args: &[Expr],
+    m: &ModuleDecl,
+    revealed: &HashSet<String>,
+    pad: &str,
+    strings: &[String],
+) -> String {
+    let mut s = format!("{pad}havoc {v};\n");
+    let payload_ty = foreign::unwrap_io_type(&callee.ret_type).unwrap_or(&callee.ret_type);
+    for fact in foreign_result_range_facts(payload_ty, v) {
+        s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+    }
+    if !callee.ensures.is_empty() {
+        let empty_fields = HashSet::new();
+        let arg_bpls: Vec<String> = args
+            .iter()
+            .map(|a| {
+                emit_boogie_expr_with_strings(
+                    a,
+                    m,
+                    &empty_fields,
+                    revealed,
+                    "DefaultFuel",
+                    strings,
+                )
+            })
+            .collect();
+        if let Some(declared) = boogie_prelude_ctx()
+            .and_then(|ctx| ctx.module(pname).map(|p| prelude_contract_interface(p)))
+        {
+            for (idx, (tag, _)) in callee.ensures.iter().enumerate() {
+                if declared.1.contains(&format!("post_{}_{idx}", callee.name)) {
+                    let mut post_args = arg_bpls.clone();
+                    post_args.push(v.to_string());
+                    s.push_str(&format!(
+                        "{pad}assume {pname}__post_{}_{idx}({}); // foreign ensure:{tag}\n",
+                        callee.name,
+                        post_args.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    s
 }
 
 fn is_io_read_line(e: &Expr) -> bool {
@@ -13921,6 +14286,10 @@ fn emit_boogie_proc_stmts_and_ret(
                                     "{pad}assume {wf}; // IO boundary: the runtime checks what it gives (Task H.1)\n"
                                 ));
                             }
+                        } else if calls_effectful_foreign(e, m) {
+                            // Each call to an effectful foreign routine yields a fresh value
+                            // with its range facts and ensures assumed (Phase G.2).
+                            s.push_str(&emit_effectful_bind_tree(v, e, m, revealed, &pad, strings));
                         } else {
                             s.push_str(&format!(
                                 "{pad}{v} := {};\n",
@@ -13942,19 +14311,38 @@ fn emit_boogie_proc_stmts_and_ret(
                         s.push_str(&emit_boogie_expr_obligations(
                             e, r, m, revealed, indent, strings,
                         ));
-                        // The action's effect is not modeled, but its expression must still
-                        // type-check (e.g. `IO.print_line(r)` with `r: RESULT[..]` is rejected).
-                        let act = emit_boogie_expr_with_strings(
-                            e,
-                            m,
-                            &empty_fields,
-                            revealed,
-                            "DefaultFuel",
-                            strings,
-                        );
-                        s.push_str(&format!(
-                            "{pad}assume ({act}) == ({act}); // linear IO action\n"
-                        ));
+                        if let Some((_, _, args)) = effectful_foreign_call_target(e, m) {
+                            // Effectful foreign routines have no Boogie function; still
+                            // type-check argument expressions.
+                            for a in &args {
+                                let ab = emit_boogie_expr_with_strings(
+                                    a,
+                                    m,
+                                    &empty_fields,
+                                    revealed,
+                                    "DefaultFuel",
+                                    strings,
+                                );
+                                s.push_str(&format!("{pad}assume ({ab}) == ({ab});\n"));
+                            }
+                        } else if calls_effectful_foreign(e, m) {
+                            // A branching action that reaches one: it has no Boogie term, and
+                            // its obligations (each call's `require`) were emitted above.
+                        } else {
+                            // The action's effect is not modeled, but its expression must still
+                            // type-check (e.g. `IO.print_line(r)` with `r: RESULT[..]` is rejected).
+                            let act = emit_boogie_expr_with_strings(
+                                e,
+                                m,
+                                &empty_fields,
+                                revealed,
+                                "DefaultFuel",
+                                strings,
+                            );
+                            s.push_str(&format!(
+                                "{pad}assume ({act}) == ({act}); // linear IO action\n"
+                            ));
+                        }
                     }
                 }
             }
@@ -13984,17 +14372,32 @@ fn emit_boogie_proc_stmts_and_ret(
             s.push_str(&emit_boogie_expr_obligations(
                 body, r, m, revealed, indent, strings,
             ));
-            s.push_str(&format!(
-                "{pad}Result := {};\n",
-                emit_boogie_expr_with_strings(
-                    &effective_body,
-                    m,
-                    &empty_fields,
-                    revealed,
-                    "DefaultFuel",
-                    strings
-                )
-            ));
+            if let Some((_, _, args)) = effectful_foreign_call_target(&effective_body, m) {
+                for a in &args {
+                    let ab = emit_boogie_expr_with_strings(
+                        a,
+                        m,
+                        &empty_fields,
+                        revealed,
+                        "DefaultFuel",
+                        strings,
+                    );
+                    s.push_str(&format!("{pad}assume ({ab}) == ({ab});\n"));
+                }
+                s.push_str(&format!("{pad}havoc Result;\n"));
+            } else {
+                s.push_str(&format!(
+                    "{pad}Result := {};\n",
+                    emit_boogie_expr_with_strings(
+                        &effective_body,
+                        m,
+                        &empty_fields,
+                        revealed,
+                        "DefaultFuel",
+                        strings
+                    )
+                ));
+            }
         }
     }
 
@@ -14351,6 +14754,70 @@ fn emit_local_call_precondition_obligations(
                 strings
             )
         ));
+    }
+    s
+}
+
+/// Call-site assumptions for a pure foreign routine declared in the same module (Phase G.2):
+/// range/invariant facts and every `ensure` clause, assumed of `fn_<name>(DefaultFuel, args)`
+/// right after its `require` clauses have been proved.
+fn emit_local_foreign_postcondition_assumes(
+    callee_name: &str,
+    args: &[Expr],
+    m: &ModuleDecl,
+    revealed: &HashSet<String>,
+    pad: &str,
+    strings: &[String],
+) -> String {
+    let Some((callee, _)) = find_module_routine(m, callee_name) else {
+        return String::new();
+    };
+    if callee.foreign.is_none()
+        || foreign::unwrap_io_type(&callee.ret_type).is_some()
+        || callee.params.len() != args.len()
+    {
+        return String::new();
+    }
+    let empty_fields = HashSet::new();
+    let mut call_args = vec!["DefaultFuel".to_string()];
+    for a in args {
+        call_args.push(emit_boogie_expr_with_strings(
+            a,
+            m,
+            &empty_fields,
+            revealed,
+            "DefaultFuel",
+            strings,
+        ));
+    }
+    let call_bpl = format!("fn_{callee_name}({})", call_args.join(", "));
+    let mut s = String::new();
+    for fact in foreign_result_range_facts(&callee.ret_type, &call_bpl) {
+        s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+    }
+    if !callee.ensures.is_empty() {
+        let mut substs: Vec<(String, Expr)> = callee
+            .params
+            .iter()
+            .zip(args.iter())
+            .map(|((pn, _), a)| (pn.clone(), a.clone()))
+            .collect();
+        substs.push((
+            "Result".to_string(),
+            Expr::Call(callee_name.to_string(), args.to_vec()),
+        ));
+        for (tag, ens) in &callee.ensures {
+            let inst = subst_expr_vars(ens, &substs);
+            let ens_bpl = emit_boogie_expr_with_strings(
+                &inst,
+                m,
+                &empty_fields,
+                revealed,
+                "DefaultFuel",
+                strings,
+            );
+            s.push_str(&format!("{pad}assume {ens_bpl}; // foreign ensure:{tag}\n"));
+        }
     }
     s
 }
@@ -15000,6 +15467,34 @@ fn emit_boogie_expr_obligations(
                             r.name
                         ));
                     }
+                    // For a pure foreign routine, assume its result range/invariant facts
+                    // and `ensure` clauses of `pname__fn_rname(DefaultFuel, args)` here
+                    // rather than as a global axiom (Phase G.2).
+                    if let Some((callee_r, _)) =
+                        ctx.module(&pname).and_then(|p| find_module_routine(p, &rname))
+                    {
+                        if callee_r.foreign.is_some()
+                            && foreign::unwrap_io_type(&callee_r.ret_type).is_none()
+                        {
+                            let fn_args: Vec<&str> = std::iter::once("DefaultFuel")
+                                .chain(call_args.iter().map(String::as_str))
+                                .collect();
+                            let call_bpl = format!("{pname}__fn_{rname}({})", fn_args.join(", "));
+                            for fact in foreign_result_range_facts(&callee_r.ret_type, &call_bpl) {
+                                s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+                            }
+                            for (idx, (tag, _)) in callee_r.ensures.iter().enumerate() {
+                                if declared.1.contains(&format!("post_{rname}_{idx}")) {
+                                    let mut post_args = call_args.clone();
+                                    post_args.push(call_bpl.clone());
+                                    s.push_str(&format!(
+                                        "{pad}assume {pname}__post_{rname}_{idx}({}); // foreign ensure:{tag}\n",
+                                        post_args.join(", ")
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // Termination of (mutual) recursion within the module.
@@ -15020,6 +15515,9 @@ fn emit_boogie_expr_obligations(
             if matches!(&**recv, Expr::Var(v) if v == &m.name) {
                 s.push_str(&emit_local_call_precondition_obligations(
                     mname, None, args, r, m, revealed, &pad, strings,
+                ));
+                s.push_str(&emit_local_foreign_postcondition_assumes(
+                    mname, args, m, revealed, &pad, strings,
                 ));
             } else if is_module_typed_receiver(recv, m) {
                 s.push_str(&emit_local_call_precondition_obligations(
@@ -15089,6 +15587,9 @@ fn emit_boogie_expr_obligations(
                     revealed,
                     &pad,
                     strings,
+                ));
+                s.push_str(&emit_local_foreign_postcondition_assumes(
+                    fname, args, m, revealed, &pad, strings,
                 ));
             }
             if fname == &r.name {
@@ -15255,8 +15756,18 @@ fn emit_boogie_expr_obligations(
                             &ie_sub, r, m, revealed, indent, strings,
                         ));
                         // The outside world decides this value.
-                        let gty = boogie_prelude_ctx()
-                            .and_then(|ctx| infer_gardel_type(&ie_sub, m, &ctx));
+                        let eff_foreign = effectful_foreign_call_target(&ie_sub, m);
+                        let gty = eff_foreign
+                            .as_ref()
+                            .map(|(_, callee, _)| {
+                                foreign::unwrap_io_type(&callee.ret_type)
+                                    .unwrap_or(&callee.ret_type)
+                                    .to_string()
+                            })
+                            .or_else(|| {
+                                boogie_prelude_ctx()
+                                    .and_then(|ctx| infer_gardel_type(&ie_sub, m, &ctx))
+                            });
                         let (fresh, bty) = match &gty {
                             Some(t) => fresh_obligation_local(v, t, m),
                             None => {
@@ -15268,7 +15779,13 @@ fn emit_boogie_expr_obligations(
                                 (format!("_ob{k}_{v}"), infer_boogie_expr_type(&ie_sub, r, m))
                             }
                         };
-                        s.push_str(&format!("{pad}havoc {fresh};\n"));
+                        if let Some((pname, callee, args)) = eff_foreign {
+                            s.push_str(&emit_effectful_foreign_bind(
+                                &fresh, &pname, &callee, &args, m, revealed, &pad, strings,
+                            ));
+                        } else {
+                            s.push_str(&format!("{pad}havoc {fresh};\n"));
+                        }
                         declare_obligation_locals(vec![(fresh.clone(), bty)]);
                         renames.push((v.clone(), Expr::Var(fresh)));
                     }
@@ -23830,6 +24347,9 @@ fn compiler_main() {
         }
         return;
     }
+
+    // A build would compile a foreign routine's placeholder body until G.3 (see the check).
+    diags.extend(foreign::check_foreign_not_built(&units));
 
     // The primary module (outputs reported, gcc, --run): the last module of the file in a
     // single-file run; in a project run the unique `program`, else the last module.
