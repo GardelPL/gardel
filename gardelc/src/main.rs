@@ -30,6 +30,7 @@ mod proof_cache;
 mod refined;
 mod resolve;
 mod test_cmd;
+mod trust_report;
 pub use c11_typed::emit_c11_typed;
 
 /// In a `program` or `functions` module (no `Current`), a free name that is a routine of
@@ -4278,7 +4279,8 @@ fn escape_string_literal(s: &str) -> String {
 pub fn format_gardel_expr(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
-        Expr::Float(f) => f.to_string(),
+        // `{:?}` keeps the point: `1.0`, not `1`, which would read back as a `NAT`.
+        Expr::Float(f) => format!("{f:?}"),
         Expr::Char(c) => format!("'{}'", char::from_u32(*c).unwrap_or('?')),
         Expr::Unit => "()".to_string(),
         Expr::Bool(true) => "True".to_string(),
@@ -18357,6 +18359,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("refined.rs", include_str!("refined.rs")),
     ("resolve.rs", include_str!("resolve.rs")),
     ("test_cmd.rs", include_str!("test_cmd.rs")),
+    ("trust_report.rs", include_str!("trust_report.rs")),
 ];
 
 fn verifier_id() -> String {
@@ -23919,6 +23922,9 @@ fn compiler_main() {
     if args.get(1).is_some_and(|a| a == "fmt") {
         std::process::exit(fmt_cmd::run(&args[2..]));
     }
+    if args.iter().any(|a| a == "--trust-report") {
+        std::process::exit(trust_report::run(&args));
+    }
     if args.get(1).is_some_and(|a| a == "ffi-header") {
         print!("{}", foreign::ffi_header(&[]));
         std::process::exit(0);
@@ -23932,6 +23938,7 @@ fn compiler_main() {
         eprintln!("       gardelc doc [DIR] [--out <DIR>]  write a Markdown page for each module of the package, with its contracts, to DIR/build/doc");
         eprintln!("       gardelc fmt [PATH ...] [--check]  give .gdl files the one style; --check lists those that differ from it");
         eprintln!("       gardelc ffi-header  print gardel_ffi.h for C shims (§11.7)");
+        eprintln!("       gardelc --trust-report [DIR | --project <DIR>] [--json-diagnostics]  list the foreign code and trusted clauses of the package in DIR and its dependencies, without verifying (§11.7)");
         eprintln!("       gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--list]  change the package's code in small ways, and report the changes that neither its proofs nor its tests refuse (§4.2)");
         eprintln!(
             "  --no-verify  with --inspect: show the short forms after type checking, proving nothing"

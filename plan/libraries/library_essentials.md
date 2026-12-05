@@ -44,7 +44,7 @@ Some tasks cannot start until the compiler or an earlier phase provides somethin
 | P2 | **User concepts as bounds.** Today only `EQ`, `CANONICAL_EQ` and `ORD` have a theory (`E0320`) | New compiler task, H.0a | `HASH` in H.4 and H.12, `SHOW` in H.6b |
 | P3 | **A `BYTE` type, or element ranges for `LIST` and `SEQ` of a machine type.** Today an element of `LIST[U64]` has no range in the proof, so `gjson` checks each byte it reads | New compiler task, H.0b | H.6, H.7, H.12 |
 | P4 | **A contiguous buffer in the C backend** with a `LIST` model | New compiler task, inside H.5 | H.5, and through it H.3 and H.4 |
-| P5 | **Pure foreign routines** (G.0 to G.3) | Done on Windows ✅ (2026-12-05, Phase G core and its first client `gmath`, G.3b); the Linux/ASan run is pending | SHA-2 and HMAC in H.12, math in H.8 |
+| P5 | **Pure foreign routines** (G.0 to G.3) | Done ✅ (2026-12-05, Phase G core and its first client `gmath`, G.3b; Linux and ASan clean the same day) | SHA-2 and HMAC in H.12, math in H.8 |
 | P6 | **Native commands** (G.6b) | Phase G | H.15 (TLS), H.17 (rows) |
 | P7 | **Files and processes** (F.11) | Phase F | H.9, H.10, H.13, H.18 |
 | P8 | **Linux CI** | Done here, after H.1 ✅ (2026-11-19): `scripts/linux`, and a Linux job in CI | Every task with host code: H.1, H.2, H.14, H.15 |
@@ -787,7 +787,7 @@ Client: JSON numbers, which decision 2 of Phase F keeps as text because nothing 
 - [ ] Tests against a public corpus of hard cases for both directions, and a random round trip of 10,000,000 values. Not proven (decision 7).
 - [ ] `gjson`: `JSON.as_f64` on a `JNumber`, and a builder from `F64`.
 - [ ] `module MATH`: `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` in Gardel or as C operators that IEEE-754 defines exactly. `sin`, `cos`, `exp`, `ln`, `pow` from one bundled implementation (decision 8): done in Phase G, task G.3b (`gmath/src/math.gdl` over musl v1.2.5 `native/libm.c`, with compiled non-`trusted` range `ensure`s).
-- [ ] The trust report (G.7) lists each math routine.
+- [x] The trust report (G.7) lists each math routine: `gardelc --trust-report gmath` lists the five, all pure, over `native/libm.c` (2026-12-05).
 - Acceptance: the corpus and the random round trip pass on both platforms with the same output, byte for byte.
 
 ### Step 4: Testing
@@ -1069,7 +1069,7 @@ Client: every contributor and every reader of a package. Needs H.13 and P7.
 - [x] `gardelc fmt`: one style (decision 11). It needs comments kept by the parser, which drops them today. `--check` for CI.
 - [x] Proven by test: formatting twice gives the same text, and the formatted file parses to the same tree.
 - [x] `gardelc doc`: a page per module from its contract-only interface (E.2), with each routine's `require` and `ensure`, its laws, and the first comment above it. Hidden clauses are left out, as a client does not see them.
-- [ ] The trust report (G.7) and the list of `assume`s (`--audit`) on the package's front page. The `assume`s are there; G.7 does not exist yet, and the front page says so.
+- [x] The trust report (G.7) and the list of `assume`s (`--audit`) on the package's front page. The `assume`s are there, and since G.7 (2026-12-05) a section "Trusted code" lists the foreign code of the package and its dependencies.
 - Acceptance: the stdlib and every package are formatted with no change in any generated `.bpl` or `.c` file. `gardelc doc` on `grest` gives a page for each exported module.
 
 **Design.** The formatter does not rebuild the text from the tree. It keeps every token and every line break, and computes again only the indentation of each line, the spaces between tokens, the blank lines (at most one in a row, none at the start or the end) and the column of comments after code. So the parser did not have to keep comments: they are read from the text, between the spans of the tokens. As the main path parses tokens with no lines, the tree, and so the `.bpl` and the `.c`, depend only on the tokens, which do not change. Before it writes, the formatter lexes its own output again and requires the same tokens and the same line breaks; if not, it reports an error and leaves the file as it was. A file that does not lex or parse is refused. CRLF, a BOM and a missing last newline are handled. The style, in spec §4.2.5: sections at column 0, routines at 2, clauses at 4, their contents at 6; the body of `if`, `match`, `fn`, `with IO`, `check` and `assume` one level deeper, `case` lines at the `match`'s level plus 2; a bracket left open and a line that goes on from the one before one level deeper; trailing comments on neighbouring lines at the same indentation lined up. `gardelc doc` writes Markdown, one page per module and concept, from `contract_only_module`, so it shows what a client sees: no hidden clause, private routine or representation. The comment above a routine, read from the text, is its description. Programs get no page. `index.md` lists the modules, each with the first sentence of its comment, and the package's `assume`s with their files and lines.

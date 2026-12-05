@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0 complete (2026-12-02; spec §11.7, §11.8, §12, §15 and guide updated). How Gardel calls code written in other languages, and how other languages will later call Gardel. Core implementation steps G.0 to G.3b are detailed in [`ffi_core_plan.md`](ffi_core_plan.md).
+Status: G.0 complete (2026-12-02; spec §11.7, §11.8, §12, §15 and guide updated). How Gardel calls code written in other languages, and how other languages will later call Gardel. Core implementation steps G.0 to G.3b are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), which also records G.7 (complete 2026-12-05, but for native services, which come with G.6b).
 
 ---
 
@@ -310,9 +310,9 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: `todo_api` verifies 0/0 under `--strict`, keeps its todos across a restart, and its recorded session replays exactly with no database. The proven invariants of `TODO_STORE` are unchanged.
 
 #### G.7 Trust report and packages
-- [ ] `gardelc --trust-report` (also in `--json` output): every foreign symbol, the package that declares it, its kind (pure or effectful), every `trusted` clause, and every native service with its symbol.
-- [ ] The report covers dependencies. Adding a dependency with `[native]` shows its entries.
-- Acceptance: the report for `examples/sqlite_notes` lists exactly the `SQLITE` symbols. A test adds a `trusted` clause and sees it in the report.
+- [x] `gardelc --trust-report` (also in `--json-diagnostics` output): every foreign symbol, the package that declares it, its kind (pure or effectful), every `trusted` clause. Native services do not exist before G.6b, which adds them to the report.
+- [x] The report covers dependencies. Adding a dependency with `[native]` shows its entries.
+- Acceptance: the report for `examples/sqlite_notes` lists exactly the `SQLITE` symbols. A test adds a `trusted` clause and sees it in the report. *Met with `gmath` in place of `sqlite_notes`, which G.6 brings (`ffi_core_plan.md`, G.7).*
 
 #### G.8 Worker processes through reactive commands (§1.5)
 - [ ] `Spawn`, `Spawned`, `SpawnFailed`, `Exited` in `COMMAND`/`EVENT`. The child's stdin and stdout carry the bytes. `Send`, `Received` and `Close` are reused.

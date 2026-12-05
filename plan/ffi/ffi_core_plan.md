@@ -1,6 +1,6 @@
 # Phase G Core: Gardel Calls C (G.0 to G.3), Detailed Plan
 
-**Status:** G.0 complete (2026-12-02), reviewed and corrected the same day (§2, "Corrections after G.0's review"). G.1 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.1's review"). G.2 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.2's review"). G.3 complete on Windows (2026-12-04), reviewed and corrected (§2, "Corrections after G.3's review"); G.3b complete on Windows (2026-12-05), reviewed and corrected (§2, "Corrections after G.3b's review"); the Linux/ASan run is pending. This file details steps G.0 to G.3 of `ffi_plan.md` (Part 2), the part that plan says "can ship alone: Gardel calls C", and adds a first real client, G.3b. `ffi_plan.md` keeps the design (Part 1), the decisions G-D1 to G-D8 and the later steps; G.0 has brought the spec, guide, and both plans into agreement.
+**Status:** G.0 complete (2026-12-02), reviewed and corrected the same day (§2, "Corrections after G.0's review"). G.1 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.1's review"). G.2 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.2's review"). G.3 complete on Windows (2026-12-04), reviewed and corrected (§2, "Corrections after G.3's review"); G.3b complete on Windows (2026-12-05), reviewed and corrected (§2, "Corrections after G.3b's review"). G.3 and G.3b pass on Linux, and ASan is clean (2026-12-05, §3, G.3's Linux item). G.7, the trust report, complete (2026-12-05, §3). This file details steps G.0 to G.3 of `ffi_plan.md` (Part 2), the part that plan says "can ship alone: Gardel calls C", and adds a first real client, G.3b. `ffi_plan.md` keeps the design (Part 1), the decisions G-D1 to G-D8 and the later steps; G.0 has brought the spec, guide, and both plans into agreement.
 
 **Why now.** H.8 (math), H.15 (TLS) and H.17 (rows) of `plan/libraries/library_essentials.md` all wait on Phase G: H.8 on pure foreign routines (P5), H.15 and H.17 on native commands (P6, G.6b). G.0 to G.3 is the part all of them need.
 
@@ -182,7 +182,9 @@ Text only, no code. Spec, guide and these two plans agree at the end.
   - an effectful foreign routine (a shim keeping a counter) called twice from a `program` gives 1 then 2;
   - a shim edit rebuilds the executable; a program with no foreign routine emits no `gardel_ffi_bytes_new`, no prototype and no check (its `.c` is byte for byte unchanged, so H.18's invariant holds);
   - a dependency's `[native]` C file is linked into its client.
-- [ ] **Linux.** `scripts/linux/test.sh` runs `ffi.rs` (`inside.sh` runs `cargo test --locked --no-fail-fast`, which includes `ffi.rs`). AddressSanitizer by hand on Linux over the tests' programs (`-fsanitize=address`, `GARDEL_SYSTEM_ALLOC`), as in Roadmap C; the result is written here.
+- [x] **Linux.** `scripts/linux/test.sh` runs `ffi.rs` (`inside.sh` runs `cargo test --locked --no-fail-fast`, which includes `ffi.rs`). AddressSanitizer by hand on Linux over the tests' programs (`-fsanitize=address`, `GARDEL_SYSTEM_ALLOC`), as in Roadmap C; the result is written here.
+  - Result (2026-12-05, commit 1bb4a7c, Ubuntu 24.04 in Docker, gcc 13.3, z3 4.12.1). ASan: `ffi` 39/39 and `gmath` 4/4 with a `gcc` wrapper first on `PATH` that adds `-fsanitize=address -fno-omit-frame-pointer -g -DGARDEL_SYSTEM_ALLOC` and `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:exitcode=99`; 19 programs built instrumented, 0 ASan reports. Leaks are not checked, since the tests read exit codes, as in Roadmap C.
+  - Full run (`inside.sh`): the stdlib and the 17 examples verify 0/0 under `--strict`; every suite passes but one test, `gtui`'s `a_full_redraw_of_200_by_60_fits_a_frame` (29 ms a frame against 16 ms, a debug build in a shared Docker VM; a timing limit, not a fault). Four unit and `compat` tests first failed on a stale build: `git archive` gives every file the commit's time, so a second snapshot of the same commit with other line endings did not rebuild the `include_str!` sources. After `cargo clean -p gardelc` they pass. `gtest`'s `a_second_run_reuses_proofs_and_executables` failed once under load and passes alone.
 - Acceptance: the tests pass on Windows (MinGW `gcc`) and on Linux; no generated `.c` of an existing project changes; ASan is clean.
 
 ### G.3b First client: `MATH`
@@ -191,6 +193,17 @@ Text only, no code. Spec, guide and these two plans agree at the end.
 - [x] Tests in `gmath/tests/cases.txt` (75 cases) through `gardelc test gmath` (and `gardelc/tests/gmath.rs`): formatted `F64` text and exact 64-bit IEEE-754 hex for each routine, and special cases (`sin(0) = 0`, `cos(0) = 1`, `exp(0) = 1`, `ln(1) = 0`, `pow(x, 0) = 1`, `NaN` in -> `NaN` out, infinities).
 - [x] `library_essentials.md`: H.8's `MATH` checkbox points here; P5 marked done.
 - Acceptance: `gmath` verifies 0/0 under `--strict`, its cases pass on both platforms with identical output, and the trust it carries is visible in the source (the `foreign` lines) until G.7 lists it.
+
+### G.7 Trust report
+
+Taken first of §7's list, before any large shim (`ffi_plan.md` §2.2, G.7). Done 2026-12-05.
+
+- [x] `gardelc --trust-report [DIR | --project DIR] [--json-diagnostics]` (`trust_report.rs`): for each package of the build, dependencies first, its `[native]` C files and libraries and each foreign routine with its signature, kind (pure or effectful), C symbol, file and line, and its `trusted` clauses; then one line of totals. It parses and does not verify, so it takes no proof time; any other flag is refused (exit 2). A package with nothing foreign says so.
+- [x] `gardelc doc`: the front page's placeholder is now a section "Trusted code" built from the same data, and a routine's page shows its `foreign "C" "symbol"` line and marks `trusted` clauses.
+- [x] Tests (`gardelc/tests/trust.rs`): `gmath`'s report lists exactly its five symbols, all pure, and `native/libm.c`; `ghash`'s says there is nothing; a client's report covers a dependency with `[native]`, an effectful routine and a library, and a `trusted` clause added to the dependency appears in the text and the JSON; `gardelc doc` shows the section and the clause; `--strict` with the report is refused.
+- [x] Spec §11.7 requirement 4, the guide ("What a Package Takes on Trust"), `ffi_plan.md`'s G.7, and `library_essentials.md`'s H.8 and H.18 items updated.
+- Found on the way: `format_gardel_expr` wrote an `F64` literal with Rust's `Display`, so `1.0` became `1`, which reads back as a `NAT`; `gardelc doc` showed `gmath`'s bound as `Result >= -1`. It now writes `{:?}` (`1.0`). And the `foreign` clause's line was 1 unless the parser was given the lines; the report uses `tokenize_with_lines`.
+- Not yet: native services (G.6b adds them to the report), and the acceptance's `examples/sqlite_notes`, which G.6 brings; `gmath` stands in for it.
 
 ---
 
@@ -219,7 +232,7 @@ Answered with G.0 (2026-12-02): G-D1 to G-D8, the open questions and N1 to N8 as
 
 In the order of `ffi_plan.md` §2.3, revised:
 
-1. **G.7 trust report**, before any large shim: every `foreign` symbol and `trusted` clause, with the package; small once G.1 exists.
+1. **G.7 trust report**, before any large shim: every `foreign` symbol and `trusted` clause, with the package; small once G.1 exists. Done 2026-12-05 (§3, G.7).
 2. **G.6b native commands, with a C echo service**, right after G.3: it unblocks foreign effects for reactive programs, which every server in the repository is.
 3. **G.4, G.5 Rust shims**: the MinGW `-gnu` target is the riskiest setup on Windows.
 4. **G.6 SQLite**, then H.17 (rows and migrations) over it; H.15 (TLS) after G.6b.

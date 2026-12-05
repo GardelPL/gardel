@@ -1725,6 +1725,24 @@ When a postcondition mentions ghost concepts (such as `model`, `specify`, or a q
 
 `trusted` is allowed only in the `ensure` block of a `foreign` routine (`E0506`), keeping every unchecked assumption visible in the source. Foreign routines also cannot be called inside contracts or ghost code (`E0507`), so no proof depends on a foreign value that never crossed a runtime check.
 
+#### What a Package Takes on Trust
+
+`gardelc --trust-report DIR` lists the code the proofs of the package in `DIR`, and of its dependencies, cannot see: the `[native]` C files and libraries, each foreign routine with its kind and C symbol, and each `trusted` clause. It reads the sources and proves nothing, so it is quick to run before depending on a package:
+
+```text
+$ gardelc --trust-report gmath
+Trust report for gmath 0.1.0: the code its proofs take on trust (§11.7).
+
+gmath 0.1.0
+  C files: native/libm.c
+  MATH.sin(x: F64): F64  pure  "gmath_sin"  src/math.gdl:10
+  ...
+
+5 foreign routines (5 pure, 0 effectful), 0 trusted clauses, 1 C file, 0 libraries, in 1 of 1 package.
+```
+
+A pure routine is trusted to be a deterministic, total function; an effectful one only to return. Add `--json-diagnostics` for the same report as JSON. `gardelc doc` writes it on the package's front page, and each routine's page shows its `foreign` line and which clauses are `trusted`.
+
 ---
 
 ## 14. Reactive Programs
