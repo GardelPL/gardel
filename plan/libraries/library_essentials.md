@@ -44,7 +44,7 @@ Some tasks cannot start until the compiler or an earlier phase provides somethin
 | P2 | **User concepts as bounds.** Today only `EQ`, `CANONICAL_EQ` and `ORD` have a theory (`E0320`) | New compiler task, H.0a | `HASH` in H.4 and H.12, `SHOW` in H.6b |
 | P3 | **A `BYTE` type, or element ranges for `LIST` and `SEQ` of a machine type.** Today an element of `LIST[U64]` has no range in the proof, so `gjson` checks each byte it reads | New compiler task, H.0b | H.6, H.7, H.12 |
 | P4 | **A contiguous buffer in the C backend** with a `LIST` model | New compiler task, inside H.5 | H.5, and through it H.3 and H.4 |
-| P5 | **Pure foreign routines** (G.0 to G.3) | Phase G | SHA-2 and HMAC in H.12, math in H.8 |
+| P5 | **Pure foreign routines** (G.0 to G.3) | Done on Windows ✅ (2026-12-05, Phase G core and its first client `gmath`, G.3b); the Linux/ASan run is pending | SHA-2 and HMAC in H.12, math in H.8 |
 | P6 | **Native commands** (G.6b) | Phase G | H.15 (TLS), H.17 (rows) |
 | P7 | **Files and processes** (F.11) | Phase F | H.9, H.10, H.13, H.18 |
 | P8 | **Linux CI** | Done here, after H.1 ✅ (2026-11-19): `scripts/linux`, and a Linux job in CI | Every task with host code: H.1, H.2, H.14, H.15 |
@@ -786,7 +786,7 @@ Client: JSON numbers, which decision 2 of Phase F keeps as text because nothing 
 - [ ] `NUMBER_TEXT.f64_to_text`: the shortest text that reads back as the same value.
 - [ ] Tests against a public corpus of hard cases for both directions, and a random round trip of 10,000,000 values. Not proven (decision 7).
 - [ ] `gjson`: `JSON.as_f64` on a `JNumber`, and a builder from `F64`.
-- [ ] `module MATH`: `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` in Gardel or as C operators that IEEE-754 defines exactly. `sin`, `cos`, `exp`, `ln`, `pow` from one bundled implementation (decision 8), as pure foreign routines with `trusted` range clauses.
+- [ ] `module MATH`: `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` in Gardel or as C operators that IEEE-754 defines exactly. `sin`, `cos`, `exp`, `ln`, `pow` from one bundled implementation (decision 8): done in Phase G, task G.3b (`gmath/src/math.gdl` over musl v1.2.5 `native/libm.c`, with compiled non-`trusted` range `ensure`s).
 - [ ] The trust report (G.7) lists each math routine.
 - Acceptance: the corpus and the random round trip pass on both platforms with the same output, byte for byte.
 

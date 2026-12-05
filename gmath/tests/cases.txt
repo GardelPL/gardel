@@ -1,0 +1,86 @@
+# gmath test cases (musl v1.2.5 bit-for-bit values across Windows and Linux)
+
+# sin: special cases and representative values
+sin 0.0 => 0 (0x0000000000000000)
+sin -0.0 => -0 (0x8000000000000000)
+sin 0.5 => 0.479425538604203 (0x3fdeaee8744b05f0)
+sin 1.0 => 0.841470984807897 (0x3feaed548f090cee)
+sin -1.0 => -0.841470984807897 (0xbfeaed548f090cee)
+sin 0x3ff921fb54442d18 => 1 (0x3ff0000000000000)
+sin 0x400921fb54442d18 => 1.22464679914735e-16 (0x3ca1a62633145c07)
+sin 100.0 => -0.506365641109759 (0xbfe03425b78c4db8)
+sin 1e20 => -0.645251285265781 (0xbfe4a5e605fd6450)
+sin 1e-10 => 1e-10 (0x3ddb7cdfd9d7bdbb)
+sin NaN => NaN
+sin Inf => NaN
+sin -Inf => NaN
+
+# cos: special cases and representative values
+cos 0.0 => 1 (0x3ff0000000000000)
+cos -0.0 => 1 (0x3ff0000000000000)
+cos 0.5 => 0.877582561890373 (0x3fec1528065b7d50)
+cos 1.0 => 0.54030230586814 (0x3fe14a280fb5068c)
+cos -1.0 => 0.54030230586814 (0x3fe14a280fb5068c)
+cos 0x3ff921fb54442d18 => 6.12323399573677e-17 (0x3c91a62633145c07)
+cos 0x400921fb54442d18 => -1 (0xbff0000000000000)
+cos 100.0 => 0.862318872287684 (0x3feb981dbf665fdf)
+cos 1e20 => 0.763970404441728 (0x3fe872720fc60d3d)
+cos 1e-10 => 1 (0x3ff0000000000000)
+cos NaN => NaN
+cos Inf => NaN
+cos -Inf => NaN
+
+# exp: special cases and representative values
+exp 0.0 => 1 (0x3ff0000000000000)
+exp -0.0 => 1 (0x3ff0000000000000)
+exp 1.0 => 2.71828182845905 (0x4005bf0a8b145769)
+exp -1.0 => 0.367879441171442 (0x3fd78b56362cef38)
+exp 2.5 => 12.1824939607035 (0x40285d6fd931e0bb)
+exp 10.0 => 22026.4657948067 (0x40d5829dcf950560)
+exp -10.0 => 4.53999297624849e-05 (0x3f07cd79b5647c9b)
+exp 709.0 => 8.21840746155497e+307 (0x7fdd422d2be5dc9b)
+exp 710.0 => Inf
+exp -708.0 => 3.30755300363841e-308 (0x0017c8ab2288c9ab)
+exp -745.0 => 4.94065645841247e-324 (0x0000000000000001)
+exp -1000.0 => 0 (0x0000000000000000)
+exp NaN => NaN
+exp Inf => Inf
+exp -Inf => 0 (0x0000000000000000)
+
+# ln: special cases and representative values
+ln 1.0 => 0 (0x0000000000000000)
+ln 0x4005bf0a8b145769 => 1 (0x3ff0000000000000)
+ln 2.0 => 0.693147180559945 (0x3fe62e42fefa39ef)
+ln 0.5 => -0.693147180559945 (0xbfe62e42fefa39ef)
+ln 10.0 => 2.30258509299405 (0x40026bb1bbb55516)
+ln 1e-10 => -23.0258509299405 (0xc037069e2aa2aa5b)
+ln 1e100 => 230.258509299405 (0x406cc845b54b54f2)
+ln 0.0 => -Inf
+ln -0.0 => -Inf
+ln -1.0 => NaN
+ln NaN => NaN
+ln Inf => Inf
+ln -Inf => NaN
+
+# pow: special cases and representative values
+pow 2.0 0.0 => 1 (0x3ff0000000000000)
+pow 0.0 0.0 => 1 (0x3ff0000000000000)
+pow -3.5 0.0 => 1 (0x3ff0000000000000)
+pow NaN 0.0 => 1 (0x3ff0000000000000)
+pow Inf 0.0 => 1 (0x3ff0000000000000)
+pow 1.0 NaN => 1 (0x3ff0000000000000)
+pow 1.0 Inf => 1 (0x3ff0000000000000)
+pow 2.0 10.0 => 1024 (0x4090000000000000)
+pow 2.0 -3.0 => 0.125 (0x3fc0000000000000)
+pow 9.0 0.5 => 3 (0x4008000000000000)
+pow -2.0 3.0 => -8 (0xc020000000000000)
+pow -2.0 4.0 => 16 (0x4030000000000000)
+pow -2.0 0.5 => NaN
+pow 0.5 2.0 => 0.25 (0x3fd0000000000000)
+pow 10.0 3.0 => 1000 (0x408f400000000000)
+pow 0.0 2.0 => 0 (0x0000000000000000)
+pow 0.0 -1.0 => Inf
+pow NaN 2.0 => NaN
+pow 2.0 NaN => NaN
+pow Inf 2.0 => Inf
+pow Inf -2.0 => 0 (0x0000000000000000)

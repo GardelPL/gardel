@@ -9549,7 +9549,9 @@ fn instantiate_ret_type(
 fn infer_gardel_type(e: &Expr, m: &ModuleDecl, ctx: &BoogiePreludeCtx) -> Option<String> {
     match e {
         Expr::Int(_) => Some("NAT".to_string()),
+        Expr::Float(_) => Some("F64".to_string()),
         Expr::Char(_) => Some("CHAR".to_string()),
+        Expr::UnaryNeg(inner) => infer_gardel_type(inner, m, ctx).filter(|t| t == "F64"),
         // Task B.3: string literals have the prelude type `STRING` (§3.1.4).
         Expr::Str(_) => Some("STRING".to_string()),
         Expr::MethodCall(recv, r, _)
@@ -10422,7 +10424,64 @@ enum BoogieEmitScope {
 pub fn emit_boogie(m: &ModuleDecl, fuel_limit: usize) -> String {
     let bpl = with_fresh_boogie_numbering(|| emit_boogie_numbered(m, fuel_limit));
     let bpl = without_unasked_fn_splits(&bpl);
+    let bpl = declare_used_f64_symbols(&bpl);
     boogie_params::scalars_last(&fill_literal_lemmas_in_module(&bpl))
+}
+
+/// Declares any `F64_lit_*` constants and uninterpreted `f64_*` operators that appear in
+/// `bpl`, right after `type F64;`. Modules that do not mention `F64` literals or operators
+/// are returned unchanged.
+fn declare_used_f64_symbols(bpl: &str) -> String {
+    let mut lits: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let bytes = bpl.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = bpl[i..].find("F64_lit_") {
+        let start = i + pos;
+        let mut end = start + "F64_lit_".len();
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > start + "F64_lit_".len()
+            && (start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_'))
+            && (end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_'))
+        {
+            lits.insert(&bpl[start..end]);
+        }
+        i = end;
+    }
+    const F64_OPS: &[(&str, &str)] = &[
+        ("f64_neg(", "function f64_neg(x: F64) returns (F64);\n"),
+        ("f64_add(", "function f64_add(a: F64, b: F64) returns (F64);\n"),
+        ("f64_sub(", "function f64_sub(a: F64, b: F64) returns (F64);\n"),
+        ("f64_mul(", "function f64_mul(a: F64, b: F64) returns (F64);\n"),
+        ("f64_div(", "function f64_div(a: F64, b: F64) returns (F64);\n"),
+        ("f64_lt(", "function f64_lt(a: F64, b: F64) returns (bool);\n"),
+        ("f64_le(", "function f64_le(a: F64, b: F64) returns (bool);\n"),
+        ("f64_gt(", "function f64_gt(a: F64, b: F64) returns (bool);\n"),
+        ("f64_ge(", "function f64_ge(a: F64, b: F64) returns (bool);\n"),
+    ];
+    let mut decls = String::new();
+    for lit in &lits {
+        decls.push_str(&format!("const {lit}: F64;\n"));
+    }
+    for (needle, decl) in F64_OPS {
+        if bpl.contains(needle) {
+            decls.push_str(decl);
+        }
+    }
+    if decls.is_empty() {
+        return bpl.to_string();
+    }
+    if let Some(pos) = bpl.find("type F64;\n") {
+        let insert_at = pos + "type F64;\n".len();
+        let mut out = String::with_capacity(bpl.len() + decls.len());
+        out.push_str(&bpl[..insert_at]);
+        out.push_str(&decls);
+        out.push_str(&bpl[insert_at..]);
+        out
+    } else {
+        bpl.to_string()
+    }
 }
 
 /// The axioms that split a function's range over `Rng_and` (Task H.9) serve only an
@@ -13789,12 +13848,16 @@ fn fn_type_result(ty: &str) -> Option<String> {
 fn infer_boogie_expr_type(e: &Expr, r: &RoutineDecl, m: &ModuleDecl) -> String {
     match e {
         Expr::Int(_) => "int".to_string(),
+        Expr::Float(_) => "F64".to_string(),
         Expr::Str(_) => map_boogie_type("STRING", m),
         Expr::Bool(_) | Expr::UnaryNot(_) => "bool".to_string(),
-        Expr::BinOp(op, l, _) => {
+        Expr::UnaryNeg(inner) if is_f64_expr(inner, m) => "F64".to_string(),
+        Expr::BinOp(op, l, rhs) => {
             if matches!(op.as_str(), "+" | "-" | "*" | "/" | "%") {
                 if matches!(&**l, Expr::Str(_)) {
                     map_boogie_type("STRING", m)
+                } else if is_f64_expr(l, m) || is_f64_expr(rhs, m) {
+                    "F64".to_string()
                 } else {
                     "int".to_string()
                 }
@@ -15146,6 +15209,55 @@ fn numeric_kind(e: &Expr, m: &ModuleDecl) -> NumKind {
     }
 }
 
+/// Returns true when `e` has Gardel type `F64` in the current Boogie emission context.
+fn is_f64_expr(e: &Expr, m: &ModuleDecl) -> bool {
+    match e {
+        Expr::Float(_) => true,
+        Expr::UnaryNeg(inner) => is_f64_expr(inner, m),
+        Expr::BinOp(op, l, r) if matches!(op.as_str(), "+" | "-" | "*" | "/") => {
+            is_f64_expr(l, m) || is_f64_expr(r, m)
+        }
+        Expr::If(_, _, then_e, _, else_e) => is_f64_expr(then_e, m) || is_f64_expr(else_e, m),
+        Expr::Match(_, cases) => cases.iter().any(|c| is_f64_expr(&c.body, m)),
+        Expr::Var(v) if v == "Result" => boogie_result_type().as_deref() == Some("F64"),
+        Expr::Var(v) => {
+            if let Some(t) = boogie_env_type(v).or_else(|| elem_env_type(v)) {
+                return t.trim() == "F64";
+            }
+            match &m.repr {
+                ReprKind::Product(fields) => fields
+                    .iter()
+                    .find(|(f, _)| f == v)
+                    .is_some_and(|(_, t)| t.trim() == "F64"),
+                _ => false,
+            }
+        }
+        Expr::Call(_, _) | Expr::MethodCall(_, _, _) => {
+            if let Some(ctx) = boogie_prelude_ctx() {
+                if let Some(t) = infer_gardel_type(e, m, &ctx) {
+                    return t.trim() == "F64";
+                }
+            }
+            let name = match e {
+                Expr::Call(f, _) => f,
+                Expr::MethodCall(_, f, _) => f,
+                _ => unreachable!("the arm matches only calls"),
+            };
+            if let Some((r, _)) = find_module_routine(m, name) {
+                return r.ret_type.trim() == "F64";
+            }
+            match &m.repr {
+                ReprKind::Product(fields) => fields
+                    .iter()
+                    .find(|(f, _)| f == name)
+                    .is_some_and(|(_, t)| t.trim() == "F64"),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn operands_kind(l: &Expr, r: &Expr, m: &ModuleDecl) -> NumKind {
     join_num_kinds(numeric_kind(l, m), numeric_kind(r, m))
 }
@@ -15337,53 +15449,56 @@ fn emit_boogie_expr_obligations(
                 strings,
             );
             let kind = operands_kind(l, rhs, m);
-            match op.as_str() {
-                "+" if r.ret_type != "MATH_INT" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::overflow::overflow_add\"}} {};\n",
-                        r.name,
-                        in_range(kind, &format!("{l_bpl} + {r_bpl}"))
-                    ));
-                }
-                "-" if r.ret_type != "MATH_INT" => {
-                    let value = format!("{l_bpl} - {r_bpl}");
-                    let fits = match kind {
-                        // Both operands are in range, so only the lower bound can fail.
-                        NumKind::Unsigned | NumKind::Literal => format!("0 <= ({value})"),
-                        _ => in_range(kind, &value),
-                    };
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::overflow::overflow_sub\"}} {fits};\n",
-                        r.name
-                    ));
-                }
-                "*" if r.ret_type != "MATH_INT" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::overflow::overflow_mul\"}} {};\n",
-                        r.name,
-                        in_range(kind, &format!("{l_bpl} * {r_bpl}"))
-                    ));
-                }
-                "/" | "%" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::div_by_zero::div_by_zero\"}} {r_bpl} != 0;\n",
-                        r.name
-                    ));
-                    // `I64.min / -1` does not fit, and the hardware traps on both forms.
-                    if matches!(kind, NumKind::Signed | NumKind::Unknown) {
+            let is_f64 = is_f64_expr(l, m) || is_f64_expr(rhs, m);
+            if !is_f64 {
+                match op.as_str() {
+                    "+" if r.ret_type != "MATH_INT" => {
                         s.push_str(&format!(
-                            "{pad}assert {{:msg \"{}::overflow::overflow_div\"}} !({l_bpl} == I64_MIN && {r_bpl} == -1);\n",
+                            "{pad}assert {{:msg \"{}::overflow::overflow_add\"}} {};\n",
+                            r.name,
+                            in_range(kind, &format!("{l_bpl} + {r_bpl}"))
+                        ));
+                    }
+                    "-" if r.ret_type != "MATH_INT" => {
+                        let value = format!("{l_bpl} - {r_bpl}");
+                        let fits = match kind {
+                            // Both operands are in range, so only the lower bound can fail.
+                            NumKind::Unsigned | NumKind::Literal => format!("0 <= ({value})"),
+                            _ => in_range(kind, &value),
+                        };
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::overflow::overflow_sub\"}} {fits};\n",
                             r.name
                         ));
                     }
+                    "*" if r.ret_type != "MATH_INT" => {
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::overflow::overflow_mul\"}} {};\n",
+                            r.name,
+                            in_range(kind, &format!("{l_bpl} * {r_bpl}"))
+                        ));
+                    }
+                    "/" | "%" => {
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::div_by_zero::div_by_zero\"}} {r_bpl} != 0;\n",
+                            r.name
+                        ));
+                        // `I64.min / -1` does not fit, and the hardware traps on both forms.
+                        if matches!(kind, NumKind::Signed | NumKind::Unknown) {
+                            s.push_str(&format!(
+                                "{pad}assert {{:msg \"{}::overflow::overflow_div\"}} !({l_bpl} == I64_MIN && {r_bpl} == -1);\n",
+                                r.name
+                            ));
+                        }
+                    }
+                    "<<" | ">>" => {
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::shift::shift_bound\"}} 0 <= {r_bpl} && {r_bpl} < 64;\n",
+                            r.name
+                        ));
+                    }
+                    _ => {}
                 }
-                "<<" | ">>" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::shift::shift_bound\"}} 0 <= {r_bpl} && {r_bpl} < 64;\n",
-                        r.name
-                    ));
-                }
-                _ => {}
             }
             // Bitwise operators are defined on `U64` (spec §3). The verifier's model reads
             // the bits as unsigned, which is not the value an `I64` has.
@@ -15403,7 +15518,7 @@ fn emit_boogie_expr_obligations(
             s.push_str(&emit_boogie_expr_obligations(
                 inner, r, m, revealed, indent, strings,
             ));
-            if r.ret_type != "MATH_INT" {
+            if r.ret_type != "MATH_INT" && !is_f64_expr(inner, m) {
                 let v = format!(
                     "-({})",
                     emit_boogie_expr_with_strings(
@@ -17059,17 +17174,22 @@ fn emit_boogie_expr_with_strings(
             )
         }
         Expr::UnaryNeg(inner) => {
-            format!(
-                "(-{})",
-                emit_boogie_expr_with_strings(
-                    inner,
-                    m,
-                    implicit_fields,
-                    revealed,
-                    fuel_var,
-                    strings
-                )
-            )
+            if let Expr::Float(f) = &**inner {
+                return format!("F64_lit_{}", (-f).to_bits());
+            }
+            let inner_bpl = emit_boogie_expr_with_strings(
+                inner,
+                m,
+                implicit_fields,
+                revealed,
+                fuel_var,
+                strings,
+            );
+            if is_f64_expr(inner, m) {
+                format!("f64_neg({inner_bpl})")
+            } else {
+                format!("(-{inner_bpl})")
+            }
         }
         Expr::BinOp(op, l, r) => {
             if op == "+" && (matches!(&**l, Expr::Str(_)) || matches!(&**r, Expr::Str(_))) {
@@ -17136,6 +17256,41 @@ fn emit_boogie_expr_with_strings(
                     return format!("i64_of_bits({bits})");
                 }
                 return bits;
+            }
+            if matches!(
+                op.as_str(),
+                "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/"
+            ) && (is_f64_expr(l, m) || is_f64_expr(r, m))
+            {
+                let f_fn = match op.as_str() {
+                    "<" => "f64_lt",
+                    "<=" => "f64_le",
+                    ">" => "f64_gt",
+                    ">=" => "f64_ge",
+                    "+" => "f64_add",
+                    "-" => "f64_sub",
+                    "*" => "f64_mul",
+                    _ => "f64_div",
+                };
+                return format!(
+                    "{f_fn}({}, {})",
+                    emit_boogie_expr_with_strings(
+                        l,
+                        m,
+                        implicit_fields,
+                        revealed,
+                        fuel_var,
+                        strings
+                    ),
+                    emit_boogie_expr_with_strings(
+                        r,
+                        m,
+                        implicit_fields,
+                        revealed,
+                        fuel_var,
+                        strings
+                    )
+                );
             }
             if matches!(op.as_str(), "/" | "%") {
                 // Only a dividend known to be non-negative may use Boogie's own operators.

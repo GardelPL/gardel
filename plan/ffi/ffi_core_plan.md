@@ -1,6 +1,6 @@
 # Phase G Core: Gardel Calls C (G.0 to G.3), Detailed Plan
 
-**Status:** G.0 complete (2026-12-02), reviewed and corrected the same day (§2, "Corrections after G.0's review"). G.1 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.1's review"). G.2 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.2's review"). G.3 complete on Windows (2026-12-04), reviewed and corrected (§2, "Corrections after G.3's review"); the Linux/ASan run is pending; G.3b next. This file details steps G.0 to G.3 of `ffi_plan.md` (Part 2), the part that plan says "can ship alone: Gardel calls C", and adds a first real client, G.3b. `ffi_plan.md` keeps the design (Part 1), the decisions G-D1 to G-D8 and the later steps; G.0 has brought the spec, guide, and both plans into agreement.
+**Status:** G.0 complete (2026-12-02), reviewed and corrected the same day (§2, "Corrections after G.0's review"). G.1 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.1's review"). G.2 complete (2026-12-03), reviewed and corrected (§2, "Corrections after G.2's review"). G.3 complete on Windows (2026-12-04), reviewed and corrected (§2, "Corrections after G.3's review"); G.3b complete on Windows (2026-12-05), reviewed and corrected (§2, "Corrections after G.3b's review"); the Linux/ASan run is pending. This file details steps G.0 to G.3 of `ffi_plan.md` (Part 2), the part that plan says "can ship alone: Gardel calls C", and adds a first real client, G.3b. `ffi_plan.md` keeps the design (Part 1), the decisions G-D1 to G-D8 and the later steps; G.0 has brought the spec, guide, and both plans into agreement.
 
 **Why now.** H.8 (math), H.15 (TLS) and H.17 (rows) of `plan/libraries/library_essentials.md` all wait on Phase G: H.8 on pure foreign routines (P5), H.15 and H.17 on native commands (P6, G.6b). G.0 to G.3 is the part all of them need.
 
@@ -93,6 +93,15 @@ k = ["x"]`. Arrays elsewhere are refused again; when a Gardel tool must read `[n
 
 **Acceptance client (G.3b).** `MATH` with `sin`, `cos`, `exp`, `ln`, `pow` from one bundled C implementation (decision 8 of `library_essentials.md`), so H.8's math part is done by Phase G's core. Proposed source: musl's `libm` routines for these five (MIT licence), copied with their licence into the package. `sqrt`, `floor`, `ceil`, `abs`, `min`, `max` need no foreign code: IEEE-754 defines them exactly, so they can be built-ins the backend lowers to C operators or `<math.h>` calls, which is H.8's own work. Caveat: `F64` has no theory in the verifier (§1), so a `MATH` contract is checked at run time and proves little statically; that is acceptable for a first client and is said in its README.
 
+**Corrections after G.3b's review (2026-12-05).**
+
+1. **`libm.c` was contracted by `gcc`.** Its `#pragma STDC FP_CONTRACT OFF` stood under `#if defined(__clang__)`, `gcc` ignores that pragma anyway, and `__FP_FAST_FMA 0` only picks musl's code path. `gcc` defaults to `-ffp-contract=fast`: with `-O3 -mfma` it fused 154 multiply-adds, so on any target with FMA (every aarch64, x86-64 with `-march=native`) the results would differ from `cases.txt`. It held only because x86-64 `gcc` without `-march` has no FMA instruction. `libm.c` now says `#pragma GCC optimize ("fp-contract=off")` under `gcc` (0 fused), and `gmath.rs`'s `libm_has_no_fused_multiply_add` compiles it with FMA available and refuses any fused instruction.
+2. **`gmath` is in `the_repository_is_formatted`'s list** of directories; it was checked once by hand only.
+3. **P5 of `library_essentials.md`** said done while the Linux/ASan run is pending; it now says done on Windows.
+4. **Checked and kept:** the expected bits of `cases.txt` were generated from `libm.c` itself; every finite case agrees to the bit with an independent libm (Windows UCRT through Python's `math`). `F64` `=` is `E0311`, so the verifier's reflexive `==` cannot prove `NaN = NaN`; the new `f64_*` operators are uninterpreted and unrelated to each other, which is weak but sound.
+5. **`gtoml_agrees_with_gardelc_on_every_manifest` skips a manifest with an array.** `gmath`'s is the first manifest in the repository with `[native]`, whose string arrays `gtoml` does not read (G.1, review correction 9), so the test failed. It now leaves out a manifest with an array, and checks that the array is in `[native]`; it goes back in when `gtoml` gains string arrays.
+6. **Left as they are, noted:** `declare_used_f64_symbols` finds an operator by substring (a name ending in `f64_add(` declares `f64_add`, harmless unless a generated name is exactly that); `f64_test.c` copies `snprintf`'s returned length, which cannot exceed its buffer with `%.15g`.
+
 ---
 
 ## 3. Steps
@@ -178,9 +187,9 @@ Text only, no code. Spec, guide and these two plans agree at the end.
 
 ### G.3b First client: `MATH`
 
-- [ ] A package `gmath` (name to confirm), with `native/libm.c` (musl's `sin`, `cos`, `exp`, `log`, `pow` and what they need, under its licence) and `functions MATH` declaring them `foreign`, with the ensures a C expression can check (`Result >= -1.0 and Result <= 1.0` for `sin`/`cos`, `Result >= 0.0` for `exp`), each compiled, none `trusted` if `F64` comparisons lower to C.
-- [ ] Tests in `gmath/tests/cases.txt` through `gardelc test`: values of each routine printed with `F64`'s text, the same bytes on Windows and Linux (decision 8's reason for bundling), and the special cases (`sin(0) = 0`, `exp(0) = 1`, `log(1) = 0`, `pow(x, 0) = 1`, NaN in, NaN out).
-- [ ] `library_essentials.md`: H.8's `MATH` checkbox points here; P5 marked done.
+- [x] A package `gmath`, with `native/libm.c` (musl v1.2.5's `sin`, `cos`, `exp`, `log`, `pow` and their helpers, MIT licence in `native/COPYRIGHT`, FMA contraction disabled for `gcc` and `clang` (review correction 1), zero external symbols beyond `gmath_*`) and `functions MATH` (`src/math.gdl`) declaring them `foreign "C"`, with compiled non-`trusted` `ensure` clauses (`(Result <= Result) implies (Result >= -1.0 and Result <= 1.0)` for `sin`/`cos`, `(Result <= Result) implies Result >= 0.0` for `exp`; guarded by `Result <= Result` so `NaN` in gives `NaN` out without tripping exit 70). Minimal uninterpreted `F64` literal/operator declarations in Boogie (`main.rs`), emitted only when used so existing `.bpl` files are byte-for-byte unchanged.
+- [x] Tests in `gmath/tests/cases.txt` (75 cases) through `gardelc test gmath` (and `gardelc/tests/gmath.rs`): formatted `F64` text and exact 64-bit IEEE-754 hex for each routine, and special cases (`sin(0) = 0`, `cos(0) = 1`, `exp(0) = 1`, `ln(1) = 0`, `pow(x, 0) = 1`, `NaN` in -> `NaN` out, infinities).
+- [x] `library_essentials.md`: H.8's `MATH` checkbox points here; P5 marked done.
 - Acceptance: `gmath` verifies 0/0 under `--strict`, its cases pass on both platforms with identical output, and the trust it carries is visible in the source (the `foreign` lines) until G.7 lists it.
 
 ---

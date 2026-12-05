@@ -1,0 +1,45 @@
+-- Runs one `gmath` case of the form `<op> <x>` or `pow <x> <y>`.
+functions GMATH_TEXT
+
+feature {ANY}
+
+  got(line: STRING): STRING
+    do
+      let parts = line.split(' ')
+      if parts.length = 2 then
+        let op = parts.head
+        let x = F64_TEST.parse(parts.tail.head)
+        if op.equals("sin") then
+          F64_TEST.format(MATH.sin(x))
+        else
+          if op.equals("cos") then
+            F64_TEST.format(MATH.cos(x))
+          else
+            if op.equals("exp") then
+              F64_TEST.format(MATH.exp(x))
+            else
+              if op.equals("ln") then
+                F64_TEST.format(MATH.ln(x))
+              else
+                "unknown-op"
+              end
+            end
+          end
+        end
+      else
+        if parts.length = 3 then
+          let op = parts.head
+          let x = F64_TEST.parse(parts.tail.head)
+          let y = F64_TEST.parse(parts.tail.tail.head)
+          if op.equals("pow") then
+            F64_TEST.format(MATH.pow(x, y))
+          else
+            "unknown-op"
+          end
+        else
+          "bad-case"
+        end
+      end
+    end
+
+end
