@@ -6650,17 +6650,88 @@ pub fn check_module_dependency_cycles(units: &[SourceUnit], table: &LinkTable) -
 /// nothing to the program.
 pub const GCC_NET_LIBS: &[&str] = if cfg!(windows) { &["-lws2_32"] } else { &[] };
 
-/// Compiles a program's C file into its executable, as every build does.
-pub fn compile_program_c(c_path: &str, exe: &str) -> std::io::Result<std::process::Output> {
-    Command::new("gcc").args(["-O3", "-fopenmp", c_path, "-o", exe]).args(GCC_NET_LIBS).output()
+/// Compiles a program's C file (and any `[native]` C shims / `-l` libraries) into its executable.
+pub fn compile_program_c(
+    c_path: &str,
+    exe: &str,
+    native: &manifest::NativeBuildInputs,
+) -> std::io::Result<std::process::Output> {
+    let mut cmd = Command::new("gcc");
+    cmd.args(["-O3", "-fopenmp"]);
+    for inc in &native.include_dirs {
+        cmd.arg("-I").arg(inc);
+    }
+    // Every C file, the program's and each shim, starts with `gardel_ffi.h`, whose
+    // prototypes make `gcc` refuse a shim that does not match its Gardel declaration.
+    for inc in &native.include_dirs {
+        let header = inc.join("gardel_ffi.h");
+        if header.is_file() {
+            cmd.arg("-include").arg(header);
+        }
+    }
+    cmd.arg(c_path);
+    for cf in &native.c_files {
+        cmd.arg(cf);
+    }
+    cmd.args(["-o", exe]);
+    for lib in &native.link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    cmd.args(GCC_NET_LIBS);
+    cmd.output()
 }
 
-/// Whether `exe` was built from `c_path` as it stands: it exists and is no older. A C file is
-/// rewritten only when its text changes (`write_if_changed`), so an unchanged program is not
-/// compiled again. The C file holds its whole runtime, so nothing else goes into the build.
-pub fn executable_is_current(c_path: &str, exe: &str) -> bool {
-    let modified = |p: &str| fs::metadata(p).and_then(|m| m.modified()).ok();
-    matches!((modified(c_path), modified(exe)), (Some(c), Some(e)) if e >= c)
+/// Whether `exe` was built from `c_path` and its `[native]` inputs as they stand: it exists
+/// and is no older than `c_path`, any shim `.c` file, any `Gardel.toml`, or `gardel_ffi.h`.
+pub fn executable_is_current(
+    c_path: &str,
+    exe: &str,
+    native: &manifest::NativeBuildInputs,
+) -> bool {
+    let modified = |p: &std::path::Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(e_time) = modified(std::path::Path::new(exe)) else {
+        return false;
+    };
+    let Some(c_time) = modified(std::path::Path::new(c_path)) else {
+        return false;
+    };
+    if e_time < c_time {
+        return false;
+    }
+    for cf in &native.c_files {
+        match modified(cf) {
+            Some(t) if e_time >= t => {}
+            _ => return false,
+        }
+    }
+    // A shim's own headers sit beside it: editing one rebuilds too.
+    let shim_dirs: std::collections::BTreeSet<&std::path::Path> =
+        native.c_files.iter().filter_map(|cf| cf.parent()).collect();
+    for dir in shim_dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|x| x == "h") && modified(&path).is_some_and(|t| t > e_time) {
+                return false;
+            }
+        }
+    }
+    for mf in &native.manifests {
+        match modified(mf) {
+            Some(t) if e_time >= t => {}
+            _ => return false,
+        }
+    }
+    for inc in &native.include_dirs {
+        let hdr = inc.join("gardel_ffi.h");
+        if hdr.is_file() {
+            match modified(&hdr) {
+                Some(t) if e_time >= t => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Writes `text` to `path` unless it already holds exactly that, so its time stays that of
@@ -23693,6 +23764,10 @@ fn compiler_main() {
     if args.get(1).is_some_and(|a| a == "fmt") {
         std::process::exit(fmt_cmd::run(&args[2..]));
     }
+    if args.get(1).is_some_and(|a| a == "ffi-header") {
+        print!("{}", foreign::ffi_header(&[]));
+        std::process::exit(0);
+    }
     if args.len() < 2 && !std::path::Path::new("Gardel.toml").is_file() {
         eprintln!(
             "Usage: gardelc <input.gdl ... | DIR | --project <DIR> | --stdlib> [--no-prelude] [--inspect [MODULE]] [--emit-stdlib [DIR]] [--json-diagnostics] [--fuel <N>] [--z3-seed <N>] [--z3-rlimit <N>] [--audit] [--strict] [--bounded-check] [--verify-deps] [--run] [--no-verify]"
@@ -23701,6 +23776,7 @@ fn compiler_main() {
         eprintln!("       gardelc check-log <LOG> <MODULE.routine> [--project <DIR>]  run a trace property of the package in DIR over an event log (§11.6)");
         eprintln!("       gardelc doc [DIR] [--out <DIR>]  write a Markdown page for each module of the package, with its contracts, to DIR/build/doc");
         eprintln!("       gardelc fmt [PATH ...] [--check]  give .gdl files the one style; --check lists those that differ from it");
+        eprintln!("       gardelc ffi-header  print gardel_ffi.h for C shims (§11.7)");
         eprintln!("       gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--list]  change the package's code in small ways, and report the changes that neither its proofs nor its tests refuse (§4.2)");
         eprintln!(
             "  --no-verify  with --inspect: show the short forms after type checking, proving nothing"
@@ -23931,6 +24007,7 @@ fn compiler_main() {
     let mut user_inputs: Option<(Vec<String>, bool)> = None;
     // The packages of a build with a manifest, with the number of files of each.
     let mut package_list: Vec<(manifest::Manifest, usize)> = Vec::new();
+    let mut native_inputs = manifest::NativeBuildInputs::default();
     if !stdlib_only {
         let project_manifest_dir = if let Some(dir) = project_arg {
             if !ops.is_empty() {
@@ -23961,7 +24038,7 @@ fn compiler_main() {
             );
         }
         if let Some(pdir) = project_manifest_dir {
-            let packages = match resolve_package_inputs(std::path::Path::new(&pdir)) {
+            let loaded_packages = match manifest::load_packages(std::path::Path::new(&pdir)) {
                 Ok(res) => res,
                 Err(err) => exit_with_frontend_error_at_line(
                     json_mode,
@@ -23973,10 +24050,23 @@ fn compiler_main() {
                     err.line,
                 ),
             };
+            native_inputs = manifest::collect_native_inputs(&loaded_packages);
             let mut files = Vec::new();
-            for (manifest, package_files) in packages {
-                package_list.push((manifest, package_files.len()));
-                files.extend(package_files);
+            for pkg in loaded_packages {
+                let pkg_files = match package_files(&pkg.manifest, &pkg.src_dir) {
+                    Ok(f) => f,
+                    Err(err) => exit_with_frontend_error_at_line(
+                        json_mode,
+                        err.rule,
+                        "Gardel.toml",
+                        err.tag,
+                        err.message,
+                        &err.path,
+                        err.line,
+                    ),
+                };
+                package_list.push((pkg.manifest, pkg_files.len()));
+                files.extend(pkg_files);
             }
             user_inputs = Some((files, true));
         } else {
@@ -24348,9 +24438,6 @@ fn compiler_main() {
         return;
     }
 
-    // A build would compile a foreign routine's placeholder body until G.3 (see the check).
-    diags.extend(foreign::check_foreign_not_built(&units));
-
     // The primary module (outputs reported, gcc, --run): the last module of the file in a
     // single-file run; in a project run the unique `program`, else the last module.
     let all_modules: Vec<&ModuleDecl> = units.iter().flat_map(|u| u.ast.modules.iter()).collect();
@@ -24599,20 +24686,40 @@ fn compiler_main() {
         }
     }
 
+    // Write `build/gardel_ffi.h` when foreign routines or `[native]` C shims are present (§11.7).
+    let has_foreign = all_modules
+        .iter()
+        .any(|m| m.feature_routines.iter().any(|(_, r)| r.foreign.is_some()));
+    if has_foreign || !native_inputs.c_files.is_empty() {
+        let header = foreign::ffi_header(&foreign::project_ffi_prototypes(all_modules.iter().copied()));
+        if let Err(e) = write_if_changed("build/gardel_ffi.h", &header) {
+            eprintln!("[ERROR] Failed to write FFI header 'build/gardel_ffi.h': {e}");
+            std::process::exit(1);
+        }
+        native_inputs.include_dirs.push(std::path::PathBuf::from("build"));
+    }
+
     // The build's own diagnostics: a C compiler that fails or is missing (Task F.11b).
     let mut build_diags: Vec<Diagnostic> = Vec::new();
-    let exe_current = module.kind.is_entry_point() && executable_is_current(&primary_c, &primary_exe);
+    let exe_current =
+        module.kind.is_entry_point() && executable_is_current(&primary_c, &primary_exe, &native_inputs);
     let gcc_compiled = if exe_current {
         true
     } else if module.kind.is_entry_point() {
-        match compile_program_c(&primary_c, &primary_exe) {
+        match compile_program_c(&primary_c, &primary_exe, &native_inputs) {
             Ok(out) if out.status.success() => {
                 // Its warnings, if any, are the C compiler's to show, not a result of the run.
                 std::io::Write::write_all(&mut std::io::stderr(), &out.stderr).ok();
                 true
             }
             Ok(out) => {
-                build_diags.push(c_compile_failure(&module.name, &primary_c, &out, &c_backend_errors));
+                build_diags.push(c_compile_failure(
+                    &module.name,
+                    &primary_c,
+                    &out,
+                    &c_backend_errors,
+                    &native_inputs,
+                ));
                 false
             }
             Err(e) => {
@@ -24701,28 +24808,51 @@ fn compiler_main() {
 /// How many lines of the C compiler's output a failure quotes.
 const C_COMPILE_QUOTED_LINES: usize = 20;
 
-/// `E0401: c_compile_failed`: the C compiler refused the C file of a program that verified.
-/// The span is the first place the compiler names in that file, else its first line.
-fn c_compile_failure(module: &str, c_path: &str, out: &std::process::Output, backend_errors: &[String]) -> Diagnostic {
+/// `E0401: c_compile_failed`: the C compiler refused the C file (or a native C shim) of a
+/// program that verified. The span is the first place the compiler names in that file, else
+/// its first line.
+fn c_compile_failure(
+    module: &str,
+    c_path: &str,
+    out: &std::process::Output,
+    backend_errors: &[String],
+    native: &manifest::NativeBuildInputs,
+) -> Diagnostic {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let prefix = format!("{c_path}:");
-    let place = lines.iter().find_map(|l| {
-        let rest = l.strip_prefix(&prefix)?;
-        let mut parts = rest.splitn(3, ':');
-        let line: usize = parts.next()?.trim().parse().ok()?;
-        let column: usize = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
-        Some((line, column))
+    let mut candidates: Vec<String> = native
+        .c_files
+        .iter()
+        .flat_map(|p| {
+            let s = p.to_string_lossy().into_owned();
+            let norm = s.replace('\\', "/");
+            if norm == s { vec![s] } else { vec![s, norm] }
+        })
+        .collect();
+    candidates.push(c_path.to_string());
+    let found = lines.iter().find_map(|l| {
+        for cand in &candidates {
+            let prefix = format!("{cand}:");
+            if let Some(rest) = l.strip_prefix(&prefix) {
+                let mut parts = rest.splitn(3, ':');
+                let line: usize = parts.next()?.trim().parse().ok()?;
+                let column: usize = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
+                return Some((cand.replace('\\', "/"), line, column));
+            }
+        }
+        None
     });
-    let (line, column) = place.unwrap_or((1, 1));
+    let (culprit, line, column) = found.unwrap_or_else(|| (c_path.to_string(), 1, 1));
     let mut quoted: Vec<&str> = lines.iter().take(C_COMPILE_QUOTED_LINES).copied().collect();
     if lines.len() > C_COMPILE_QUOTED_LINES {
         quoted.push("...");
     }
-    let cause = if backend_errors.is_empty() {
-        "This is a limit of `gardelc`'s C backend or of the C compiler, not a fault of the program, whose proofs stand".to_string()
-    } else {
+    let cause = if !backend_errors.is_empty() {
         format!("The C backend could not lower the program: {}", backend_errors.join("; "))
+    } else if culprit != c_path {
+        format!("Compilation failed in native C shim `{culprit}`")
+    } else {
+        "This is a limit of `gardelc`'s C backend or of the C compiler, not a fault of the program, whose proofs stand".to_string()
     };
     let code = out.status.code().map_or("a signal".to_string(), |c| c.to_string());
     Diagnostic::basic(
@@ -24731,13 +24861,13 @@ fn c_compile_failure(module: &str, c_path: &str, out: &std::process::Output, bac
         "gcc".to_string(),
         "c_compile_failed".to_string(),
         format!(
-            "E0401: c_compile_failed: `gcc` could not compile `{c_path}` (exit {code}), so there is no executable. {cause}.\n{}",
+            "E0401: c_compile_failed: `gcc` could not compile `{culprit}` (exit {code}), so there is no executable. {cause}.\n{}",
             quoted.join("\n")
         ),
     )
     .with_module(&resolve::readable(module))
     .with_ai_context(
-        Span { file: c_path.to_string(), line, column, end_line: line, end_column: column },
+        Span { file: culprit, line, column, end_line: line, end_column: column },
         Vec::new(),
         BTreeMap::new(),
         Vec::new(),

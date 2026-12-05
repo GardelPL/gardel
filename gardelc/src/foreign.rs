@@ -336,31 +336,98 @@ fn make_diag(
     d
 }
 
-pub(crate) const FOREIGN_NOT_BUILT: &str = "Phase G (Foreign Build Unavailable)";
+/// The part of `build/gardel_ffi.h` before the project's prototypes (§11.7). `ffi_header`
+/// puts the two parts around them; `gardelc ffi-header` prints the header with none.
+const GARDEL_FFI_H_HEAD: &str = r#"/* gardel_ffi.h — C ABI header for Gardel foreign routines (§11.7).
+ *
+ * Obligations of a C shim called from Gardel:
+ *  1. Pure routines (return type not IO[...]):
+ *       Must be deterministic, total, stateless, and thread-safe. Pure
+ *       routines may be invoked concurrently from OpenMP worker threads.
+ *  2. Effectful routines (return type IO[...]):
+ *       Must return normally (no exit, abort, longjmp, or C++ exceptions).
+ *  3. Memory ownership:
+ *       Return BYTES only through buffers allocated by gardel_ffi_bytes_new(len).
+ *       Returning one gives it to Gardel, which frees it: return a fresh buffer
+ *       each time, never one kept from an earlier call or returned twice.
+ *       Do not call gardel_ffi_bytes_new from threads spawned by the shim.
+ *  4. Borrowed arguments:
+ *       STRING and BYTES parameters arrive as (const uint8_t *ptr, size_t len),
+ *       borrowed for the duration of the call. Keep no pointer after returning.
+ *  5. RESULT[IO_ERROR, A]:
+ *       Return GARDEL_FFI_OK (0) and write *out on success (no out pointer for
+ *       UNIT). On error, return a non-zero int32_t status, leave *out unset,
+ *       and allocate nothing.
+ *  6. Value ranges (checked at run time; violation exits with code 70):
+ *       BOOL results cross as uint8_t and must be 0 or 1.
+ *       CHAR results cross as uint32_t and must be Unicode scalar values
+ *       (<= 0x10FFFF and outside 0xD800..0xDFFF).
+ *  7. Signatures:
+ *       The build writes the prototype of every foreign routine of the project
+ *       below and includes this header in every C file it compiles, so a shim
+ *       whose definition does not match its Gardel declaration does not compile.
+ */
+#ifndef GARDEL_FFI_H
+#define GARDEL_FFI_H
 
-/// Until G.3 compiles foreign routines (wrappers, run-time checks of their `ensure`
-/// clauses, `[native]` sources), the C backend would give each one the parser's
-/// placeholder body, so a build that reaches one is refused. Checking (`--inspect`)
-/// is not a build and stays allowed.
-pub(crate) fn check_foreign_not_built(units: &[SourceUnit]) -> Vec<(usize, Diagnostic)> {
-    let mut out = Vec::new();
-    for (ui, u) in units.iter().enumerate() {
-        for m in &u.ast.modules {
-            for (_, r) in m.feature_routines.iter().chain(m.create_routines.iter()) {
-                let Some(f) = &r.foreign else { continue };
-                let message = format!(
-                    "foreign routine `{}.{}` (C symbol `{}`) cannot be built yet: compiling foreign routines is Phase G.3. \
-                     Check the project with `--inspect` until then",
-                    m.name, r.name, f.symbol
-                );
-                let tag = "foreign_not_built";
-                let mut d = make_diag(FOREIGN_NOT_BUILT, &m.name, &r.name, tag, message, u, None);
-                d.span = Some(locate_span(&u.src, &u.path, "foreign", &r.name));
-                out.push((ui, d));
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define GARDEL_FFI_OK 0
+
+typedef struct gardel_bytes {
+    uint8_t *data;
+    size_t len;
+    void *owner;
+} gardel_bytes;
+
+gardel_bytes gardel_ffi_bytes_new(size_t len);
+"#;
+
+/// The part of `build/gardel_ffi.h` after the project's prototypes.
+const GARDEL_FFI_H_TAIL: &str = r#"
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GARDEL_FFI_H */
+"#;
+
+/// `gardel_ffi.h` with `prototypes` (each `ret symbol(params)`, as
+/// `c11_typed::foreign_c_prototype` gives it) declared between its two parts.
+pub(crate) fn ffi_header(prototypes: &[String]) -> String {
+    let mut s = GARDEL_FFI_H_HEAD.to_string();
+    if !prototypes.is_empty() {
+        s.push_str("
+/* The foreign routines of this project: each shim definition must match. */
+");
+        for p in prototypes {
+            s.push_str(&format!("{p};
+"));
+        }
+    }
+    s.push_str(GARDEL_FFI_H_TAIL);
+    s
+}
+
+/// The prototypes of every foreign routine in `modules`, each symbol once, sorted so the
+/// header's text (and its time, through `write_if_changed`) changes only when they do.
+pub(crate) fn project_ffi_prototypes<'m>(modules: impl Iterator<Item = &'m ModuleDecl>) -> Vec<String> {
+    let mut seen = BTreeMap::new();
+    for m in modules {
+        for (_, r) in m.feature_routines.iter() {
+            if let Some(f) = &r.foreign {
+                if let Ok(p) = crate::c11_typed::foreign_c_prototype(r, &f.symbol) {
+                    seen.entry(f.symbol.clone()).or_insert(p);
+                }
             }
         }
     }
-    out
+    seen.into_values().collect()
 }
 
 /// Runs all Phase G.1 static checks (`E0501`–`E0508`) across every module in `units`.

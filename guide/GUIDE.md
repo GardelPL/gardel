@@ -1645,7 +1645,7 @@ feature {ANY}
 end
 ```
 
-Its C shim includes `"gardel_ffi.h"` (emitted into `build/` beside the generated C file, or printed by `gardelc ffi-header`):
+Its C shim includes `"gardel_ffi.h"` (emitted into `build/` beside the generated C file, or printed by `gardelc ffi-header`). The emitted header also declares every foreign routine of the project, and the build includes it in each C file, so a shim whose parameters do not match the Gardel declaration does not compile:
 
 ```c
 #include "gardel_ffi.h"

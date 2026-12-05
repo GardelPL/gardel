@@ -1142,9 +1142,9 @@ fn ticks_project(name: &str, main: &str) -> Dir {
 }
 
 #[test]
-fn g2_build_with_foreign_refused_until_g3() {
-    // The C backend has no foreign routines until G.3: it would compile the parser's
-    // placeholder body (`return 0`), breaking the `ensure` the verifier assumed.
+fn g3_missing_c_symbol_fails_link_with_e0401_while_inspect_passes() {
+    // Without a `[native]` C shim providing `gticks_next`, `--inspect` verifies the
+    // contracts cleanly, while a full build fails at `gcc` link time with `E0401`.
     let main = r#"program MAIN
 
 feature {ANY}
@@ -1159,16 +1159,15 @@ feature {ANY}
 
 end
 "#;
-    let d = ticks_project("g2_no_build", main);
+    let d = ticks_project("g3_missing_sym", main);
+    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
+    assert!(out.status.success(), "checking stays allowed without a shim:\n{}", all(&out));
     let out = gardelc(&d.path, &["--project", "."]);
     let text = all(&out);
     assert!(
-        !out.status.success() && text.contains("Foreign Build Unavailable") && text.contains("TICKS.next"),
-        "a build reaching a foreign routine must be refused until G.3:\n{text}"
+        !out.status.success() && text.contains("E0401") && text.contains("gticks_next"),
+        "a build missing the foreign C symbol must fail at link time with E0401:\n{text}"
     );
-    assert!(!d.path.join("build").join("main.c").exists(), "no C may be emitted:\n{text}");
-    let out = gardelc(&d.path, &["--project", ".", "--inspect"]);
-    assert!(out.status.success(), "checking stays allowed:\n{}", all(&out));
 }
 
 #[test]
@@ -1228,4 +1227,782 @@ end
         text.contains("Precondition Violation") && text.contains("pos"),
         "a branch value outside the ensure must be caught:\n{text}"
     );
+}
+
+// ============================================================================
+// Phase G.3: C backend, C shims, runtime ensure/range checks, and native build
+// ============================================================================
+
+fn run_built_exe(dir: &Path, stem: &str) -> Output {
+    let exe = dir
+        .join("build")
+        .join(format!("{stem}_bin{}", std::env::consts::EXE_SUFFIX));
+    Command::new(&exe)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", exe.display()))
+}
+
+#[test]
+fn g3_ffi_header_command_prints_header() {
+    let d = Dir::new("g3_ffi_header");
+    let out = gardelc(&d.path, &["ffi-header"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "ffi-header failed:\n{}", all(&out));
+    assert!(stdout.contains("#define GARDEL_FFI_OK 0"), "{stdout}");
+    assert!(stdout.contains("typedef struct gardel_bytes"), "{stdout}");
+    assert!(stdout.contains("gardel_ffi_bytes_new(size_t len)"), "{stdout}");
+}
+
+#[test]
+fn g3_fnv1a_c_shim_matches_ghash() {
+    let ghash_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("ghash");
+    let ghash_path = ghash_dir.to_string_lossy().replace('\\', "/");
+
+    let d = Dir::new("g3_fnv1a");
+    d.write(
+        "Gardel.toml",
+        &format!(
+            "[project]\nname = \"fnv-check\"\nversion = \"0.1.0\"\n\
+             [dependencies]\nghash = {{ path = \"{ghash_path}\", as = \"GH\" }}\n\
+             [native]\nc = [\"native/fnv.c\"]\n"
+        ),
+    );
+    d.write(
+        "native/fnv.c",
+        r#"#include "gardel_ffi.h"
+
+uint64_t c_fnv1a_64(const uint8_t *ptr, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)ptr[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+"#,
+    );
+    d.write(
+        "src/cfnv.gdl",
+        r#"functions CFNV
+
+feature {ANY}
+
+  hash64(b: BYTES): U64
+    foreign "C" "c_fnv1a_64"
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  same(s: STRING): BOOL
+    do
+      let b = s.to_utf8
+      CFNV.hash64(b) = GH::FNV1A.hash64(b)
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      let ok = same("") and same("a") and same("foobar") and same("The quick brown fox jumps over the lazy dog")
+      with IO
+        IO.exit(if ok then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    assert!(d.path.join("build/gardel_ffi.h").is_file(), "gardel_ffi.h should be written");
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(0), "FNV-1a mismatch:\n{}", all(&run));
+}
+
+#[test]
+fn g3_sha256_broken_ensure_exits_70() {
+    let d = Dir::new("g3_sha256_bad");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"sha-bad\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/sha.c\"]\n",
+    );
+    d.write(
+        "native/sha.c",
+        r#"#include "gardel_ffi.h"
+
+gardel_bytes bad_sha256(const uint8_t *ptr, size_t len) {
+    (void)ptr;
+    (void)len;
+    gardel_bytes out = gardel_ffi_bytes_new(31);
+    for (size_t i = 0; i < 31; i++) out.data[i] = (uint8_t)i;
+    return out;
+}
+"#,
+    );
+    d.write(
+        "src/hash.gdl",
+        r#"functions HASH
+
+feature {ANY}
+
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1_048_576
+    foreign "C" "bad_sha256"
+    ensure
+      digest_length: Result.length = 32
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      let d = HASH.sha256("hello".to_utf8)
+      with IO
+        IO.exit(if d.length = 32 then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(70), "expected exit 70:\n{}", all(&run));
+    assert!(
+        stderr.contains("error: foreign contract violated: HASH.sha256.digest_length"),
+        "expected contract violation message on stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn g3_result_io_error_ok_and_error_out_unread() {
+    let d = Dir::new("g3_result_io");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"res-io\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/res.c\"]\n",
+    );
+    d.write(
+        "native/res.c",
+        r#"#include "gardel_ffi.h"
+
+int32_t res_u64(uint8_t ok, uint64_t *out) {
+    if (ok) {
+        *out = 42;
+        return GARDEL_FFI_OK;
+    }
+    /* Deliberately leave *out untouched on error (N6). */
+    return 5;
+}
+
+int32_t res_bytes(uint8_t ok, gardel_bytes *out) {
+    if (ok) {
+        gardel_bytes b = gardel_ffi_bytes_new(3);
+        b.data[0] = 'o';
+        b.data[1] = 'k';
+        b.data[2] = '!';
+        *out = b;
+        return GARDEL_FFI_OK;
+    }
+    /* Leave *out unset and allocate nothing on error; reading it would crash on drop. */
+    return 13;
+}
+
+int32_t res_unit(uint8_t ok) {
+    return ok ? GARDEL_FFI_OK : 2;
+}
+"#,
+    );
+    d.write(
+        "src/ops.gdl",
+        r#"functions OPS
+
+feature {ANY}
+
+  get_u64(ok: BOOL): IO[RESULT[IO_ERROR, U64]]
+    foreign "C" "res_u64"
+    end
+
+  get_bytes(ok: BOOL): IO[RESULT[IO_ERROR, BYTES]]
+    foreign "C" "res_bytes"
+    end
+
+  ping_res(ok: BOOL): IO[RESULT[IO_ERROR, UNIT]]
+    foreign "C" "res_unit"
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  check_u64_ok(r: RESULT[IO_ERROR, U64]): BOOL
+    do
+      match r
+        case Ok(v) then v = 42
+        case Error(_) then False
+      end
+    end
+
+  check_u64_err(r: RESULT[IO_ERROR, U64]): BOOL
+    do
+      match r
+        case Ok(_) then False
+        case Error(e) then
+          match e
+            case OsError(code) then code = 5
+            case _ then False
+          end
+      end
+    end
+
+  check_bytes_err(r: RESULT[IO_ERROR, BYTES]): BOOL
+    do
+      match r
+        case Ok(_) then False
+        case Error(e) then
+          match e
+            case OsError(code) then code = 13
+            case _ then False
+          end
+      end
+    end
+
+  check_unit_ok(r: RESULT[IO_ERROR, UNIT]): BOOL
+    do
+      match r
+        case Ok(_) then True
+        case Error(_) then False
+      end
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        r1 <- OPS.get_u64(True)
+        r2 <- OPS.get_u64(False)
+        r3 <- OPS.get_bytes(False)
+        r4 <- OPS.ping_res(True)
+        IO.exit(if check_u64_ok(r1) and check_u64_err(r2) and check_bytes_err(r3) and check_unit_ok(r4) then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(0), "RESULT[IO_ERROR, A] failed:\n{}", all(&run));
+}
+
+#[test]
+fn g3_io_unit_void_shim_runs() {
+    let d = Dir::new("g3_io_unit");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"unit-io\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/u.c\"]\n",
+    );
+    d.write(
+        "native/u.c",
+        r#"#include "gardel_ffi.h"
+
+static uint64_t hits = 0;
+
+void bump_void(void) {
+    hits += 1;
+}
+
+uint64_t read_hits(void) {
+    return hits;
+}
+"#,
+    );
+    d.write(
+        "src/bell.gdl",
+        r#"functions BELL
+
+feature {ANY}
+
+  ring: IO[UNIT]
+    foreign "C" "bump_void"
+    end
+
+  count: IO[U64]
+    foreign "C" "read_hits"
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        BELL.ring
+        BELL.ring
+        n <- BELL.count
+        IO.exit(if n = 2 then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(0), "IO[UNIT] failed:\n{}", all(&run));
+}
+
+#[test]
+fn g3_bool_and_char_range_checks_exit_70() {
+    // BOOL returning 2 -> range violation, exit 70.
+    let d = Dir::new("g3_bad_bool");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"bad-bool\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/bad.c\"]\n",
+    );
+    d.write(
+        "native/bad.c",
+        "#include \"gardel_ffi.h\"\nuint8_t ret_two(void) { return 2; }\n",
+    );
+    d.write(
+        "src/bad.gdl",
+        "functions BAD\n\nfeature {ANY}\n\n  bad_bool: BOOL\n    foreign \"C\" \"ret_two\"\n    end\n\nend\n",
+    );
+    d.write(
+        "src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      let b = BAD.bad_bool\n      with IO\n        IO.exit(if b then 0 else 1 end)\n      end\n    end\n\nend\n",
+    );
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(70), "expected exit 70:\n{}", all(&run));
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("error: foreign contract violated: BAD.bad_bool.range"),
+        "{}",
+        all(&run)
+    );
+
+    // CHAR returning 0xD800 -> range violation, exit 70.
+    let d = Dir::new("g3_bad_char");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"bad-char\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/bad.c\"]\n",
+    );
+    d.write(
+        "native/bad.c",
+        "#include \"gardel_ffi.h\"\nuint32_t ret_surrogate(void) { return 0xD800u; }\n",
+    );
+    d.write(
+        "src/bad.gdl",
+        "functions BAD\n\nfeature {ANY}\n\n  bad_char: CHAR\n    foreign \"C\" \"ret_surrogate\"\n    end\n\nend\n",
+    );
+    d.write(
+        "src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      let c = BAD.bad_char\n      with IO\n        IO.exit(if c = 'a' then 0 else 1 end)\n      end\n    end\n\nend\n",
+    );
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(70), "expected exit 70:\n{}", all(&run));
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("error: foreign contract violated: BAD.bad_char.range"),
+        "{}",
+        all(&run)
+    );
+}
+
+#[test]
+fn g3_trusted_clause_is_not_checked() {
+    let d = Dir::new("g3_trusted");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"trust-test\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/t.c\"]\n",
+    );
+    d.write(
+        "native/t.c",
+        "#include \"gardel_ffi.h\"\nuint64_t always_zero(void) { return 0; }\n",
+    );
+    d.write(
+        "src/trust.gdl",
+        r#"functions TRUST
+
+feature {ANY}
+
+  claimed_nonzero: U64
+    foreign "C" "always_zero"
+    ensure
+      trusted nonzero: Result > 0
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      let n = TRUST.claimed_nonzero
+      with IO
+        IO.exit(if n = 0 then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(0), "trusted clause must not abort at runtime:\n{}", all(&run));
+}
+
+#[test]
+fn g3_parallel_map_calling_pure_foreign_matches_serial() {
+    let d = Dir::new("g3_par_map");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"par-ffi\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/make.c\"]\n",
+    );
+    d.write(
+        "native/make.c",
+        r#"#include "gardel_ffi.h"
+
+gardel_bytes build_tag(uint64_t n) {
+    gardel_bytes b = gardel_ffi_bytes_new(8);
+    for (size_t i = 0; i < 8; i++) {
+        b.data[i] = (uint8_t)((n + i) & 0xFFu);
+    }
+    return b;
+}
+"#,
+    );
+    d.write(
+        "src/tag.gdl",
+        r#"functions TAG
+
+feature {ANY}
+
+  make(n: U64): BYTES
+    foreign "C" "build_tag"
+    ensure
+      eight: Result.length = 8
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  iota(n: NAT, acc: LIST[U64]): LIST[U64]
+    variant
+      n
+    do
+      if n = 0 then acc else iota(n - 1, acc.prepend(n)) end
+    end
+
+  sum_first_bytes(xs: LIST[BYTES], acc: U64): U64
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        acc
+      else
+        let h = xs.head
+        let next = if h.length > 0 then acc +% h.at(0) else acc end
+        sum_first_bytes(xs.tail, next)
+      end
+    end
+
+  serial_sum(xs: LIST[U64], acc: U64): U64
+    variant
+      xs.length
+    do
+      if xs.length = 0 then acc else serial_sum(xs.tail, acc +% (xs.head & 255)) end
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      let empty: LIST[U64] = LIST.empty
+      let nums = iota(512, empty)
+      let low = LIST_OPS.map(nums, fn (x: U64): BYTES do TAG.make(x) end)
+      let high = LIST_OPS.map(nums, fn (x: U64): BYTES do TAG.make(x +% 256) end)
+      let got = sum_first_bytes(low, 0) +% sum_first_bytes(high, 0)
+      let want = serial_sum(nums, 0) +% serial_sum(nums, 0)
+      with IO
+        IO.exit(if got = want then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    // The two maps are costly `let`s, so one of them is forked as an OpenMP task and its
+    // shim calls (and their `gardel_ffi_bytes_new`) may run on a worker thread.
+    let c_src = fs::read_to_string(d.path.join("build/main.c")).expect("read main.c");
+    let task = c_src.find("#pragma omp task shared(low)").expect("the first map is forked as a task");
+    let body_end = c_src[task..].find("#pragma omp taskwait").map_or(c_src.len(), |i| task + i);
+    assert!(
+        c_src[task..body_end].contains("LIST_OPS__map"),
+        "the forked task must run the map that calls the shim:\n{}",
+        &c_src[task..body_end]
+    );
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(0), "parallel map mismatch:\n{}", all(&run));
+}
+
+#[test]
+fn g3_effectful_counter_gives_1_then_2() {
+    let d = Dir::new("g3_counter");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"cnt\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/cnt.c\"]\n",
+    );
+    d.write(
+        "native/cnt.c",
+        r#"#include "gardel_ffi.h"
+
+static uint64_t seq = 0;
+
+uint64_t next_tick(void) {
+    seq += 1;
+    return seq;
+}
+"#,
+    );
+    d.write(
+        "src/cnt.gdl",
+        r#"functions CNT
+
+feature {ANY}
+
+  next: IO[U64]
+    foreign "C" "next_tick"
+    ensure
+      positive: Result > 0
+    end
+
+end
+"#,
+    );
+    d.write(
+        "src/main.gdl",
+        r#"program MAIN
+
+feature {ANY}
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        a <- CNT.next
+        b <- CNT.next
+        IO.exit(if a = 1 and b = 2 then 0 else 1 end)
+      end
+    end
+
+end
+"#,
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let run = run_built_exe(&d.path, "main");
+    assert_eq!(run.status.code(), Some(0), "counter did not give 1 then 2:\n{}", all(&run));
+}
+
+#[test]
+fn g3_shim_edit_rebuilds_and_no_foreign_c_unchanged() {
+    let d = Dir::new("g3_rebuild");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"reb\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/val.c\"]\n",
+    );
+    d.write(
+        "native/val.c",
+        "#include \"gardel_ffi.h\"\nuint64_t get_val(void) { return 10; }\n",
+    );
+    d.write(
+        "src/v.gdl",
+        "functions VAL\n\nfeature {ANY}\n\n  get: U64\n    foreign \"C\" \"get_val\"\n    end\n\nend\n",
+    );
+    d.write(
+        "src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      with IO\n        IO.exit(VAL.get)\n      end\n    end\n\nend\n",
+    );
+
+    let build1 = gardelc(&d.path, &["--project", "."]);
+    assert!(build1.status.success(), "first build failed:\n{}", all(&build1));
+    assert_eq!(run_built_exe(&d.path, "main").status.code(), Some(10));
+
+    // Sleep briefly so the filesystem mtime ticks forward on 1-second-granularity filesystems.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    d.write(
+        "native/val.c",
+        "#include \"gardel_ffi.h\"\nuint64_t get_val(void) { return 20; }\n",
+    );
+
+    let build2 = gardelc(&d.path, &["--project", "."]);
+    assert!(build2.status.success(), "second build failed:\n{}", all(&build2));
+    assert_eq!(
+        run_built_exe(&d.path, "main").status.code(),
+        Some(20),
+        "editing the shim must rebuild the executable"
+    );
+
+    // A program with no foreign routine emits no FFI symbols or header.
+    let plain = Dir::new("g3_no_foreign");
+    plain.write("Gardel.toml", "[project]\nname = \"plain\"\nversion = \"0.1.0\"\n");
+    plain.write(
+        "src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      with IO\n        IO.exit(0)\n      end\n    end\n\nend\n",
+    );
+    let pb = gardelc(&plain.path, &["--project", "."]);
+    assert!(pb.status.success(), "plain build failed:\n{}", all(&pb));
+    let c_src = fs::read_to_string(plain.path.join("build/main.c")).expect("read plain main.c");
+    assert!(!c_src.contains("gardel_ffi_bytes_new"), "plain program must not emit gardel_ffi_bytes_new");
+    assert!(!c_src.contains("gardel_ffi_violation"), "plain program must not emit gardel_ffi_violation");
+    assert!(!plain.path.join("build/gardel_ffi.h").exists(), "plain program must not write gardel_ffi.h");
+}
+
+#[test]
+fn g3_dependency_native_c_file_linked_into_client() {
+    let d = Dir::new("g3_dep_native");
+    d.write(
+        "dep/Gardel.toml",
+        "[project]\nname = \"c-dep\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/dep.c\"]\n",
+    );
+    d.write(
+        "dep/native/dep.c",
+        "#include \"gardel_ffi.h\"\nuint64_t dep_answer(uint64_t x) { return x + 7; }\n",
+    );
+    d.write(
+        "dep/src/dep.gdl",
+        "functions DEP\n\nfeature {ANY}\n\n  add_seven(x: U64): U64\n    foreign \"C\" \"dep_answer\"\n    end\n\nend\n",
+    );
+    d.write(
+        "app/Gardel.toml",
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nc-dep = { path = \"../dep\", as = \"D\" }\n",
+    );
+    d.write(
+        "app/src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      let y = D::DEP.add_seven(35)\n      with IO\n        IO.exit(if y = 42 then 0 else 1 end)\n      end\n    end\n\nend\n",
+    );
+
+    let app_dir = d.path.join("app");
+    let build = gardelc(&app_dir, &["--project", "."]);
+    assert!(build.status.success(), "client build failed:\n{}", all(&build));
+    let run = run_built_exe(&app_dir, "main");
+    assert_eq!(run.status.code(), Some(0), "dependency native shim failed:\n{}", all(&run));
+}
+
+#[test]
+fn g3_shim_gcc_error_reports_e0401_with_shim_name() {
+    let d = Dir::new("g3_shim_err");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"bad-shim\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/broken.c\"]\n",
+    );
+    d.write(
+        "native/broken.c",
+        "#include \"gardel_ffi.h\"\nuint64_t broken_fn(void) { return UNDECLARED_SYMBOL; }\n",
+    );
+    d.write(
+        "src/broken.gdl",
+        "functions BROKEN\n\nfeature {ANY}\n\n  f: U64\n    foreign \"C\" \"broken_fn\"\n    end\n\nend\n",
+    );
+    d.write(
+        "src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      with IO\n        IO.exit(BROKEN.f)\n      end\n    end\n\nend\n",
+    );
+
+    let build = gardelc(&d.path, &["--project", "."]);
+    let text = all(&build);
+    assert!(
+        !build.status.success() && text.contains("E0401") && text.contains("broken.c"),
+        "gcc failure in shim must report E0401 naming broken.c:\n{text}"
+    );
+}
+
+#[test]
+fn g3_shim_signature_mismatch_is_e0401() {
+    // `build/gardel_ffi.h` declares every foreign symbol and is included in every C file,
+    // so a shim whose parameters differ from the Gardel declaration does not compile.
+    let d = Dir::new("g3_sig_mismatch");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"sig\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/len.c\"]\n",
+    );
+    d.write(
+        "native/len.c",
+        "#include <stddef.h>\n#include <stdint.h>\n/* Parameters swapped: Gardel passes (data, len). */\nuint64_t text_len(size_t n, const uint8_t *p) { (void)p; return n; }\n",
+    );
+    d.write(
+        "src/len.gdl",
+        "functions LEN\n\nfeature {ANY}\n\n  of(s: STRING): U64\n    foreign \"C\" \"text_len\"\n    end\n\nend\n",
+    );
+    d.write(
+        "src/main.gdl",
+        "program MAIN\n\nfeature {ANY}\n\n  main(args: SEQ[STRING]): IO[EXIT_CODE]\n    do\n      with IO\n        IO.exit(if LEN.of(\"abc\") = 3 then 0 else 1 end)\n      end\n    end\n\nend\n",
+    );
+    let out = gardelc(&d.path, &["--project", "."]);
+    let text = all(&out);
+    assert!(
+        !out.status.success() && text.contains("E0401") && text.contains("len.c") && text.contains("text_len"),
+        "a shim that does not match its declaration must be refused:\n{text}"
+    );
+    let header = fs::read_to_string(d.path.join("build/gardel_ffi.h")).expect("read gardel_ffi.h");
+    assert!(header.contains("uint64_t text_len(const uint8_t*, size_t);"), "{header}");
+
+    // Fixed, it builds and runs, though it does not include the header itself.
+    d.write(
+        "native/len.c",
+        "#include <stddef.h>\n#include <stdint.h>\nuint64_t text_len(const uint8_t *p, size_t n) { (void)p; return n; }\n",
+    );
+    let out = gardelc(&d.path, &["--project", "."]);
+    assert!(out.status.success(), "the matching shim should build:\n{}", all(&out));
+    assert_eq!(run_built_exe(&d.path, "main").status.code(), Some(0));
 }

@@ -208,11 +208,17 @@ pub(crate) fn run(args: &[String]) -> i32 {
         quote(&format!("{}{}", String::from_utf8_lossy(&build.stdout), String::from_utf8_lossy(&build.stderr)), 40);
         return 2;
     }
+    let mut native = crate::manifest::load_packages(&work)
+        .map(|pkgs| crate::manifest::collect_native_inputs(&pkgs))
+        .unwrap_or_default();
+    if work.join("build/gardel_ffi.h").is_file() {
+        native.include_dirs.push(work.join("build"));
+    }
     let c = work.join("build").join("check_log.c");
     let exe = work.join("build").join(format!("check_log_bin{}", std::env::consts::EXE_SUFFIX));
     let (c_s, exe_s) = (c.to_string_lossy().into_owned(), exe.to_string_lossy().into_owned());
-    if !crate::executable_is_current(&c_s, &exe_s) {
-        match crate::compile_program_c(&c_s, &exe_s) {
+    if !crate::executable_is_current(&c_s, &exe_s, &native) {
+        match crate::compile_program_c(&c_s, &exe_s, &native) {
             Ok(out) if out.status.success() => {}
             Ok(out) => {
                 println!("[check-log] gcc failed on `{c_s}`:");

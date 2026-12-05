@@ -2613,7 +2613,7 @@ Only the types in the table below may appear in a foreign routine's parameters o
 
 `BOOL` crosses as `uint8_t`, not C's `bool`: a C `bool` holding anything other than 0 or 1 is undefined behaviour, so the C compiler could remove a check on it. With a `RESULT` result, the out value is read only when the status is `0`; on any other status the shim leaves it unset and allocates nothing for it, and the program neither reads nor frees it.
 
-`gardel_ffi.h` (emitted beside the generated C file in `build/` and printable via `gardelc ffi-header`, both from task G.3) defines `gardel_bytes { uint8_t *data; size_t len; void *owner; }`, `gardel_bytes gardel_ffi_bytes_new(size_t len)` (defined with external linkage in the generated C file on top of Gardel's allocator), and `GARDEL_FFI_OK = 0`.
+`gardel_ffi.h` (emitted beside the generated C file in `build/` and printable via `gardelc ffi-header`, both from task G.3) defines `gardel_bytes { uint8_t *data; size_t len; void *owner; }`, `gardel_bytes gardel_ffi_bytes_new(size_t len)` (defined with external linkage in the generated C file on top of Gardel's allocator), and `GARDEL_FFI_OK = 0`. The emitted header also declares the C prototype of every foreign routine of the project, and the build includes it in every C file it compiles, so a shim whose definition does not match its Gardel declaration is refused by the C compiler (`E0401`).
 
 #### Runtime contract checks, value bounds, and shim failures
 

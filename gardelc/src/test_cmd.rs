@@ -233,6 +233,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
     let cache = text.lines().find_map(|l| l.trim().strip_prefix("[cache] ")).unwrap_or("verified");
     println!("[test] `{}` verified: {cache} ({})", tests.display(), seconds(start.elapsed()));
 
+    let mut native = crate::manifest::load_packages(&tests)
+        .map(|pkgs| crate::manifest::collect_native_inputs(&pkgs))
+        .unwrap_or_default();
+    if tests.join("build/gardel_ffi.h").is_file() {
+        native.include_dirs.push(tests.join("build"));
+    }
     let input = tests.join("cases.txt");
     let input = input.is_file().then_some(input.as_path());
     let mut failed = Vec::new();
@@ -241,8 +247,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
         let c = tests.join(format!("build/{stem}.c"));
         let exe = tests.join(format!("build/{stem}_bin{}", std::env::consts::EXE_SUFFIX));
         let (c_s, exe_s) = (c.to_string_lossy().into_owned(), exe.to_string_lossy().into_owned());
-        if !crate::executable_is_current(&c_s, &exe_s) {
-            match crate::compile_program_c(&c_s, &exe_s) {
+        if !crate::executable_is_current(&c_s, &exe_s, &native) {
+            match crate::compile_program_c(&c_s, &exe_s, &native) {
                 Ok(out) if out.status.success() => {}
                 Ok(out) => {
                     println!("[test] {name} ... not built: gcc failed on `{c_s}`");

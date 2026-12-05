@@ -222,8 +222,21 @@ pub fn resolve_manifest_project_dir(
         line: err.line,
         message: format!("{manifest_path_str}:{}: {}", err.line, err.message),
     })?;
+    let dir_canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     for (c_path, line) in &manifest.native.c {
-        let full = dir.join(c_path);
+        let rel = Path::new(c_path);
+        if rel.is_absolute() {
+            return Err(ProjectResolutionError {
+                rule: "Manifest",
+                tag: "manifest_error",
+                path: manifest_path_str.clone(),
+                line: *line,
+                message: format!(
+                    "{manifest_path_str}:{line}: native C file '{c_path}' must be relative to the package directory"
+                ),
+            });
+        }
+        let full = dir.join(rel);
         if !full.is_file() {
             return Err(ProjectResolutionError {
                 rule: "Manifest",
@@ -232,6 +245,18 @@ pub fn resolve_manifest_project_dir(
                 line: *line,
                 message: format!(
                     "{manifest_path_str}:{line}: native C file '{c_path}' does not exist"
+                ),
+            });
+        }
+        let full_canon = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+        if !full_canon.starts_with(&dir_canon) {
+            return Err(ProjectResolutionError {
+                rule: "Manifest",
+                tag: "manifest_error",
+                path: manifest_path_str.clone(),
+                line: *line,
+                message: format!(
+                    "{manifest_path_str}:{line}: native C file '{c_path}' escapes the package directory"
                 ),
             });
         }
@@ -484,7 +509,48 @@ fn parse_dependencies(table: &RawTable) -> Result<Vec<Dependency>, ManifestError
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     pub manifest: Manifest,
+    pub dir: PathBuf,
     pub src_dir: PathBuf,
+}
+
+/// Native C build inputs collected across a project and its dependencies (Phase G.3, §11.7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeBuildInputs {
+    /// C shim source files, deduplicated in dependency order (dependencies first, root last).
+    pub c_files: Vec<PathBuf>,
+    /// System library names passed as `-l<name>`, deduplicated in dependency order.
+    pub link_libs: Vec<String>,
+    /// Include directories passed as `-I <dir>` (e.g. `build/` for `gardel_ffi.h`).
+    pub include_dirs: Vec<PathBuf>,
+    /// Manifest files (`Gardel.toml`) whose modification times trigger a rebuild.
+    pub manifests: Vec<PathBuf>,
+}
+
+/// Collects `[native]` C files, `-l` libraries, and `Gardel.toml` paths from `packages`
+/// (which are already ordered dependencies-first, root-last).
+pub fn collect_native_inputs(packages: &[Package]) -> NativeBuildInputs {
+    let mut out = NativeBuildInputs::default();
+    let mut seen_c: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut seen_lib: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for pkg in packages {
+        let manifest_path = pkg.dir.join("Gardel.toml");
+        if manifest_path.is_file() {
+            out.manifests.push(manifest_path);
+        }
+        for (c_rel, _) in &pkg.manifest.native.c {
+            let full = pkg.dir.join(c_rel);
+            let key = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+            if seen_c.insert(key) {
+                out.c_files.push(full);
+            }
+        }
+        for lib in &pkg.manifest.native.link {
+            if seen_lib.insert(lib.clone()) {
+                out.link_libs.push(lib.clone());
+            }
+        }
+    }
+    out
 }
 
 /// An error about the entry on `line` of the manifest at `manifest_path`.
@@ -570,7 +636,7 @@ impl PackageLoader {
             self.visit(&dep_dir, dep_manifest, dep_src)?;
         }
         self.active.pop();
-        self.done.push(Package { manifest, src_dir });
+        self.done.push(Package { manifest, dir: dir.to_path_buf(), src_dir });
         Ok(())
     }
 }
@@ -1451,6 +1517,23 @@ mod tests {
         assert_eq!(pkgs[0].manifest.project.name, "my-dep");
         assert_eq!(pkgs[0].manifest.native.c, vec![("native/shim.c".to_string(), 5)]);
         assert_eq!(pkgs[0].manifest.native.link, vec!["m".to_string()]);
+
+        let native = collect_native_inputs(&pkgs);
+        assert_eq!(native.c_files.len(), 1);
+        assert!(native.c_files[0].ends_with("shim.c"));
+        assert_eq!(native.link_libs, vec!["m".to_string()]);
+        assert_eq!(native.manifests.len(), 2);
+
+        // A `..` path that escapes the package directory must be refused (even if it exists).
+        std::fs::write(base.join("outside.c"), "int y(void) { return 1; }\n").unwrap();
+        std::fs::write(
+            dep_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-dep\"\nversion = \"0.1.0\"\n[native]\nc = [\"../outside.c\"]\n",
+        )
+        .unwrap();
+        let err = load_packages(&app_dir).expect_err("escaping native C path must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("escapes the package directory"), "{}", err.message);
 
         let _ = std::fs::remove_dir_all(&base);
     }
