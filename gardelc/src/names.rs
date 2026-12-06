@@ -1136,7 +1136,14 @@ impl<'a> Walker<'a, '_> {
         self.routine = r.name.clone();
         self.type_params = self.module.type_params.iter().chain(&r.type_params).cloned().collect();
         self.scope = r.params.iter().map(|(p, t)| (p.clone(), Some(t.clone()))).collect();
-        self.scope.push(("Result".to_string(), Some(r.ret_type.clone())));
+        let result_ty = if r.foreign.is_some() {
+            crate::foreign::unwrap_io_type(&r.ret_type)
+                .unwrap_or(r.ret_type.as_str())
+                .to_string()
+        } else {
+            r.ret_type.clone()
+        };
+        self.scope.push(("Result".to_string(), Some(result_ty)));
         for (_, t) in &r.params {
             self.check_type(t);
         }
@@ -1152,7 +1159,9 @@ impl<'a> Walker<'a, '_> {
             "Current" => Some(module_self_type(self.module)),
             t => Some(t.to_string()),
         };
-        self.block_returning(&r.stmts, &r.body, want);
+        if r.foreign.is_none() {
+            self.block_returning(&r.stmts, &r.body, want);
+        }
         for (_, e) in &r.ensures {
             self.expr(e);
         }

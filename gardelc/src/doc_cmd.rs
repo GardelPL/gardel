@@ -1,5 +1,6 @@
 //! `gardelc doc` (Task H.18): a Markdown page for each module and concept of a package, and a
-//! front page that lists them and the `assume`s the package's proofs rest on.
+//! front page that lists them, the `assume`s the package's proofs rest on, and the foreign
+//! code they take on trust (Task G.7, `trust_report.rs`).
 //!
 //! A module's page is what a client sees of it: its contract-only interface (Task E.2), with
 //! the signature, `require` and `ensure` of each routine it exports, its laws and its
@@ -111,10 +112,7 @@ fn document(package: &Path, out: &Path) -> Result<usize, String> {
             front.push('\n');
         }
     }
-    front.push_str(
-        "\nA report of trusted foreign code (Phase G, task G.7) will be listed here when it exists; \
-         the package has no foreign code today.\n",
-    );
+    front.push_str(&crate::trust_report::markdown(&crate::trust_report::collect(package)?));
     write(&out.join("index.md"), &front)?;
     for p in &pages {
         write(&out.join(format!("{}.md", p.name)), &p.text)?;
@@ -203,7 +201,17 @@ fn entry(page: &mut String, heading: &str, vis: Option<&Visibility>, comment: &[
 fn routine_contract(r: &RoutineDecl) -> String {
     let mut c = String::new();
     clauses(&mut c, "require", &r.requires);
-    clauses(&mut c, "ensure", &r.ensures);
+    // A foreign routine's body is C, taken on trust (§11.7), and so is a `trusted` clause.
+    if let Some(f) = &r.foreign {
+        let _ = writeln!(c, "foreign \"{}\" \"{}\"", f.abi, f.symbol);
+    }
+    if !r.ensures.is_empty() {
+        c.push_str("ensure\n");
+        for (tag, e) in &r.ensures {
+            let trusted = if r.trusted.contains(tag) { "trusted " } else { "" };
+            let _ = writeln!(c, "  {trusted}{tag}: {}", crate::format_gardel_expr(e));
+        }
+    }
     c
 }
 

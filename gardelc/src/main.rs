@@ -21,6 +21,7 @@ mod compat;
 mod check_log_cmd;
 mod doc_cmd;
 mod fmt_cmd;
+mod foreign;
 pub mod manifest;
 mod mutate_cmd;
 mod names;
@@ -29,6 +30,7 @@ mod proof_cache;
 mod refined;
 mod resolve;
 mod test_cmd;
+mod trust_report;
 pub use c11_typed::emit_c11_typed;
 
 /// In a `program` or `functions` module (no `Current`), a free name that is a routine of
@@ -433,6 +435,16 @@ pub struct VariantDecl {
     pub fields: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignDecl {
+    pub abi: String,
+    pub symbol: String,
+    /// 1-based line number of the `foreign` clause.
+    pub span: usize,
+    /// True if a `do` block was also written on this foreign routine (`E0502`).
+    pub has_do: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoutineDecl {
     pub name: String,
@@ -444,6 +456,9 @@ pub struct RoutineDecl {
     pub stmts: Vec<Stmt>,
     pub body: Expr,
     pub ensures: Vec<(String, Expr)>,
+    pub foreign: Option<ForeignDecl>,
+    /// Labels of `ensure` clauses marked `trusted` (§11.7).
+    pub trusted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -904,7 +919,13 @@ pub fn tokenize_with_spans(src: &str) -> Result<SpannedTokens, LexError> {
         } else if c.is_ascii_digit() {
             let start = i;
             let start_line = current_line;
-            while i < chars.len() && chars[i].is_ascii_digit() {
+            let mut digits = String::new();
+            while i < chars.len() {
+                if chars[i].is_ascii_digit() {
+                    digits.push(chars[i]);
+                } else if !(chars[i] == '_' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
+                    break;
+                }
                 i += 1;
             }
             if i < chars.len()
@@ -912,21 +933,27 @@ pub fn tokenize_with_spans(src: &str) -> Result<SpannedTokens, LexError> {
                 && i + 1 < chars.len()
                 && chars[i + 1].is_ascii_digit()
             {
+                digits.push('.');
                 i += 1; // skip '.'
-                while i < chars.len() && chars[i].is_ascii_digit() {
+                while i < chars.len() {
+                    if chars[i].is_ascii_digit() {
+                        digits.push(chars[i]);
+                    } else if !(chars[i] == '_'
+                        && chars.get(i + 1).is_some_and(char::is_ascii_digit))
+                    {
+                        break;
+                    }
                     i += 1;
                 }
-                let s: String = chars[start..i].iter().collect();
-                let val = s.parse::<f64>().map_err(|e| LexError {
-                    message: format!("Invalid float literal '{s}': {e}"),
+                let val = digits.parse::<f64>().map_err(|e| LexError {
+                    message: format!("Invalid float literal '{digits}': {e}"),
                     position: start,
                 })?;
                 tokens.push(Token::Float(val));
                 lines.push(start_line);
             } else {
-                let s: String = chars[start..i].iter().collect();
-                let val = s.parse::<u128>().map_err(|e| LexError {
-                    message: format!("Invalid integer literal '{s}': {e}"),
+                let val = digits.parse::<u128>().map_err(|e| LexError {
+                    message: format!("Invalid integer literal '{digits}': {e}"),
                     position: start,
                 })?;
                 tokens.push(Token::Int(val));
@@ -1431,7 +1458,38 @@ impl Parser {
                     && s != "variant"
                     && s != "trigger"
                     && s != "do"
+                    && s != "foreign"
         )
+    }
+
+    fn is_trusted_pred_start(&self) -> bool {
+        matches!(
+            (
+                &self.tokens[self.pos],
+                self.tokens.get(self.pos + 1),
+                self.tokens.get(self.pos + 2)
+            ),
+            (Token::Ident(t), Some(Token::Ident(s)), Some(Token::Colon))
+                if t == "trusted"
+                    && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                    && s != "end"
+                    && s != "ensure"
+                    && s != "invariant"
+                    && s != "variant"
+                    && s != "trigger"
+                    && s != "do"
+                    && s != "foreign"
+        )
+    }
+
+    fn expect_str_lit(&mut self) -> Result<String, ParseError> {
+        match self.next() {
+            Token::Str(s) => Ok(s),
+            other => Err(ParseError {
+                message: format!("Expected string literal, got {other:?}"),
+                token_pos: self.pos,
+            }),
+        }
     }
 
     fn expect(&mut self, expected: Token) -> Result<(), ParseError> {
@@ -2137,18 +2195,56 @@ impl Parser {
             }
         }
 
-        self.expect_kw("do")?;
-        let body_start = self.pos;
-        let (stmts, body) = self.parse_block()?;
-        self.site(body_start, SiteKind::Body);
+        let (stmts, body, foreign) = if self.is_kw("foreign") {
+            let line = self.lines.get(self.pos).copied().unwrap_or(1);
+            self.next();
+            let abi = self.expect_str_lit()?;
+            let symbol = self.expect_str_lit()?;
+            let mut has_do = false;
+            let mut stmts = Vec::new();
+            let mut body = Expr::Int(0);
+            if self.is_kw("do") {
+                has_do = true;
+                self.next();
+                let body_start = self.pos;
+                let (s, b) = self.parse_block()?;
+                self.site(body_start, SiteKind::Body);
+                stmts = s;
+                body = b;
+            }
+            (stmts, body, Some(ForeignDecl { abi, symbol, span: line, has_do }))
+        } else {
+            self.expect_kw("do")?;
+            let body_start = self.pos;
+            let (stmts, body) = self.parse_block()?;
+            self.site(body_start, SiteKind::Body);
+            let foreign = if self.is_kw("foreign") {
+                let line = self.lines.get(self.pos).copied().unwrap_or(1);
+                self.next();
+                let abi = self.expect_str_lit()?;
+                let symbol = self.expect_str_lit()?;
+                Some(ForeignDecl { abi, symbol, span: line, has_do: true })
+            } else {
+                None
+            };
+            (stmts, body, foreign)
+        };
 
         let mut ensures = Vec::new();
+        let mut trusted = Vec::new();
         if self.is_kw("ensure") {
             self.next();
-            while self.is_tagged_pred_start() {
+            while self.is_tagged_pred_start() || self.is_trusted_pred_start() {
+                let is_trusted = self.is_trusted_pred_start();
+                if is_trusted {
+                    self.next();
+                }
                 let tag = self.expect_lower_ident()?;
                 self.expect(Token::Colon)?;
                 let expr = self.parse_ghost_expr()?;
+                if is_trusted {
+                    trusted.push(tag.clone());
+                }
                 ensures.push((tag, expr));
             }
         }
@@ -2165,6 +2261,8 @@ impl Parser {
             stmts,
             body,
             ensures,
+            foreign,
+            trusted,
         })
     }
 
@@ -3451,7 +3549,10 @@ pub fn check_visibility_and_semantics(m: &ModuleDecl) -> Vec<Diagnostic> {
                     r.name, m.name
                 ),
             ));
-        } else if (is_io_ret || uses_io) && m.kind != ModuleKind::Program {
+        } else if (is_io_ret || uses_io)
+            && m.kind != ModuleKind::Program
+            && !(r.foreign.is_some() && m.kind == ModuleKind::Functions && !uses_io)
+        {
             diags.push(Diagnostic::basic(
                 "error",
                 "Phase 4 (IO Boundary Violation)",
@@ -4178,7 +4279,8 @@ fn escape_string_literal(s: &str) -> String {
 pub fn format_gardel_expr(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
-        Expr::Float(f) => f.to_string(),
+        // `{:?}` keeps the point: `1.0`, not `1`, which would read back as a `NAT`.
+        Expr::Float(f) => format!("{f:?}"),
         Expr::Char(c) => format!("'{}'", char::from_u32(*c).unwrap_or('?')),
         Expr::Unit => "()".to_string(),
         Expr::Bool(true) => "True".to_string(),
@@ -4787,6 +4889,8 @@ fn convert_expr_lambdas(
                     stmts: stmts.clone(),
                     body: (**body).clone(),
                     ensures: Vec::new(),
+                    foreign: None,
+                    trusted: Vec::new(),
                 };
                 combinators.push(TopLevelCombinator {
                     env_struct: None,
@@ -4828,6 +4932,8 @@ fn convert_expr_lambdas(
                     stmts: sub_stmts,
                     body: sub_body,
                     ensures: Vec::new(),
+                    foreign: None,
+                    trusted: Vec::new(),
                 };
 
                 combinators.push(TopLevelCombinator {
@@ -6546,17 +6652,88 @@ pub fn check_module_dependency_cycles(units: &[SourceUnit], table: &LinkTable) -
 /// nothing to the program.
 pub const GCC_NET_LIBS: &[&str] = if cfg!(windows) { &["-lws2_32"] } else { &[] };
 
-/// Compiles a program's C file into its executable, as every build does.
-pub fn compile_program_c(c_path: &str, exe: &str) -> std::io::Result<std::process::Output> {
-    Command::new("gcc").args(["-O3", "-fopenmp", c_path, "-o", exe]).args(GCC_NET_LIBS).output()
+/// Compiles a program's C file (and any `[native]` C shims / `-l` libraries) into its executable.
+pub fn compile_program_c(
+    c_path: &str,
+    exe: &str,
+    native: &manifest::NativeBuildInputs,
+) -> std::io::Result<std::process::Output> {
+    let mut cmd = Command::new("gcc");
+    cmd.args(["-O3", "-fopenmp"]);
+    for inc in &native.include_dirs {
+        cmd.arg("-I").arg(inc);
+    }
+    // Every C file, the program's and each shim, starts with `gardel_ffi.h`, whose
+    // prototypes make `gcc` refuse a shim that does not match its Gardel declaration.
+    for inc in &native.include_dirs {
+        let header = inc.join("gardel_ffi.h");
+        if header.is_file() {
+            cmd.arg("-include").arg(header);
+        }
+    }
+    cmd.arg(c_path);
+    for cf in &native.c_files {
+        cmd.arg(cf);
+    }
+    cmd.args(["-o", exe]);
+    for lib in &native.link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    cmd.args(GCC_NET_LIBS);
+    cmd.output()
 }
 
-/// Whether `exe` was built from `c_path` as it stands: it exists and is no older. A C file is
-/// rewritten only when its text changes (`write_if_changed`), so an unchanged program is not
-/// compiled again. The C file holds its whole runtime, so nothing else goes into the build.
-pub fn executable_is_current(c_path: &str, exe: &str) -> bool {
-    let modified = |p: &str| fs::metadata(p).and_then(|m| m.modified()).ok();
-    matches!((modified(c_path), modified(exe)), (Some(c), Some(e)) if e >= c)
+/// Whether `exe` was built from `c_path` and its `[native]` inputs as they stand: it exists
+/// and is no older than `c_path`, any shim `.c` file, any `Gardel.toml`, or `gardel_ffi.h`.
+pub fn executable_is_current(
+    c_path: &str,
+    exe: &str,
+    native: &manifest::NativeBuildInputs,
+) -> bool {
+    let modified = |p: &std::path::Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(e_time) = modified(std::path::Path::new(exe)) else {
+        return false;
+    };
+    let Some(c_time) = modified(std::path::Path::new(c_path)) else {
+        return false;
+    };
+    if e_time < c_time {
+        return false;
+    }
+    for cf in &native.c_files {
+        match modified(cf) {
+            Some(t) if e_time >= t => {}
+            _ => return false,
+        }
+    }
+    // A shim's own headers sit beside it: editing one rebuilds too.
+    let shim_dirs: std::collections::BTreeSet<&std::path::Path> =
+        native.c_files.iter().filter_map(|cf| cf.parent()).collect();
+    for dir in shim_dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|x| x == "h") && modified(&path).is_some_and(|t| t > e_time) {
+                return false;
+            }
+        }
+    }
+    for mf in &native.manifests {
+        match modified(mf) {
+            Some(t) if e_time >= t => {}
+            _ => return false,
+        }
+    }
+    for inc in &native.include_dirs {
+        let hdr = inc.join("gardel_ffi.h");
+        if hdr.is_file() {
+            match modified(&hdr) {
+                Some(t) if e_time >= t => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Writes `text` to `path` unless it already holds exactly that, so its time stays that of
@@ -8363,7 +8540,8 @@ impl<'a> ConceptWalk<'a> {
                         IoStmt::Bind(v, x) => {
                             self.expr(x);
                             if let Some(t) = infer_gardel_type(x, m, ctx) {
-                                bind_boogie_env_type(v, &t);
+                                let inner = foreign::unwrap_io_type(&t).unwrap_or(t.as_str());
+                                bind_boogie_env_type(v, inner);
                             }
                         }
                         IoStmt::Action(x) => self.expr(x),
@@ -8914,7 +9092,8 @@ pub fn check_string_semantics(m: &ModuleDecl, src: &str, input_path: &str) -> Ve
                         IoStmt::Bind(v, x) => {
                             walk(x, rn, m, ctx, out);
                             if let Some(t) = infer_gardel_type(x, m, ctx) {
-                                bind_boogie_env_type(v, &t);
+                                let inner = foreign::unwrap_io_type(&t).unwrap_or(t.as_str());
+                                bind_boogie_env_type(v, inner);
                             }
                         }
                         IoStmt::Action(x) => walk(x, rn, m, ctx, out),
@@ -8937,7 +9116,12 @@ pub fn check_string_semantics(m: &ModuleDecl, src: &str, input_path: &str) -> Ve
         .chain(m.specify_routines.iter())
         .map(|(_, r)| r);
     for r in routines {
-        set_boogie_type_env(m, &r.params, Some(&r.ret_type));
+        let ret_ty = if r.foreign.is_some() {
+            foreign::unwrap_io_type(&r.ret_type).unwrap_or(r.ret_type.as_str())
+        } else {
+            r.ret_type.as_str()
+        };
+        set_boogie_type_env(m, &r.params, Some(ret_ty));
         let ghost = m.specify_routines.iter().any(|(_, g)| std::ptr::eq(g, r));
         let body = EqSite { routine: &r.name, type_params: &r.type_params, runtime: !ghost };
         let contract = body.contract();
@@ -9367,7 +9551,9 @@ fn instantiate_ret_type(
 fn infer_gardel_type(e: &Expr, m: &ModuleDecl, ctx: &BoogiePreludeCtx) -> Option<String> {
     match e {
         Expr::Int(_) => Some("NAT".to_string()),
+        Expr::Float(_) => Some("F64".to_string()),
         Expr::Char(_) => Some("CHAR".to_string()),
+        Expr::UnaryNeg(inner) => infer_gardel_type(inner, m, ctx).filter(|t| t == "F64"),
         // Task B.3: string literals have the prelude type `STRING` (§3.1.4).
         Expr::Str(_) => Some("STRING".to_string()),
         Expr::MethodCall(recv, r, _)
@@ -10022,6 +10208,30 @@ fn emit_prelude_contract_interface(p: &ModuleDecl) -> (String, HashSet<String>) 
             ));
             names.insert(name);
         }
+        // Foreign routines have no global postcondition axiom (a contradictory contract
+        // with no body would otherwise prove False everywhere). Instead, each ensure
+        // clause is emitted as an inline predicate assumed at call sites (Phase G.2).
+        if r.foreign.is_some() && !r.ensures.is_empty() {
+            let payload_ty = foreign::unwrap_io_type(&r.ret_type).unwrap_or(r.ret_type.as_str());
+            let ret_bty = map_boogie_type(payload_ty, &cp);
+            let mut post_params = params.clone();
+            post_params.push(format!("Result: {ret_bty}"));
+            let mut post_tys = tys.clone();
+            post_tys.push(ret_bty);
+            set_boogie_type_env(&cp, &r.params, Some(payload_ty));
+            for (idx, (_, ens)) in r.ensures.iter().enumerate() {
+                let body = emit(ens);
+                let Some(tq) = sig_tps(&r.type_params, &post_tys, &body) else {
+                    continue;
+                };
+                let name = format!("post_{}_{idx}", r.name);
+                out.push_str(&format!(
+                    "function {{:inline}} {name}{tq}({}) returns (bool) {{ {body} }}\n",
+                    post_params.join(", "),
+                ));
+                names.insert(name);
+            }
+        }
     }
     clear_boogie_type_env();
     for (idx, law) in prelude_law_markers(p) {
@@ -10216,7 +10426,64 @@ enum BoogieEmitScope {
 pub fn emit_boogie(m: &ModuleDecl, fuel_limit: usize) -> String {
     let bpl = with_fresh_boogie_numbering(|| emit_boogie_numbered(m, fuel_limit));
     let bpl = without_unasked_fn_splits(&bpl);
+    let bpl = declare_used_f64_symbols(&bpl);
     boogie_params::scalars_last(&fill_literal_lemmas_in_module(&bpl))
+}
+
+/// Declares any `F64_lit_*` constants and uninterpreted `f64_*` operators that appear in
+/// `bpl`, right after `type F64;`. Modules that do not mention `F64` literals or operators
+/// are returned unchanged.
+fn declare_used_f64_symbols(bpl: &str) -> String {
+    let mut lits: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let bytes = bpl.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = bpl[i..].find("F64_lit_") {
+        let start = i + pos;
+        let mut end = start + "F64_lit_".len();
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > start + "F64_lit_".len()
+            && (start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_'))
+            && (end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_'))
+        {
+            lits.insert(&bpl[start..end]);
+        }
+        i = end;
+    }
+    const F64_OPS: &[(&str, &str)] = &[
+        ("f64_neg(", "function f64_neg(x: F64) returns (F64);\n"),
+        ("f64_add(", "function f64_add(a: F64, b: F64) returns (F64);\n"),
+        ("f64_sub(", "function f64_sub(a: F64, b: F64) returns (F64);\n"),
+        ("f64_mul(", "function f64_mul(a: F64, b: F64) returns (F64);\n"),
+        ("f64_div(", "function f64_div(a: F64, b: F64) returns (F64);\n"),
+        ("f64_lt(", "function f64_lt(a: F64, b: F64) returns (bool);\n"),
+        ("f64_le(", "function f64_le(a: F64, b: F64) returns (bool);\n"),
+        ("f64_gt(", "function f64_gt(a: F64, b: F64) returns (bool);\n"),
+        ("f64_ge(", "function f64_ge(a: F64, b: F64) returns (bool);\n"),
+    ];
+    let mut decls = String::new();
+    for lit in &lits {
+        decls.push_str(&format!("const {lit}: F64;\n"));
+    }
+    for (needle, decl) in F64_OPS {
+        if bpl.contains(needle) {
+            decls.push_str(decl);
+        }
+    }
+    if decls.is_empty() {
+        return bpl.to_string();
+    }
+    if let Some(pos) = bpl.find("type F64;\n") {
+        let insert_at = pos + "type F64;\n".len();
+        let mut out = String::with_capacity(bpl.len() + decls.len());
+        out.push_str(&bpl[..insert_at]);
+        out.push_str(&decls);
+        out.push_str(&bpl[insert_at..]);
+        out
+    } else {
+        bpl.to_string()
+    }
 }
 
 /// The axioms that split a function's range over `Rng_and` (Task H.9) serve only an
@@ -11076,6 +11343,11 @@ fn emit_own_boogie_parts(
     }
 
     for (r, has_current) in &all_routines {
+        // An effectful (`IO[A]`) foreign routine is never a Boogie function: each call
+        // in `with IO` yields a fresh value (`havoc`) with no relation between calls (G.2).
+        if r.foreign.is_some() && foreign::unwrap_io_type(&r.ret_type).is_some() {
+            continue;
+        }
         set_boogie_type_env(m, &r.params, Some(&r.ret_type));
         let uses_curr = *has_current && !current_indep.contains(&r.name);
         let mut r_all_tps = m.type_params.clone();
@@ -11175,11 +11447,11 @@ fn emit_own_boogie_parts(
         } else {
             fn_f_app.clone()
         };
-        let body_expr = match scope {
-            BoogieEmitScope::Full => {
-                emit_boogie_block_expr(&r.stmts, &r.body, m, &empty_fields, "_fuel", &strings)
-            }
-            BoogieEmitScope::ContractOnly => String::new(),
+        let no_body = scope == BoogieEmitScope::ContractOnly || r.foreign.is_some();
+        let body_expr = if no_body {
+            String::new()
+        } else {
+            emit_boogie_block_expr(&r.stmts, &r.body, m, &empty_fields, "_fuel", &strings)
         };
         let guard_str = if pre_guards.is_empty() {
             String::new()
@@ -11202,14 +11474,15 @@ fn emit_own_boogie_parts(
         };
         // A routine that binds values from the outside world (`x <- IO.read_line`) is not a
         // function of its arguments: it gets no definitional axiom (it stays opaque).
-        let binds_io = match scope {
-            BoogieEmitScope::Full => {
-                r.stmts
-                    .iter()
-                    .any(|st| matches!(st, Stmt::Let(_, e) if expr_has_io_bind(e)))
-                    || expr_has_io_bind(&r.body)
-            }
-            BoogieEmitScope::ContractOnly => r.ret_type.starts_with("IO[") || r.ret_type == "IO",
+        let binds_io = if no_body {
+            r.ret_type.starts_with("IO[") || r.ret_type == "IO"
+        } else {
+            r.stmts
+                .iter()
+                .any(|st| matches!(st, Stmt::Let(_, e) if expr_has_io_bind(e)))
+                || expr_has_io_bind(&r.body)
+                // An effectful foreign routine has no Boogie function to define it by (G.2).
+                || calls_effectful_foreign(&r.body, m)
         };
         // Task H.0b: a Boolean routine with no `require` is false of a list out of its type's
         // range, such as a `LIST[U64]` with a negative element. Its definition is then whole
@@ -11227,7 +11500,7 @@ fn emit_own_boogie_parts(
         } else {
             format!("{} ==> ", number_guards.iter().map(|g| g.as_str()).collect::<Vec<_>>().join(" && "))
         };
-        if !binds_io && scope == BoogieEmitScope::Full {
+        if !binds_io && !no_body {
             if range_defined {
                 out.push_str(&format!(
                     "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {number_guard_str}{fn_succ_app} == ({} && ({body_expr})));\n",
@@ -11241,7 +11514,7 @@ fn emit_own_boogie_parts(
                 ));
             }
         }
-        if range_defined && !binds_io {
+        if range_defined && !binds_io && !no_body {
             let numbers = number_guards.iter().map(|g| format!("{g} && ")).collect::<String>();
             out.push_str(&format!(
                 "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {numbers}{fn_succ_app} ==> {});\n",
@@ -11260,13 +11533,13 @@ fn emit_own_boogie_parts(
         // higher term and only makes the lower one, so it cannot loop. Guarding the definition
         // at the fuel of its application instead, or dropping the step's guard, unfolded more,
         // and stage C of `ghttp`'s round trip ran out of resources with either.
-        if !binds_io && scope == BoogieEmitScope::Full {
+        if !binds_io && !no_body {
             out.push_str(&format!(
                 "axiom (forall{r_tp_quant} {} :: {fn_succ_trigger} {guard_str}{fn_succ_app} == {fn_f_app});\n",
                 q_params.join(", ")
             ));
         }
-        if scope == BoogieEmitScope::Full && BV_TWINS.with(|t| t.borrow().contains(&r.name)) {
+        if !no_body && BV_TWINS.with(|t| t.borrow().contains(&r.name)) {
             out.push_str(&emit_bv_twin(r, m, &strings));
             // The routine is its twin, at any fuel, as a twin has no recursion to bound. So a
             // fact proven of twins, as a law, holds of the routine where a body uses it. The
@@ -11286,7 +11559,7 @@ fn emit_own_boogie_parts(
         // unfold. Its laws speak of it at `DefaultFuel`, while a body that calls it, such as
         // `find(id) do Current.items.get(id) end`, unfolds to a call at one fuel less, which
         // the laws never reached.
-        if !binds_io && scope == BoogieEmitScope::ContractOnly {
+        if !binds_io && no_body {
             let default_app = format!(
                 "fn_{}({})",
                 r.name,
@@ -11326,6 +11599,15 @@ fn emit_own_boogie_parts(
                 "axiom (forall{r_tp_quant} {} :: {ri_trig} {app_c1} == {app_c2});\n",
                 ri_q_params.join(", ")
             ));
+        }
+
+        // Pure foreign routines have no global postcondition axiom (Phase G.2): with no
+        // body to witness satisfiability, a contradictory contract would otherwise prove
+        // `False` in any module that sees it. Their ensures and range facts are assumed
+        // at each call site instead.
+        if r.foreign.is_some() {
+            out.push('\n');
+            continue;
         }
 
         // Opaque Postcondition Frame Axiom (holds at any fuel `_fuel`, including `ZeroFuel`)
@@ -12194,6 +12476,7 @@ fn map_boogie_type(ty: &str, m: &ModuleDecl) -> String {
             return "int".to_string();
         }
         "BOOL" => return "bool".to_string(),
+        "UNIT" | "()" => return "Unit".to_string(),
         "STRING" => {
             if m.name == "STRING" || prelude_string_mode() {
                 return "STRING".to_string();
@@ -12304,12 +12587,162 @@ fn map_boogie_type(ty: &str, m: &ModuleDecl) -> String {
     ty.to_string()
 }
 
+/// Range and type-invariant facts guaranteed of a foreign routine's result `term` of
+/// payload type `ty` (Phase G.2): machine integer ranges, `CHAR` scalar range (enforced
+/// by N8's runtime check), `BYTES` invariant (elements < 256), and `RESULT[IO_ERROR, A]`.
+fn foreign_result_range_facts(ty: &str, term: &str) -> Vec<String> {
+    let ty = ty.trim();
+    match ty {
+        "NAT" | "U64" => vec![format!("in_u64({term})")],
+        "INT" | "I64" => vec![format!("in_i64({term})")],
+        "CHAR" => vec![format!("in_char({term})")],
+        "BYTES" => {
+            if boogie_prelude_ctx().is_some_and(|c| c.module("BYTES").is_some()) {
+                vec![format!("BYTES__BYTES_Invariant({term})")]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => {
+            if let Some(ok_ty) = foreign::unwrap_result_io_error(ty) {
+                let mut facts = Vec::new();
+                if boogie_prelude_ctx().is_some_and(|c| c.module("RESULT").is_some()) {
+                    facts.push(format!("RESULT__RESULT_Invariant({term})"));
+                    let inner =
+                        foreign_result_range_facts(ok_ty, &format!("RESULT__Ok_val({term})"));
+                    if !inner.is_empty() {
+                        facts.push(format!(
+                            "(RESULT__is_Ok({term}) ==> ({}))",
+                            inner.join(" && ")
+                        ));
+                    }
+                }
+                facts
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Contract well-definedness procedure for a `foreign` routine (Phase G.2).
+/// There is no body to verify, and `ensure` clauses are not proved here (they are checked
+/// at run time or marked `trusted`), but both `require` and `ensure` clauses must still
+/// be well-defined (no div-by-zero, no `head` on an empty list, callees' `require`s hold).
+fn emit_boogie_verify_foreign_routine(
+    r: &RoutineDecl,
+    m: &ModuleDecl,
+    strings: &[String],
+) -> String {
+    if r.requires.is_empty() && r.ensures.is_empty() {
+        return String::new();
+    }
+    let payload_ty = foreign::unwrap_io_type(&r.ret_type).unwrap_or(r.ret_type.as_str());
+    set_boogie_type_env(m, &r.params, Some(payload_ty));
+
+    let mut params = Vec::new();
+    for (pn, pt) in &r.params {
+        params.push(format!("{pn}: {}", map_boogie_type(pt, m)));
+    }
+    let ret_bty = map_boogie_type(payload_ty, m);
+    let mut s = format!(
+        "procedure Verify_{}({}) returns (Result: {ret_bty})\n",
+        r.name,
+        params.join(", ")
+    );
+    for (pn, pt) in &r.params {
+        if pt == "NAT" || pt == "U64" {
+            s.push_str(&format!("  requires in_u64({pn});\n"));
+        } else if pt == "INT" || pt == "I64" {
+            s.push_str(&format!("  requires in_i64({pn});\n"));
+        } else if pt == "CHAR" {
+            s.push_str(&format!("  requires in_char({pn});\n"));
+        } else if let Some(fact) = elements_fact(pt, pn) {
+            s.push_str(&format!("  requires {fact};\n"));
+        } else if let Some(p) = boogie_prelude_ctx().and_then(|ctx| {
+            ctx.module(type_head(pt))
+                .filter(|p| !p.invariants.is_empty())
+                .cloned()
+        }) {
+            s.push_str(&format!("  requires {0}__{0}_Invariant({pn});\n", p.name));
+        }
+    }
+    s.push_str("{\n");
+
+    // Contract expressions use unbounded mathematical arithmetic (no 64-bit overflow checks),
+    // while still checking division by zero, shift bounds, list non-emptiness, and callee
+    // preconditions.
+    let mut contract_r = r.clone();
+    contract_r.ret_type = "MATH_INT".to_string();
+    let empty_fields = HashSet::new();
+    let revealed = HashSet::new();
+    let mut code = String::new();
+    code.push_str(&emit_string_literal_lemma_calls());
+    code.push_str("  //LITERAL_BYTE_LEMMAS_MARKER\n");
+
+    for (tag, req_e) in &r.requires {
+        code.push_str(&emit_from_scalar_obligation(
+            req_e, &r.name, m, &revealed, "  ", strings,
+        ));
+        code.push_str(&emit_boogie_expr_obligations(
+            req_e, &contract_r, m, &revealed, 2, strings,
+        ));
+        let req_bpl = emit_boogie_expr_with_strings(
+            req_e,
+            m,
+            &empty_fields,
+            &revealed,
+            "DefaultFuel",
+            strings,
+        );
+        code.push_str(&format!("  assume {req_bpl}; // require:{tag}\n"));
+    }
+
+    if !r.ensures.is_empty() {
+        code.push_str("  havoc Result;\n");
+        for fact in foreign_result_range_facts(payload_ty, "Result") {
+            code.push_str(&format!("  assume {fact};\n"));
+        }
+        for (tag, ens_e) in &r.ensures {
+            code.push_str(&emit_from_scalar_obligation(
+                ens_e, &r.name, m, &revealed, "  ", strings,
+            ));
+            code.push_str(&emit_boogie_expr_obligations(
+                ens_e, &contract_r, m, &revealed, 2, strings,
+            ));
+            let ens_bpl = emit_boogie_expr_with_strings(
+                ens_e,
+                m,
+                &empty_fields,
+                &revealed,
+                "DefaultFuel",
+                strings,
+            );
+            code.push_str(&format!("  assume {ens_bpl}; // ensure:{tag}\n"));
+        }
+    }
+
+    let locals = BOOGIE_OBLIGATION_LOCALS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let mut seen_locals = HashSet::new();
+    for (vname, bty) in &locals {
+        if seen_locals.insert(vname.clone()) {
+            s.push_str(&format!("  var {vname}: {bty};\n"));
+        }
+    }
+    s.push_str(&code);
+    s.push_str("}\n\n");
+    s
+}
+
 fn emit_boogie_verify_routine(
     r: &RoutineDecl,
     has_current: bool,
     m: &ModuleDecl,
     strings: &[String],
 ) -> String {
+    if r.foreign.is_some() {
+        return emit_boogie_verify_foreign_routine(r, m, strings);
+    }
     let mut s = String::new();
     let mut all_tps = m.type_params.clone();
     for tp in &r.type_params {
@@ -13358,14 +13791,26 @@ fn collect_proc_locals(
         Expr::WithIo(io_stmts, final_e) => {
             for s in io_stmts {
                 if let IoStmt::Bind(v, e) = s {
-                    // Record the Gardel type too, so a later `match v` instantiates binders.
-                    if let Some(gty) =
-                        boogie_prelude_ctx().and_then(|ctx| infer_gardel_type(e, m, &ctx))
-                    {
-                        bind_boogie_env_type(v, &gty);
+                    let mut leaves = Vec::new();
+                    effectful_foreign_leaves(e, m, &mut leaves);
+                    if let Some((_, callee, _)) = leaves.first() {
+                        let payload_ty =
+                            foreign::unwrap_io_type(&callee.ret_type).unwrap_or(&callee.ret_type);
+                        bind_boogie_env_type(v, payload_ty);
+                        if matches!(payload_ty, "I64" | "INT") {
+                            bind_signed_local(v);
+                        }
+                        out.push((v.clone(), map_boogie_type(payload_ty, m)));
+                    } else {
+                        // Record the Gardel type too, so a later `match v` instantiates binders.
+                        if let Some(gty) =
+                            boogie_prelude_ctx().and_then(|ctx| infer_gardel_type(e, m, &ctx))
+                        {
+                            bind_boogie_env_type(v, &gty);
+                        }
+                        let bty = infer_boogie_expr_type(e, r, m);
+                        out.push((v.clone(), bty));
                     }
-                    let bty = infer_boogie_expr_type(e, r, m);
-                    out.push((v.clone(), bty));
                 }
             }
             collect_proc_locals(&[], final_e, r, m, out);
@@ -13405,12 +13850,16 @@ fn fn_type_result(ty: &str) -> Option<String> {
 fn infer_boogie_expr_type(e: &Expr, r: &RoutineDecl, m: &ModuleDecl) -> String {
     match e {
         Expr::Int(_) => "int".to_string(),
+        Expr::Float(_) => "F64".to_string(),
         Expr::Str(_) => map_boogie_type("STRING", m),
         Expr::Bool(_) | Expr::UnaryNot(_) => "bool".to_string(),
-        Expr::BinOp(op, l, _) => {
+        Expr::UnaryNeg(inner) if is_f64_expr(inner, m) => "F64".to_string(),
+        Expr::BinOp(op, l, rhs) => {
             if matches!(op.as_str(), "+" | "-" | "*" | "/" | "%") {
                 if matches!(&**l, Expr::Str(_)) {
                     map_boogie_type("STRING", m)
+                } else if is_f64_expr(l, m) || is_f64_expr(rhs, m) {
+                    "F64".to_string()
                 } else {
                     "int".to_string()
                 }
@@ -13549,6 +13998,164 @@ fn io_fresh_wf(e: &Expr, v: &str, count: Option<&str>) -> Option<String> {
             ))
         }
     }
+}
+
+/// Resolves an effectful (`IO[A]`) foreign call `MOD.r(args)` in `m` to
+/// `(module_name, callee_decl, args)`.
+fn effectful_foreign_call_target(
+    e: &Expr,
+    m: &ModuleDecl,
+) -> Option<(String, RoutineDecl, Vec<Expr>)> {
+    let Expr::MethodCall(recv, rname, args) = e else {
+        return None;
+    };
+    let Expr::Var(v) = &**recv else {
+        return None;
+    };
+    if v == &m.name || v == "Current" || boogie_env_type(v).is_some() {
+        return None;
+    }
+    let ctx = boogie_prelude_ctx()?;
+    let p = ctx.module(v)?;
+    let (callee, _) = find_module_routine(p, rname)?;
+    if callee.foreign.is_some() && foreign::unwrap_io_type(&callee.ret_type).is_some() {
+        Some((v.clone(), callee.clone(), args.clone()))
+    } else {
+        None
+    }
+}
+
+/// The effectful foreign calls that `e` makes in an `IO` position (what G.1's check allows):
+/// the binds and actions of a `with IO`, its tail, and the branches of an `if`/`match` there.
+fn effectful_foreign_leaves(e: &Expr, m: &ModuleDecl, out: &mut Vec<(String, RoutineDecl, Vec<Expr>)>) {
+    match e {
+        Expr::WithIo(stmts, fin) => {
+            for st in stmts {
+                let (IoStmt::Bind(_, x) | IoStmt::Action(x)) = st;
+                effectful_foreign_leaves(x, m, out);
+            }
+            effectful_foreign_leaves(fin, m, out);
+        }
+        Expr::If(_, ts, t, es, el) => {
+            for st in ts.iter().chain(es.iter()) {
+                if let Stmt::Let(_, x) = st {
+                    effectful_foreign_leaves(x, m, out);
+                }
+            }
+            effectful_foreign_leaves(t, m, out);
+            effectful_foreign_leaves(el, m, out);
+        }
+        Expr::Match(_, cases) => {
+            for c in cases {
+                for st in &c.stmts {
+                    if let Stmt::Let(_, x) = st {
+                        effectful_foreign_leaves(x, m, out);
+                    }
+                }
+                effectful_foreign_leaves(&c.body, m, out);
+            }
+        }
+        _ => out.extend(effectful_foreign_call_target(e, m)),
+    }
+}
+
+fn calls_effectful_foreign(e: &Expr, m: &ModuleDecl) -> bool {
+    let mut leaves = Vec::new();
+    effectful_foreign_leaves(e, m, &mut leaves);
+    !leaves.is_empty()
+}
+
+/// Lowers `v <- e` where `e` reaches an effectful foreign routine (Phase G.2). A direct call,
+/// or an `if` whose branches are such calls or plain values, keeps each call's `ensure`
+/// clauses. Any other shape (a `match`, branches with `let`s) gives `v` a fresh value with
+/// only its type's range facts: sound, and a proof that needs more can bind the call itself.
+fn emit_effectful_bind_tree(
+    v: &str,
+    e: &Expr,
+    m: &ModuleDecl,
+    revealed: &HashSet<String>,
+    pad: &str,
+    strings: &[String],
+) -> String {
+    if let Some((pname, callee, args)) = effectful_foreign_call_target(e, m) {
+        return emit_effectful_foreign_bind(v, &pname, &callee, &args, m, revealed, pad, strings);
+    }
+    let empty_fields = HashSet::new();
+    let emit = |x: &Expr| emit_boogie_expr_with_strings(x, m, &empty_fields, revealed, "DefaultFuel", strings);
+    if let Expr::If(c, ts, t, es, el) = e {
+        if ts.is_empty() && es.is_empty() {
+            let inner = format!("{pad}  ");
+            let branch = |x: &Expr| {
+                if calls_effectful_foreign(x, m) {
+                    emit_effectful_bind_tree(v, x, m, revealed, &inner, strings)
+                } else {
+                    format!("{inner}{v} := {};\n", emit(x))
+                }
+            };
+            return format!("{pad}if ({}) {{\n{}{pad}}} else {{\n{}{pad}}}\n", emit(c), branch(t), branch(el));
+        }
+    }
+    let mut leaves = Vec::new();
+    effectful_foreign_leaves(e, m, &mut leaves);
+    let mut s = format!("{pad}havoc {v};\n");
+    if let Some((_, callee, _)) = leaves.first() {
+        let payload_ty = foreign::unwrap_io_type(&callee.ret_type).unwrap_or(&callee.ret_type);
+        for fact in foreign_result_range_facts(payload_ty, v) {
+            s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+        }
+    }
+    s
+}
+
+/// Emits `havoc v;` plus range/invariant and `ensure` assumptions for a bound call
+/// `v <- pname.callee(args)` to an effectful (`IO[A]`) foreign routine (Phase G.2).
+fn emit_effectful_foreign_bind(
+    v: &str,
+    pname: &str,
+    callee: &RoutineDecl,
+    args: &[Expr],
+    m: &ModuleDecl,
+    revealed: &HashSet<String>,
+    pad: &str,
+    strings: &[String],
+) -> String {
+    let mut s = format!("{pad}havoc {v};\n");
+    let payload_ty = foreign::unwrap_io_type(&callee.ret_type).unwrap_or(&callee.ret_type);
+    for fact in foreign_result_range_facts(payload_ty, v) {
+        s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+    }
+    if !callee.ensures.is_empty() {
+        let empty_fields = HashSet::new();
+        let arg_bpls: Vec<String> = args
+            .iter()
+            .map(|a| {
+                emit_boogie_expr_with_strings(
+                    a,
+                    m,
+                    &empty_fields,
+                    revealed,
+                    "DefaultFuel",
+                    strings,
+                )
+            })
+            .collect();
+        if let Some(declared) = boogie_prelude_ctx()
+            .and_then(|ctx| ctx.module(pname).map(|p| prelude_contract_interface(p)))
+        {
+            for (idx, (tag, _)) in callee.ensures.iter().enumerate() {
+                if declared.1.contains(&format!("post_{}_{idx}", callee.name)) {
+                    let mut post_args = arg_bpls.clone();
+                    post_args.push(v.to_string());
+                    s.push_str(&format!(
+                        "{pad}assume {pname}__post_{}_{idx}({}); // foreign ensure:{tag}\n",
+                        callee.name,
+                        post_args.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    s
 }
 
 fn is_io_read_line(e: &Expr) -> bool {
@@ -13815,6 +14422,10 @@ fn emit_boogie_proc_stmts_and_ret(
                                     "{pad}assume {wf}; // IO boundary: the runtime checks what it gives (Task H.1)\n"
                                 ));
                             }
+                        } else if calls_effectful_foreign(e, m) {
+                            // Each call to an effectful foreign routine yields a fresh value
+                            // with its range facts and ensures assumed (Phase G.2).
+                            s.push_str(&emit_effectful_bind_tree(v, e, m, revealed, &pad, strings));
                         } else {
                             s.push_str(&format!(
                                 "{pad}{v} := {};\n",
@@ -13836,19 +14447,38 @@ fn emit_boogie_proc_stmts_and_ret(
                         s.push_str(&emit_boogie_expr_obligations(
                             e, r, m, revealed, indent, strings,
                         ));
-                        // The action's effect is not modeled, but its expression must still
-                        // type-check (e.g. `IO.print_line(r)` with `r: RESULT[..]` is rejected).
-                        let act = emit_boogie_expr_with_strings(
-                            e,
-                            m,
-                            &empty_fields,
-                            revealed,
-                            "DefaultFuel",
-                            strings,
-                        );
-                        s.push_str(&format!(
-                            "{pad}assume ({act}) == ({act}); // linear IO action\n"
-                        ));
+                        if let Some((_, _, args)) = effectful_foreign_call_target(e, m) {
+                            // Effectful foreign routines have no Boogie function; still
+                            // type-check argument expressions.
+                            for a in &args {
+                                let ab = emit_boogie_expr_with_strings(
+                                    a,
+                                    m,
+                                    &empty_fields,
+                                    revealed,
+                                    "DefaultFuel",
+                                    strings,
+                                );
+                                s.push_str(&format!("{pad}assume ({ab}) == ({ab});\n"));
+                            }
+                        } else if calls_effectful_foreign(e, m) {
+                            // A branching action that reaches one: it has no Boogie term, and
+                            // its obligations (each call's `require`) were emitted above.
+                        } else {
+                            // The action's effect is not modeled, but its expression must still
+                            // type-check (e.g. `IO.print_line(r)` with `r: RESULT[..]` is rejected).
+                            let act = emit_boogie_expr_with_strings(
+                                e,
+                                m,
+                                &empty_fields,
+                                revealed,
+                                "DefaultFuel",
+                                strings,
+                            );
+                            s.push_str(&format!(
+                                "{pad}assume ({act}) == ({act}); // linear IO action\n"
+                            ));
+                        }
                     }
                 }
             }
@@ -13878,17 +14508,32 @@ fn emit_boogie_proc_stmts_and_ret(
             s.push_str(&emit_boogie_expr_obligations(
                 body, r, m, revealed, indent, strings,
             ));
-            s.push_str(&format!(
-                "{pad}Result := {};\n",
-                emit_boogie_expr_with_strings(
-                    &effective_body,
-                    m,
-                    &empty_fields,
-                    revealed,
-                    "DefaultFuel",
-                    strings
-                )
-            ));
+            if let Some((_, _, args)) = effectful_foreign_call_target(&effective_body, m) {
+                for a in &args {
+                    let ab = emit_boogie_expr_with_strings(
+                        a,
+                        m,
+                        &empty_fields,
+                        revealed,
+                        "DefaultFuel",
+                        strings,
+                    );
+                    s.push_str(&format!("{pad}assume ({ab}) == ({ab});\n"));
+                }
+                s.push_str(&format!("{pad}havoc Result;\n"));
+            } else {
+                s.push_str(&format!(
+                    "{pad}Result := {};\n",
+                    emit_boogie_expr_with_strings(
+                        &effective_body,
+                        m,
+                        &empty_fields,
+                        revealed,
+                        "DefaultFuel",
+                        strings
+                    )
+                ));
+            }
         }
     }
 
@@ -14249,6 +14894,70 @@ fn emit_local_call_precondition_obligations(
     s
 }
 
+/// Call-site assumptions for a pure foreign routine declared in the same module (Phase G.2):
+/// range/invariant facts and every `ensure` clause, assumed of `fn_<name>(DefaultFuel, args)`
+/// right after its `require` clauses have been proved.
+fn emit_local_foreign_postcondition_assumes(
+    callee_name: &str,
+    args: &[Expr],
+    m: &ModuleDecl,
+    revealed: &HashSet<String>,
+    pad: &str,
+    strings: &[String],
+) -> String {
+    let Some((callee, _)) = find_module_routine(m, callee_name) else {
+        return String::new();
+    };
+    if callee.foreign.is_none()
+        || foreign::unwrap_io_type(&callee.ret_type).is_some()
+        || callee.params.len() != args.len()
+    {
+        return String::new();
+    }
+    let empty_fields = HashSet::new();
+    let mut call_args = vec!["DefaultFuel".to_string()];
+    for a in args {
+        call_args.push(emit_boogie_expr_with_strings(
+            a,
+            m,
+            &empty_fields,
+            revealed,
+            "DefaultFuel",
+            strings,
+        ));
+    }
+    let call_bpl = format!("fn_{callee_name}({})", call_args.join(", "));
+    let mut s = String::new();
+    for fact in foreign_result_range_facts(&callee.ret_type, &call_bpl) {
+        s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+    }
+    if !callee.ensures.is_empty() {
+        let mut substs: Vec<(String, Expr)> = callee
+            .params
+            .iter()
+            .zip(args.iter())
+            .map(|((pn, _), a)| (pn.clone(), a.clone()))
+            .collect();
+        substs.push((
+            "Result".to_string(),
+            Expr::Call(callee_name.to_string(), args.to_vec()),
+        ));
+        for (tag, ens) in &callee.ensures {
+            let inst = subst_expr_vars(ens, &substs);
+            let ens_bpl = emit_boogie_expr_with_strings(
+                &inst,
+                m,
+                &empty_fields,
+                revealed,
+                "DefaultFuel",
+                strings,
+            );
+            s.push_str(&format!("{pad}assume {ens_bpl}; // foreign ensure:{tag}\n"));
+        }
+    }
+    s
+}
+
 thread_local! {
     /// The refined function type a lambda is passed to, set just before the obligations of
     /// that argument and taken by the `Expr::Lambda` arm, which may then assume its `require`.
@@ -14502,6 +15211,55 @@ fn numeric_kind(e: &Expr, m: &ModuleDecl) -> NumKind {
     }
 }
 
+/// Returns true when `e` has Gardel type `F64` in the current Boogie emission context.
+fn is_f64_expr(e: &Expr, m: &ModuleDecl) -> bool {
+    match e {
+        Expr::Float(_) => true,
+        Expr::UnaryNeg(inner) => is_f64_expr(inner, m),
+        Expr::BinOp(op, l, r) if matches!(op.as_str(), "+" | "-" | "*" | "/") => {
+            is_f64_expr(l, m) || is_f64_expr(r, m)
+        }
+        Expr::If(_, _, then_e, _, else_e) => is_f64_expr(then_e, m) || is_f64_expr(else_e, m),
+        Expr::Match(_, cases) => cases.iter().any(|c| is_f64_expr(&c.body, m)),
+        Expr::Var(v) if v == "Result" => boogie_result_type().as_deref() == Some("F64"),
+        Expr::Var(v) => {
+            if let Some(t) = boogie_env_type(v).or_else(|| elem_env_type(v)) {
+                return t.trim() == "F64";
+            }
+            match &m.repr {
+                ReprKind::Product(fields) => fields
+                    .iter()
+                    .find(|(f, _)| f == v)
+                    .is_some_and(|(_, t)| t.trim() == "F64"),
+                _ => false,
+            }
+        }
+        Expr::Call(_, _) | Expr::MethodCall(_, _, _) => {
+            if let Some(ctx) = boogie_prelude_ctx() {
+                if let Some(t) = infer_gardel_type(e, m, &ctx) {
+                    return t.trim() == "F64";
+                }
+            }
+            let name = match e {
+                Expr::Call(f, _) => f,
+                Expr::MethodCall(_, f, _) => f,
+                _ => unreachable!("the arm matches only calls"),
+            };
+            if let Some((r, _)) = find_module_routine(m, name) {
+                return r.ret_type.trim() == "F64";
+            }
+            match &m.repr {
+                ReprKind::Product(fields) => fields
+                    .iter()
+                    .find(|(f, _)| f == name)
+                    .is_some_and(|(_, t)| t.trim() == "F64"),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn operands_kind(l: &Expr, r: &Expr, m: &ModuleDecl) -> NumKind {
     join_num_kinds(numeric_kind(l, m), numeric_kind(r, m))
 }
@@ -14693,53 +15451,56 @@ fn emit_boogie_expr_obligations(
                 strings,
             );
             let kind = operands_kind(l, rhs, m);
-            match op.as_str() {
-                "+" if r.ret_type != "MATH_INT" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::overflow::overflow_add\"}} {};\n",
-                        r.name,
-                        in_range(kind, &format!("{l_bpl} + {r_bpl}"))
-                    ));
-                }
-                "-" if r.ret_type != "MATH_INT" => {
-                    let value = format!("{l_bpl} - {r_bpl}");
-                    let fits = match kind {
-                        // Both operands are in range, so only the lower bound can fail.
-                        NumKind::Unsigned | NumKind::Literal => format!("0 <= ({value})"),
-                        _ => in_range(kind, &value),
-                    };
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::overflow::overflow_sub\"}} {fits};\n",
-                        r.name
-                    ));
-                }
-                "*" if r.ret_type != "MATH_INT" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::overflow::overflow_mul\"}} {};\n",
-                        r.name,
-                        in_range(kind, &format!("{l_bpl} * {r_bpl}"))
-                    ));
-                }
-                "/" | "%" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::div_by_zero::div_by_zero\"}} {r_bpl} != 0;\n",
-                        r.name
-                    ));
-                    // `I64.min / -1` does not fit, and the hardware traps on both forms.
-                    if matches!(kind, NumKind::Signed | NumKind::Unknown) {
+            let is_f64 = is_f64_expr(l, m) || is_f64_expr(rhs, m);
+            if !is_f64 {
+                match op.as_str() {
+                    "+" if r.ret_type != "MATH_INT" => {
                         s.push_str(&format!(
-                            "{pad}assert {{:msg \"{}::overflow::overflow_div\"}} !({l_bpl} == I64_MIN && {r_bpl} == -1);\n",
+                            "{pad}assert {{:msg \"{}::overflow::overflow_add\"}} {};\n",
+                            r.name,
+                            in_range(kind, &format!("{l_bpl} + {r_bpl}"))
+                        ));
+                    }
+                    "-" if r.ret_type != "MATH_INT" => {
+                        let value = format!("{l_bpl} - {r_bpl}");
+                        let fits = match kind {
+                            // Both operands are in range, so only the lower bound can fail.
+                            NumKind::Unsigned | NumKind::Literal => format!("0 <= ({value})"),
+                            _ => in_range(kind, &value),
+                        };
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::overflow::overflow_sub\"}} {fits};\n",
                             r.name
                         ));
                     }
+                    "*" if r.ret_type != "MATH_INT" => {
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::overflow::overflow_mul\"}} {};\n",
+                            r.name,
+                            in_range(kind, &format!("{l_bpl} * {r_bpl}"))
+                        ));
+                    }
+                    "/" | "%" => {
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::div_by_zero::div_by_zero\"}} {r_bpl} != 0;\n",
+                            r.name
+                        ));
+                        // `I64.min / -1` does not fit, and the hardware traps on both forms.
+                        if matches!(kind, NumKind::Signed | NumKind::Unknown) {
+                            s.push_str(&format!(
+                                "{pad}assert {{:msg \"{}::overflow::overflow_div\"}} !({l_bpl} == I64_MIN && {r_bpl} == -1);\n",
+                                r.name
+                            ));
+                        }
+                    }
+                    "<<" | ">>" => {
+                        s.push_str(&format!(
+                            "{pad}assert {{:msg \"{}::shift::shift_bound\"}} 0 <= {r_bpl} && {r_bpl} < 64;\n",
+                            r.name
+                        ));
+                    }
+                    _ => {}
                 }
-                "<<" | ">>" => {
-                    s.push_str(&format!(
-                        "{pad}assert {{:msg \"{}::shift::shift_bound\"}} 0 <= {r_bpl} && {r_bpl} < 64;\n",
-                        r.name
-                    ));
-                }
-                _ => {}
             }
             // Bitwise operators are defined on `U64` (spec §3). The verifier's model reads
             // the bits as unsigned, which is not the value an `I64` has.
@@ -14759,7 +15520,7 @@ fn emit_boogie_expr_obligations(
             s.push_str(&emit_boogie_expr_obligations(
                 inner, r, m, revealed, indent, strings,
             ));
-            if r.ret_type != "MATH_INT" {
+            if r.ret_type != "MATH_INT" && !is_f64_expr(inner, m) {
                 let v = format!(
                     "-({})",
                     emit_boogie_expr_with_strings(
@@ -14894,6 +15655,34 @@ fn emit_boogie_expr_obligations(
                             r.name
                         ));
                     }
+                    // For a pure foreign routine, assume its result range/invariant facts
+                    // and `ensure` clauses of `pname__fn_rname(DefaultFuel, args)` here
+                    // rather than as a global axiom (Phase G.2).
+                    if let Some((callee_r, _)) =
+                        ctx.module(&pname).and_then(|p| find_module_routine(p, &rname))
+                    {
+                        if callee_r.foreign.is_some()
+                            && foreign::unwrap_io_type(&callee_r.ret_type).is_none()
+                        {
+                            let fn_args: Vec<&str> = std::iter::once("DefaultFuel")
+                                .chain(call_args.iter().map(String::as_str))
+                                .collect();
+                            let call_bpl = format!("{pname}__fn_{rname}({})", fn_args.join(", "));
+                            for fact in foreign_result_range_facts(&callee_r.ret_type, &call_bpl) {
+                                s.push_str(&format!("{pad}assume {fact}; // foreign range\n"));
+                            }
+                            for (idx, (tag, _)) in callee_r.ensures.iter().enumerate() {
+                                if declared.1.contains(&format!("post_{rname}_{idx}")) {
+                                    let mut post_args = call_args.clone();
+                                    post_args.push(call_bpl.clone());
+                                    s.push_str(&format!(
+                                        "{pad}assume {pname}__post_{rname}_{idx}({}); // foreign ensure:{tag}\n",
+                                        post_args.join(", ")
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             // Termination of (mutual) recursion within the module.
@@ -14914,6 +15703,9 @@ fn emit_boogie_expr_obligations(
             if matches!(&**recv, Expr::Var(v) if v == &m.name) {
                 s.push_str(&emit_local_call_precondition_obligations(
                     mname, None, args, r, m, revealed, &pad, strings,
+                ));
+                s.push_str(&emit_local_foreign_postcondition_assumes(
+                    mname, args, m, revealed, &pad, strings,
                 ));
             } else if is_module_typed_receiver(recv, m) {
                 s.push_str(&emit_local_call_precondition_obligations(
@@ -14983,6 +15775,9 @@ fn emit_boogie_expr_obligations(
                     revealed,
                     &pad,
                     strings,
+                ));
+                s.push_str(&emit_local_foreign_postcondition_assumes(
+                    fname, args, m, revealed, &pad, strings,
                 ));
             }
             if fname == &r.name {
@@ -15149,8 +15944,18 @@ fn emit_boogie_expr_obligations(
                             &ie_sub, r, m, revealed, indent, strings,
                         ));
                         // The outside world decides this value.
-                        let gty = boogie_prelude_ctx()
-                            .and_then(|ctx| infer_gardel_type(&ie_sub, m, &ctx));
+                        let eff_foreign = effectful_foreign_call_target(&ie_sub, m);
+                        let gty = eff_foreign
+                            .as_ref()
+                            .map(|(_, callee, _)| {
+                                foreign::unwrap_io_type(&callee.ret_type)
+                                    .unwrap_or(&callee.ret_type)
+                                    .to_string()
+                            })
+                            .or_else(|| {
+                                boogie_prelude_ctx()
+                                    .and_then(|ctx| infer_gardel_type(&ie_sub, m, &ctx))
+                            });
                         let (fresh, bty) = match &gty {
                             Some(t) => fresh_obligation_local(v, t, m),
                             None => {
@@ -15162,7 +15967,13 @@ fn emit_boogie_expr_obligations(
                                 (format!("_ob{k}_{v}"), infer_boogie_expr_type(&ie_sub, r, m))
                             }
                         };
-                        s.push_str(&format!("{pad}havoc {fresh};\n"));
+                        if let Some((pname, callee, args)) = eff_foreign {
+                            s.push_str(&emit_effectful_foreign_bind(
+                                &fresh, &pname, &callee, &args, m, revealed, &pad, strings,
+                            ));
+                        } else {
+                            s.push_str(&format!("{pad}havoc {fresh};\n"));
+                        }
                         declare_obligation_locals(vec![(fresh.clone(), bty)]);
                         renames.push((v.clone(), Expr::Var(fresh)));
                     }
@@ -16365,17 +17176,22 @@ fn emit_boogie_expr_with_strings(
             )
         }
         Expr::UnaryNeg(inner) => {
-            format!(
-                "(-{})",
-                emit_boogie_expr_with_strings(
-                    inner,
-                    m,
-                    implicit_fields,
-                    revealed,
-                    fuel_var,
-                    strings
-                )
-            )
+            if let Expr::Float(f) = &**inner {
+                return format!("F64_lit_{}", (-f).to_bits());
+            }
+            let inner_bpl = emit_boogie_expr_with_strings(
+                inner,
+                m,
+                implicit_fields,
+                revealed,
+                fuel_var,
+                strings,
+            );
+            if is_f64_expr(inner, m) {
+                format!("f64_neg({inner_bpl})")
+            } else {
+                format!("(-{inner_bpl})")
+            }
         }
         Expr::BinOp(op, l, r) => {
             if op == "+" && (matches!(&**l, Expr::Str(_)) || matches!(&**r, Expr::Str(_))) {
@@ -16442,6 +17258,41 @@ fn emit_boogie_expr_with_strings(
                     return format!("i64_of_bits({bits})");
                 }
                 return bits;
+            }
+            if matches!(
+                op.as_str(),
+                "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/"
+            ) && (is_f64_expr(l, m) || is_f64_expr(r, m))
+            {
+                let f_fn = match op.as_str() {
+                    "<" => "f64_lt",
+                    "<=" => "f64_le",
+                    ">" => "f64_gt",
+                    ">=" => "f64_ge",
+                    "+" => "f64_add",
+                    "-" => "f64_sub",
+                    "*" => "f64_mul",
+                    _ => "f64_div",
+                };
+                return format!(
+                    "{f_fn}({}, {})",
+                    emit_boogie_expr_with_strings(
+                        l,
+                        m,
+                        implicit_fields,
+                        revealed,
+                        fuel_var,
+                        strings
+                    ),
+                    emit_boogie_expr_with_strings(
+                        r,
+                        m,
+                        implicit_fields,
+                        revealed,
+                        fuel_var,
+                        strings
+                    )
+                );
             }
             if matches!(op.as_str(), "/" | "%") {
                 // Only a dividend known to be non-negative may use Boogie's own operators.
@@ -17497,6 +18348,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("compat.rs", include_str!("compat.rs")),
     ("doc_cmd.rs", include_str!("doc_cmd.rs")),
     ("fmt_cmd.rs", include_str!("fmt_cmd.rs")),
+    ("foreign.rs", include_str!("foreign.rs")),
     ("host_files.rs", include_str!("host_files.rs")),
     ("main.rs", include_str!("main.rs")),
     ("manifest.rs", include_str!("manifest.rs")),
@@ -17507,6 +18359,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("refined.rs", include_str!("refined.rs")),
     ("resolve.rs", include_str!("resolve.rs")),
     ("test_cmd.rs", include_str!("test_cmd.rs")),
+    ("trust_report.rs", include_str!("trust_report.rs")),
 ];
 
 fn verifier_id() -> String {
@@ -21683,6 +22536,8 @@ pub fn contract_only_module(m: &ModuleDecl) -> ModuleDecl {
                 stmts: Vec::new(),
                 body: Expr::Int(0),
                 ensures,
+                foreign: r.foreign.clone(),
+                trusted: r.trusted.clone(),
             },
         ))
     };
@@ -22811,7 +23666,8 @@ pub fn check_and_verify_project(units: &mut [SourceUnit], opts: VerifyOptions) -
             };
         }
     }
-    let name_errors = names::check_names(units, opts.prelude_mode, &concept_map);
+    let mut name_errors = names::check_names(units, opts.prelude_mode, &concept_map);
+    name_errors.extend(foreign::check_foreign(units, opts.prelude_mode));
     if !name_errors.is_empty() {
         // Nothing can be verified, but what the static checks found still stands.
         let mut fatal: Vec<Diagnostic> = pre
@@ -23032,7 +23888,24 @@ fn print_inspect_json(verified: bool, modules: &[String], concepts: &[String], d
     println!("}}");
 }
 
+/// The stack of the thread `gardelc` runs on. Parsing, checking and translating are
+/// recursive over expressions, and a long generated one (as `gtui`'s `CHAR_WIDTH`, a
+/// chain of hundreds of `or`s) passes the 1 MiB a main thread has on Windows,
+/// particularly in a debug build. This is address space, committed only as used.
+const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
+    let worker = std::thread::Builder::new()
+        .name("gardelc".into())
+        .stack_size(COMPILER_STACK_BYTES)
+        .spawn(compiler_main)
+        .expect("start the compiler thread");
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn compiler_main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|a| a == "test") {
         std::process::exit(test_cmd::run(&args[2..]));
@@ -23049,6 +23922,13 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "fmt") {
         std::process::exit(fmt_cmd::run(&args[2..]));
     }
+    if args.iter().any(|a| a == "--trust-report") {
+        std::process::exit(trust_report::run(&args));
+    }
+    if args.get(1).is_some_and(|a| a == "ffi-header") {
+        print!("{}", foreign::ffi_header(&[]));
+        std::process::exit(0);
+    }
     if args.len() < 2 && !std::path::Path::new("Gardel.toml").is_file() {
         eprintln!(
             "Usage: gardelc <input.gdl ... | DIR | --project <DIR> | --stdlib> [--no-prelude] [--inspect [MODULE]] [--emit-stdlib [DIR]] [--json-diagnostics] [--fuel <N>] [--z3-seed <N>] [--z3-rlimit <N>] [--audit] [--strict] [--bounded-check] [--verify-deps] [--run] [--no-verify]"
@@ -23057,6 +23937,8 @@ fn main() {
         eprintln!("       gardelc check-log <LOG> <MODULE.routine> [--project <DIR>]  run a trace property of the package in DIR over an event log (§11.6)");
         eprintln!("       gardelc doc [DIR] [--out <DIR>]  write a Markdown page for each module of the package, with its contracts, to DIR/build/doc");
         eprintln!("       gardelc fmt [PATH ...] [--check]  give .gdl files the one style; --check lists those that differ from it");
+        eprintln!("       gardelc ffi-header  print gardel_ffi.h for C shims (§11.7)");
+        eprintln!("       gardelc --trust-report [DIR | --project <DIR>] [--json-diagnostics]  list the foreign code and trusted clauses of the package in DIR and its dependencies, without verifying (§11.7)");
         eprintln!("       gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--list]  change the package's code in small ways, and report the changes that neither its proofs nor its tests refuse (§4.2)");
         eprintln!(
             "  --no-verify  with --inspect: show the short forms after type checking, proving nothing"
@@ -23287,6 +24169,7 @@ fn main() {
     let mut user_inputs: Option<(Vec<String>, bool)> = None;
     // The packages of a build with a manifest, with the number of files of each.
     let mut package_list: Vec<(manifest::Manifest, usize)> = Vec::new();
+    let mut native_inputs = manifest::NativeBuildInputs::default();
     if !stdlib_only {
         let project_manifest_dir = if let Some(dir) = project_arg {
             if !ops.is_empty() {
@@ -23317,7 +24200,7 @@ fn main() {
             );
         }
         if let Some(pdir) = project_manifest_dir {
-            let packages = match resolve_package_inputs(std::path::Path::new(&pdir)) {
+            let loaded_packages = match manifest::load_packages(std::path::Path::new(&pdir)) {
                 Ok(res) => res,
                 Err(err) => exit_with_frontend_error_at_line(
                     json_mode,
@@ -23329,10 +24212,23 @@ fn main() {
                     err.line,
                 ),
             };
+            native_inputs = manifest::collect_native_inputs(&loaded_packages);
             let mut files = Vec::new();
-            for (manifest, package_files) in packages {
-                package_list.push((manifest, package_files.len()));
-                files.extend(package_files);
+            for pkg in loaded_packages {
+                let pkg_files = match package_files(&pkg.manifest, &pkg.src_dir) {
+                    Ok(f) => f,
+                    Err(err) => exit_with_frontend_error_at_line(
+                        json_mode,
+                        err.rule,
+                        "Gardel.toml",
+                        err.tag,
+                        err.message,
+                        &err.path,
+                        err.line,
+                    ),
+                };
+                package_list.push((pkg.manifest, pkg_files.len()));
+                files.extend(pkg_files);
             }
             user_inputs = Some((files, true));
         } else {
@@ -23952,20 +24848,40 @@ fn main() {
         }
     }
 
+    // Write `build/gardel_ffi.h` when foreign routines or `[native]` C shims are present (§11.7).
+    let has_foreign = all_modules
+        .iter()
+        .any(|m| m.feature_routines.iter().any(|(_, r)| r.foreign.is_some()));
+    if has_foreign || !native_inputs.c_files.is_empty() {
+        let header = foreign::ffi_header(&foreign::project_ffi_prototypes(all_modules.iter().copied()));
+        if let Err(e) = write_if_changed("build/gardel_ffi.h", &header) {
+            eprintln!("[ERROR] Failed to write FFI header 'build/gardel_ffi.h': {e}");
+            std::process::exit(1);
+        }
+        native_inputs.include_dirs.push(std::path::PathBuf::from("build"));
+    }
+
     // The build's own diagnostics: a C compiler that fails or is missing (Task F.11b).
     let mut build_diags: Vec<Diagnostic> = Vec::new();
-    let exe_current = module.kind.is_entry_point() && executable_is_current(&primary_c, &primary_exe);
+    let exe_current =
+        module.kind.is_entry_point() && executable_is_current(&primary_c, &primary_exe, &native_inputs);
     let gcc_compiled = if exe_current {
         true
     } else if module.kind.is_entry_point() {
-        match compile_program_c(&primary_c, &primary_exe) {
+        match compile_program_c(&primary_c, &primary_exe, &native_inputs) {
             Ok(out) if out.status.success() => {
                 // Its warnings, if any, are the C compiler's to show, not a result of the run.
                 std::io::Write::write_all(&mut std::io::stderr(), &out.stderr).ok();
                 true
             }
             Ok(out) => {
-                build_diags.push(c_compile_failure(&module.name, &primary_c, &out, &c_backend_errors));
+                build_diags.push(c_compile_failure(
+                    &module.name,
+                    &primary_c,
+                    &out,
+                    &c_backend_errors,
+                    &native_inputs,
+                ));
                 false
             }
             Err(e) => {
@@ -24054,28 +24970,51 @@ fn main() {
 /// How many lines of the C compiler's output a failure quotes.
 const C_COMPILE_QUOTED_LINES: usize = 20;
 
-/// `E0401: c_compile_failed`: the C compiler refused the C file of a program that verified.
-/// The span is the first place the compiler names in that file, else its first line.
-fn c_compile_failure(module: &str, c_path: &str, out: &std::process::Output, backend_errors: &[String]) -> Diagnostic {
+/// `E0401: c_compile_failed`: the C compiler refused the C file (or a native C shim) of a
+/// program that verified. The span is the first place the compiler names in that file, else
+/// its first line.
+fn c_compile_failure(
+    module: &str,
+    c_path: &str,
+    out: &std::process::Output,
+    backend_errors: &[String],
+    native: &manifest::NativeBuildInputs,
+) -> Diagnostic {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let prefix = format!("{c_path}:");
-    let place = lines.iter().find_map(|l| {
-        let rest = l.strip_prefix(&prefix)?;
-        let mut parts = rest.splitn(3, ':');
-        let line: usize = parts.next()?.trim().parse().ok()?;
-        let column: usize = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
-        Some((line, column))
+    let mut candidates: Vec<String> = native
+        .c_files
+        .iter()
+        .flat_map(|p| {
+            let s = p.to_string_lossy().into_owned();
+            let norm = s.replace('\\', "/");
+            if norm == s { vec![s] } else { vec![s, norm] }
+        })
+        .collect();
+    candidates.push(c_path.to_string());
+    let found = lines.iter().find_map(|l| {
+        for cand in &candidates {
+            let prefix = format!("{cand}:");
+            if let Some(rest) = l.strip_prefix(&prefix) {
+                let mut parts = rest.splitn(3, ':');
+                let line: usize = parts.next()?.trim().parse().ok()?;
+                let column: usize = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
+                return Some((cand.replace('\\', "/"), line, column));
+            }
+        }
+        None
     });
-    let (line, column) = place.unwrap_or((1, 1));
+    let (culprit, line, column) = found.unwrap_or_else(|| (c_path.to_string(), 1, 1));
     let mut quoted: Vec<&str> = lines.iter().take(C_COMPILE_QUOTED_LINES).copied().collect();
     if lines.len() > C_COMPILE_QUOTED_LINES {
         quoted.push("...");
     }
-    let cause = if backend_errors.is_empty() {
-        "This is a limit of `gardelc`'s C backend or of the C compiler, not a fault of the program, whose proofs stand".to_string()
-    } else {
+    let cause = if !backend_errors.is_empty() {
         format!("The C backend could not lower the program: {}", backend_errors.join("; "))
+    } else if culprit != c_path {
+        format!("Compilation failed in native C shim `{culprit}`")
+    } else {
+        "This is a limit of `gardelc`'s C backend or of the C compiler, not a fault of the program, whose proofs stand".to_string()
     };
     let code = out.status.code().map_or("a signal".to_string(), |c| c.to_string());
     Diagnostic::basic(
@@ -24084,13 +25023,13 @@ fn c_compile_failure(module: &str, c_path: &str, out: &std::process::Output, bac
         "gcc".to_string(),
         "c_compile_failed".to_string(),
         format!(
-            "E0401: c_compile_failed: `gcc` could not compile `{c_path}` (exit {code}), so there is no executable. {cause}.\n{}",
+            "E0401: c_compile_failed: `gcc` could not compile `{culprit}` (exit {code}), so there is no executable. {cause}.\n{}",
             quoted.join("\n")
         ),
     )
     .with_module(&resolve::readable(module))
     .with_ai_context(
-        Span { file: c_path.to_string(), line, column, end_line: line, end_column: column },
+        Span { file: culprit, line, column, end_line: line, end_column: column },
         Vec::new(),
         BTreeMap::new(),
         Vec::new(),

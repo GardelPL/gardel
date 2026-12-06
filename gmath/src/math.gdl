@@ -1,0 +1,39 @@
+-- IEEE-754 binary64 elementary functions backed by one bundled C implementation
+-- (musl libc v1.2.5, MIT license; see `native/COPYRIGHT`) so every platform
+-- computes the same bits (Phase G, task G.3b).
+functions MATH
+
+feature {ANY}
+
+  -- Sine of `x` in radians.
+  sin(x: F64): F64
+    foreign "C" "gmath_sin"
+    ensure
+      bounded: (Result <= Result) implies (Result >= -1.0 and Result <= 1.0)
+    end
+
+  -- Cosine of `x` in radians.
+  cos(x: F64): F64
+    foreign "C" "gmath_cos"
+    ensure
+      bounded: (Result <= Result) implies (Result >= -1.0 and Result <= 1.0)
+    end
+
+  -- Exponential `e^x`.
+  exp(x: F64): F64
+    foreign "C" "gmath_exp"
+    ensure
+      non_negative: (Result <= Result) implies Result >= 0.0
+    end
+
+  -- Natural logarithm of `x`.
+  ln(x: F64): F64
+    foreign "C" "gmath_log"
+    end
+
+  -- `x` raised to the power `y`.
+  pow(x: F64, y: F64): F64
+    foreign "C" "gmath_pow"
+    end
+
+end

@@ -22,6 +22,17 @@ pub struct Manifest {
     pub project: ProjectSection,
     /// The `[dependencies]` section, in source order.
     pub dependencies: Vec<Dependency>,
+    /// The optional `[native]` section (Phase G, §11.7).
+    pub native: NativeSection,
+}
+
+/// The optional `[native]` table in `Gardel.toml` (Phase G, §11.7).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NativeSection {
+    /// C source files relative to the manifest directory, with 1-based line numbers.
+    pub c: Vec<(String, usize)>,
+    /// System libraries passed as `-l<name>`.
+    pub link: Vec<String>,
 }
 
 /// One entry of `[dependencies]`: `"acme.json" = { path = "../json", as = "J" }`.
@@ -151,6 +162,8 @@ pub fn validate_alias(alias: &str) -> Result<(), String> {
 pub enum TomlValue {
     /// A basic string literal `"..."`.
     String(String),
+    /// An array of basic strings `["a", "b"]`.
+    Array(Vec<String>),
     /// An inline table of strings `{ key = "val", ... }`.
     InlineTable(BTreeMap<String, String>),
 }
@@ -209,6 +222,45 @@ pub fn resolve_manifest_project_dir(
         line: err.line,
         message: format!("{manifest_path_str}:{}: {}", err.line, err.message),
     })?;
+    let dir_canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    for (c_path, line) in &manifest.native.c {
+        let rel = Path::new(c_path);
+        if rel.is_absolute() {
+            return Err(ProjectResolutionError {
+                rule: "Manifest",
+                tag: "manifest_error",
+                path: manifest_path_str.clone(),
+                line: *line,
+                message: format!(
+                    "{manifest_path_str}:{line}: native C file '{c_path}' must be relative to the package directory"
+                ),
+            });
+        }
+        let full = dir.join(rel);
+        if !full.is_file() {
+            return Err(ProjectResolutionError {
+                rule: "Manifest",
+                tag: "manifest_error",
+                path: manifest_path_str.clone(),
+                line: *line,
+                message: format!(
+                    "{manifest_path_str}:{line}: native C file '{c_path}' does not exist"
+                ),
+            });
+        }
+        let full_canon = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+        if !full_canon.starts_with(&dir_canon) {
+            return Err(ProjectResolutionError {
+                rule: "Manifest",
+                tag: "manifest_error",
+                path: manifest_path_str.clone(),
+                line: *line,
+                message: format!(
+                    "{manifest_path_str}:{line}: native C file '{c_path}' escapes the package directory"
+                ),
+            });
+        }
+    }
     let src_dir = dir.join("src");
     let src_dir_str = src_dir.to_string_lossy().replace('\\', "/");
     if !src_dir.is_dir() {
@@ -242,7 +294,7 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, ManifestError> {
     tables_by_line.sort_by_key(|(_, tbl)| tbl.line);
 
     for (tbl_name, tbl) in tables_by_line {
-        if tbl_name != "project" && tbl_name != "dependencies" {
+        if tbl_name != "project" && tbl_name != "dependencies" && tbl_name != "native" {
             return Err(ManifestError {
                 line: tbl.line,
                 message: format!("unknown table '[{tbl_name}]' in manifest"),
@@ -277,7 +329,7 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, ManifestError> {
                     }
                     name = Some(s.clone());
                 }
-                TomlValue::InlineTable(_) => {
+                TomlValue::InlineTable(_) | TomlValue::Array(_) => {
                     return Err(ManifestError {
                         line: *line,
                         message: "key 'name' in `[project]` must be a string".to_string(),
@@ -294,7 +346,7 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, ManifestError> {
                     }
                     version = Some(s.clone());
                 }
-                TomlValue::InlineTable(_) => {
+                TomlValue::InlineTable(_) | TomlValue::Array(_) => {
                     return Err(ManifestError {
                         line: *line,
                         message: "key 'version' in `[project]` must be a string".to_string(),
@@ -329,10 +381,92 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, ManifestError> {
         None => Vec::new(),
     };
 
+    let native = match raw_tables.get("native") {
+        Some(table) => parse_native(table)?,
+        None => NativeSection::default(),
+    };
+
     Ok(Manifest {
         project: ProjectSection { name, version },
         dependencies,
+        native,
     })
+}
+
+/// Validates a system library name in `[native].link` (`[A-Za-z0-9_+.-]+`).
+pub(crate) fn validate_link_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'))
+        || name.starts_with('-')
+    {
+        return Err(format!(
+            "invalid link library name '{name}': must match [A-Za-z0-9_+.-]+ and not start with '-'"
+        ));
+    }
+    Ok(())
+}
+
+/// Reads `[native]`, validating `c` (relative paths) and `link` (`[A-Za-z0-9_+.-]+`).
+fn parse_native(table: &RawTable) -> Result<NativeSection, ManifestError> {
+    let mut entries: Vec<(&String, &(usize, TomlValue))> = table.entries.iter().collect();
+    entries.sort_by_key(|(_, (line, _))| *line);
+
+    let mut native = NativeSection::default();
+    for (k, (line, val)) in entries {
+        let line = *line;
+        match k.as_str() {
+            "c" => {
+                let TomlValue::Array(items) = val else {
+                    return Err(ManifestError {
+                        line,
+                        message: "key 'c' in `[native]` must be an array of strings".to_string(),
+                    });
+                };
+                for p in items {
+                    if p.trim().is_empty() {
+                        return Err(ManifestError {
+                            line,
+                            message: "native C file path in `[native].c` cannot be empty".to_string(),
+                        });
+                    }
+                    if Path::new(p).is_absolute() {
+                        return Err(ManifestError {
+                            line,
+                            message: format!(
+                                "native C file path '{p}' in `[native].c` must be relative to the manifest"
+                            ),
+                        });
+                    }
+                    native.c.push((p.clone(), line));
+                }
+            }
+            "link" => {
+                let TomlValue::Array(items) = val else {
+                    return Err(ManifestError {
+                        line,
+                        message: "key 'link' in `[native]` must be an array of strings".to_string(),
+                    });
+                };
+                for lib in items {
+                    if let Err(e) = validate_link_name(lib) {
+                        return Err(ManifestError { line, message: e });
+                    }
+                    native.link.push(lib.clone());
+                }
+            }
+            other => {
+                return Err(ManifestError {
+                    line,
+                    message: format!(
+                        "unknown key '{other}' in `[native]` table (expected 'c' or 'link')"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(native)
 }
 
 /// Reads `[dependencies]`, applying the rules of Decision 11.
@@ -375,7 +509,48 @@ fn parse_dependencies(table: &RawTable) -> Result<Vec<Dependency>, ManifestError
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     pub manifest: Manifest,
+    pub dir: PathBuf,
     pub src_dir: PathBuf,
+}
+
+/// Native C build inputs collected across a project and its dependencies (Phase G.3, §11.7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeBuildInputs {
+    /// C shim source files, deduplicated in dependency order (dependencies first, root last).
+    pub c_files: Vec<PathBuf>,
+    /// System library names passed as `-l<name>`, deduplicated in dependency order.
+    pub link_libs: Vec<String>,
+    /// Include directories passed as `-I <dir>` (e.g. `build/` for `gardel_ffi.h`).
+    pub include_dirs: Vec<PathBuf>,
+    /// Manifest files (`Gardel.toml`) whose modification times trigger a rebuild.
+    pub manifests: Vec<PathBuf>,
+}
+
+/// Collects `[native]` C files, `-l` libraries, and `Gardel.toml` paths from `packages`
+/// (which are already ordered dependencies-first, root-last).
+pub fn collect_native_inputs(packages: &[Package]) -> NativeBuildInputs {
+    let mut out = NativeBuildInputs::default();
+    let mut seen_c: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut seen_lib: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for pkg in packages {
+        let manifest_path = pkg.dir.join("Gardel.toml");
+        if manifest_path.is_file() {
+            out.manifests.push(manifest_path);
+        }
+        for (c_rel, _) in &pkg.manifest.native.c {
+            let full = pkg.dir.join(c_rel);
+            let key = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+            if seen_c.insert(key) {
+                out.c_files.push(full);
+            }
+        }
+        for lib in &pkg.manifest.native.link {
+            if seen_lib.insert(lib.clone()) {
+                out.link_libs.push(lib.clone());
+            }
+        }
+    }
+    out
 }
 
 /// An error about the entry on `line` of the manifest at `manifest_path`.
@@ -461,7 +636,7 @@ impl PackageLoader {
             self.visit(&dep_dir, dep_manifest, dep_src)?;
         }
         self.active.pop();
-        self.done.push(Package { manifest, src_dir });
+        self.done.push(Package { manifest, dir: dir.to_path_buf(), src_dir });
         Ok(())
     }
 }
@@ -512,6 +687,16 @@ pub fn parse_toml_subset(src: &str) -> Result<BTreeMap<String, RawTable>, Manife
         };
 
         let (key, val) = parse_key_value(line, line_num)?;
+        // Arrays exist for `[native]` only: elsewhere the subset stays the one the
+        // `gtoml` package reads, which its test checks text by text.
+        if matches!(val, TomlValue::Array(_)) && table != "native" {
+            return Err(ManifestError {
+                line: line_num,
+                message: format!(
+                    "arrays are supported only in the `[native]` table, not in '[{table}]'"
+                ),
+            });
+        }
 
         let Some(table_map) = tables.get_mut(table) else {
             return Err(ManifestError {
@@ -679,6 +864,16 @@ fn parse_value(val_str: &str, line_num: usize) -> Result<TomlValue, ManifestErro
             });
         }
         Ok(TomlValue::String(s))
+    } else if val_str.starts_with('[') {
+        let (arr, trailing) = parse_string_array(val_str, line_num)?;
+        let trailing = toml_trim(trailing);
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return Err(ManifestError {
+                line: line_num,
+                message: format!("unexpected trailing characters '{trailing}' after array"),
+            });
+        }
+        Ok(TomlValue::Array(arr))
     } else if val_str.starts_with('{') {
         let (tbl, trailing) = parse_inline_table(val_str, line_num)?;
         let trailing = toml_trim(trailing);
@@ -697,7 +892,7 @@ fn parse_value(val_str: &str, line_num: usize) -> Result<TomlValue, ManifestErro
         Err(ManifestError {
             line: line_num,
             message: format!(
-                "unsupported value '{clean}' (only basic strings and inline tables of strings are supported in manifest subset)"
+                "unsupported value '{clean}' (only basic strings, arrays of strings, and inline tables of strings are supported in manifest subset)"
             ),
         })
     }
@@ -834,6 +1029,65 @@ fn parse_string_literal(inner: &str, line_num: usize) -> Result<String, Manifest
     }
 
     Ok(result)
+}
+
+/// Parses a single-line TOML 1.0 array of basic strings `["a", "b"]` (trailing comma allowed).
+fn parse_string_array(
+    src: &str,
+    line_num: usize,
+) -> Result<(Vec<String>, &str), ManifestError> {
+    if !src.starts_with('[') {
+        return Err(ManifestError {
+            line: line_num,
+            message: "expected '[' for array".to_string(),
+        });
+    }
+    let Some(end_idx) = find_unquoted_char(src, ']') else {
+        return Err(ManifestError {
+            line: line_num,
+            message: "unclosed array (missing ']')".to_string(),
+        });
+    };
+
+    let inner = toml_trim(&src[1..end_idx]);
+    let remaining = &src[end_idx + 1..];
+
+    let mut out = Vec::new();
+    if inner.is_empty() {
+        return Ok((out, remaining));
+    }
+
+    let items = split_unquoted(inner, ',');
+    let last_idx = items.len() - 1;
+    for (idx, raw) in items.into_iter().enumerate() {
+        let item = toml_trim(raw);
+        if item.is_empty() {
+            // TOML 1.0 allows a single trailing comma after at least one element.
+            if idx == last_idx && !out.is_empty() {
+                break;
+            }
+            return Err(ManifestError {
+                line: line_num,
+                message: "empty element in array".to_string(),
+            });
+        }
+        if !item.starts_with('"') || item.starts_with("\"\"\"") {
+            return Err(ManifestError {
+                line: line_num,
+                message: format!("array element must be a basic string (found '{item}')"),
+            });
+        }
+        let (val, trailing) = extract_string_literal(item, line_num)?;
+        if !toml_trim(trailing).is_empty() {
+            return Err(ManifestError {
+                line: line_num,
+                message: format!("unexpected trailing content '{trailing}' in array element"),
+            });
+        }
+        out.push(val);
+    }
+
+    Ok((out, remaining))
 }
 
 /// Parses a TOML 1.0 inline table `{ key1 = "val1", key2 = "val2" }`.
@@ -1143,7 +1397,144 @@ mod tests {
                 assert_eq!(map.get("path").expect("path key"), "../foo");
                 assert_eq!(map.get("as").expect("as key"), "FOO");
             }
-            TomlValue::String(_) => panic!("expected inline table"),
+            TomlValue::String(_) | TomlValue::Array(_) => panic!("expected inline table"),
         }
+    }
+
+    #[test]
+    fn test_native_section_valid_and_errors() {
+        let good = r#"
+            [project]
+            name = "gmath"
+            version = "0.1.0"
+
+            [native]
+            c = ["native/libm.c", "native/extra.c",]
+            link = ["m", "c++", "sqlite3_0.1", "foo-bar"]
+        "#;
+        let m = parse_manifest(good).expect("valid [native] should parse");
+        assert_eq!(
+            m.native.c,
+            vec![
+                ("native/libm.c".to_string(), 7),
+                ("native/extra.c".to_string(), 7),
+            ]
+        );
+        assert_eq!(m.native.link, vec!["m", "c++", "sqlite3_0.1", "foo-bar"]);
+
+        // Empty arrays are valid.
+        let empty = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = []\nlink = []\n";
+        let m = parse_manifest(empty).expect("empty [native] arrays should parse");
+        assert!(m.native.c.is_empty());
+        assert!(m.native.link.is_empty());
+
+        // Unknown key in [native].
+        let bad_key = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nrust = [\"x\"]\n";
+        let err = parse_manifest(bad_key).expect_err("unknown key must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("unknown key 'rust'"));
+
+        // Non-array value in [native].
+        let non_arr = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = \"a.c\"\n";
+        let err = parse_manifest(non_arr).expect_err("non-array c must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("must be an array of strings"));
+
+        let non_arr_link = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nlink = \"m\"\n";
+        let err = parse_manifest(non_arr_link).expect_err("non-array link must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("must be an array of strings"));
+
+        // Non-string element in array.
+        let bad_elem = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = [123]\n";
+        let err = parse_manifest(bad_elem).expect_err("non-string array element must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("must be a basic string"));
+
+        // Empty or leading comma in array.
+        let lead_comma = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = [,\"a.c\"]\n";
+        assert!(parse_manifest(lead_comma).is_err());
+
+        // Invalid link name.
+        for bad in ["", "-lm", "foo bar", "a/b", "lib;rm"] {
+            let src = format!(
+                "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nlink = [\"{bad}\"]\n"
+            );
+            let err = parse_manifest(&src).expect_err(&format!("link '{bad}' must fail"));
+            assert_eq!(err.line, 5);
+            assert!(err.message.contains("invalid link library name"));
+        }
+
+        // Empty or absolute c path.
+        let empty_c = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = [\"\"]\n";
+        assert!(parse_manifest(empty_c).is_err());
+        let abs_path = if cfg!(windows) { "C:/shim.c" } else { "/tmp/shim.c" };
+        let abs_c = format!(
+            "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = [\"{abs_path}\"]\n"
+        );
+        let err = parse_manifest(&abs_c).expect_err("absolute c path must fail");
+        assert!(err.message.contains("must be relative"));
+    }
+
+    #[test]
+    fn test_native_c_file_existence_and_dependency_preservation() {
+        let base = std::env::temp_dir().join(format!(
+            "gardel_native_manifest_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let dep_dir = base.join("dep");
+        let app_dir = base.join("app");
+        std::fs::create_dir_all(dep_dir.join("src")).unwrap();
+        std::fs::create_dir_all(dep_dir.join("native")).unwrap();
+        std::fs::create_dir_all(app_dir.join("src")).unwrap();
+
+        // Missing C file fails resolve_manifest_project_dir.
+        std::fs::write(
+            dep_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-dep\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/missing.c\"]\n",
+        )
+        .unwrap();
+        let err = resolve_manifest_project_dir(&dep_dir).expect_err("missing C file must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("native/missing.c"));
+
+        // Existing C file succeeds and is preserved on the dependency's Package.
+        std::fs::write(dep_dir.join("native/shim.c"), "int x(void) { return 0; }\n").unwrap();
+        std::fs::write(
+            dep_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-dep\"\nversion = \"0.1.0\"\n[native]\nc = [\"native/shim.c\"]\nlink = [\"m\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-app\"\nversion = \"0.1.0\"\n[dependencies]\nmy-dep = { path = \"../dep\" }\n",
+        )
+        .unwrap();
+
+        let pkgs = load_packages(&app_dir).expect("packages with native dep should load");
+        assert_eq!(pkgs.len(), 2);
+        assert_eq!(pkgs[0].manifest.project.name, "my-dep");
+        assert_eq!(pkgs[0].manifest.native.c, vec![("native/shim.c".to_string(), 5)]);
+        assert_eq!(pkgs[0].manifest.native.link, vec!["m".to_string()]);
+
+        let native = collect_native_inputs(&pkgs);
+        assert_eq!(native.c_files.len(), 1);
+        assert!(native.c_files[0].ends_with("shim.c"));
+        assert_eq!(native.link_libs, vec!["m".to_string()]);
+        assert_eq!(native.manifests.len(), 2);
+
+        // A `..` path that escapes the package directory must be refused (even if it exists).
+        std::fs::write(base.join("outside.c"), "int y(void) { return 1; }\n").unwrap();
+        std::fs::write(
+            dep_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-dep\"\nversion = \"0.1.0\"\n[native]\nc = [\"../outside.c\"]\n",
+        )
+        .unwrap();
+        let err = load_packages(&app_dir).expect_err("escaping native C path must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("escapes the package directory"), "{}", err.message);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1,0 +1,10 @@
+[project]
+name = "gmath-tests"
+version = "0.1.0"
+
+[dependencies]
+gmath = { path = ".." }
+gtest = { path = "../../gtest" }
+
+[native]
+c = ["native/f64_test.c"]

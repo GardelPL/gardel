@@ -480,7 +480,47 @@ pub(crate) struct TypedC<'a> {
     nontail_self: bool,
     /// Costly `let` groups of the routine being emitted: (marker, in order, forked).
     pending_groups: Vec<(String, String, String)>,
+    /// True once at least one reachable `foreign` routine has been lowered (§11.7).
+    has_foreign: bool,
+    /// Deduplicated `extern` prototypes for reachable C symbols.
+    foreign_protos: Vec<String>,
+    foreign_symbols: HashSet<String>,
     pub(crate) errors: Vec<String>,
+}
+
+/// The C types a foreign routine's parameter of Gardel type `ty` crosses as (§11.7, G-D4).
+fn foreign_c_param_types(ty: &str) -> Result<&'static [&'static str], String> {
+    Ok(match ty {
+        "NAT" | "U64" => &["uint64_t"],
+        "I64" => &["int64_t"],
+        "F64" => &["double"],
+        "BOOL" => &["uint8_t"],
+        "CHAR" => &["uint32_t"],
+        "STRING" | "BYTES" => &["const uint8_t*", "size_t"],
+        _ => return Err(format!("unsupported foreign parameter type `{ty}`")),
+    })
+}
+
+/// The C prototype, without `extern` and `;`, that the shim defining `symbol` must match.
+/// The wrapper's declaration and `build/gardel_ffi.h` both use it (§11.7, N6, N7).
+pub(crate) fn foreign_c_prototype(rd: &RoutineDecl, symbol: &str) -> Result<String, String> {
+    let mut params: Vec<String> = Vec::new();
+    for (_, t) in &rd.params {
+        params.extend(foreign_c_param_types(&cnorm(t))?.iter().map(|s| s.to_string()));
+    }
+    let ret = cnorm(&rd.ret_type);
+    let payload = cnorm(crate::foreign::unwrap_io_type(&ret).unwrap_or(&ret));
+    let c_ret = match crate::foreign::unwrap_result_io_error(&payload).map(cnorm) {
+        Some(ok_ty) => {
+            if ok_ty != "UNIT" {
+                params.push(format!("{}*", TypedC::c_abi_value_type(&ok_ty)?));
+            }
+            "int32_t"
+        }
+        None => TypedC::c_abi_value_type(&payload)?,
+    };
+    let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+    Ok(format!("{c_ret} {symbol}({params})"))
 }
 
 impl<'a> TypedC<'a> {
@@ -527,6 +567,9 @@ impl<'a> TypedC<'a> {
             cost_stack: HashSet::new(),
             nontail_self: false,
             pending_groups: Vec::new(),
+            has_foreign: false,
+            foreign_protos: Vec::new(),
+            foreign_symbols: HashSet::new(),
             errors: Vec::new(),
         }
     }
@@ -555,6 +598,8 @@ impl<'a> TypedC<'a> {
             "STRING" => "GardelString".into(),
             "BYTES" => "GardelBytes".into(),
             "MATH_INT" => return Err("`MATH_INT` is a specification type with no C representation".into()),
+            "IO[EXIT_CODE]" | "IO[UNIT]" => "int64_t".into(),
+            t if t.starts_with("IO[") && t.ends_with(']') => self.ctype(&t[3..t.len() - 1])?,
             t if t.starts_with("IO[") => "int64_t".into(),
             t if cfn_parts(t).is_some() => self.fn_typedef(t)?,
             t if type_head(t) == "TUPLE" => {
@@ -581,7 +626,10 @@ impl<'a> TypedC<'a> {
     /// True when values of `ty` hold counted references.
     fn is_rc(&mut self, ty: &str) -> bool {
         let ty = cnorm(ty);
-        if is_scalar(&ty) || ty.starts_with("IO[") {
+        if let Some(inner) = ty.strip_prefix("IO[").and_then(|s| s.strip_suffix(']')) {
+            return self.is_rc(inner);
+        }
+        if is_scalar(&ty) {
             return false;
         }
         if let Some((a, b)) = Self::tuple_parts(&ty) {
@@ -617,6 +665,11 @@ impl<'a> TypedC<'a> {
 
     fn rc_name(&mut self, ty: &str, which: &str) -> Result<String, String> {
         let ty = cnorm(ty);
+        let ty = ty
+            .strip_prefix("IO[")
+            .and_then(|s| s.strip_suffix(']'))
+            .map(cnorm)
+            .unwrap_or(ty);
         Ok(match ty.as_str() {
             "STRING" => format!("gardel_string_{which}"),
             "BYTES" => format!("gardel_bytes_{which}"),
@@ -1498,6 +1551,9 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
                 md.name, rd.name
             ));
         }
+        if let Some(fd) = &rd.foreign {
+            return self.emit_foreign_fn(req, md, rd, fd);
+        }
         let mut tmap: HashMap<String, String> = md
             .type_params
             .iter()
@@ -1609,6 +1665,250 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
             body = body.replace(&marker, if is_loop { &in_order } else { &par });
         }
         body
+    }
+
+    fn c_abi_value_type(ty: &str) -> Result<&'static str, String> {
+        Ok(match ty {
+            "NAT" | "U64" => "uint64_t",
+            "I64" => "int64_t",
+            "F64" => "double",
+            "BOOL" => "uint8_t",
+            "CHAR" => "uint32_t",
+            "BYTES" => "gardel_bytes",
+            "UNIT" => "void",
+            _ => return Err(format!("unsupported foreign C ABI type `{ty}`")),
+        })
+    }
+
+    fn emit_foreign_fn(
+        &mut self,
+        req: FnReq,
+        md: &ModuleDecl,
+        rd: &RoutineDecl,
+        fd: &ForeignDecl,
+    ) -> Result<(), String> {
+        self.has_foreign = true;
+        let ret = cnorm(&rd.ret_type);
+        let cret = self.ctype(&ret)?;
+        let is_io = crate::foreign::unwrap_io_type(&ret).is_some();
+        let payload_ty = cnorm(crate::foreign::unwrap_io_type(&ret).unwrap_or(&ret));
+        let result_ok_ty = crate::foreign::unwrap_result_io_error(&payload_ty).map(cnorm);
+
+        let mut cx = Ctx {
+            owner: md.name.clone(),
+            self_ty: None,
+            tmap: HashMap::new(),
+            locals: Vec::new(),
+            used: HashSet::new(),
+            tail: false,
+            tail_site: false,
+            tail_drops: Vec::new(),
+            moves: Vec::new(),
+            moved: Vec::new(),
+            sink_params: Vec::new(),
+            fn_cname: req.cname.clone(),
+            params: Vec::new(),
+            gives: Vec::new(),
+            param_moves: Vec::new(),
+            owns_current: false,
+            steals: Vec::new(),
+        };
+        for reserved in ["Current", "_res", "_raw", "_st", "_out", "_ok"] {
+            cx.used.insert(reserved.into());
+        }
+
+        let mut wrapper_params = Vec::new();
+        let mut c_abi_params: Vec<String> = Vec::new();
+        let mut c_call_args: Vec<String> = Vec::new();
+        for (p, t) in &rd.params {
+            let ty = cnorm(t);
+            let ct = self.ctype(&ty)?;
+            let cn = cx.bind(p, &ty);
+            wrapper_params.push(format!("{ct} {cn}"));
+            cx.params.push((cn.clone(), ty.clone()));
+            match ty.as_str() {
+                "NAT" | "U64" => {
+                    c_abi_params.push("uint64_t".into());
+                    c_call_args.push(cn);
+                }
+                "I64" => {
+                    c_abi_params.push("int64_t".into());
+                    c_call_args.push(cn);
+                }
+                "F64" => {
+                    c_abi_params.push("double".into());
+                    c_call_args.push(cn);
+                }
+                "BOOL" => {
+                    c_abi_params.push("uint8_t".into());
+                    c_call_args.push(format!("(uint8_t)({cn} ? 1 : 0)"));
+                }
+                "CHAR" => {
+                    c_abi_params.push("uint32_t".into());
+                    c_call_args.push(cn);
+                }
+                "STRING" => {
+                    c_abi_params.push("const uint8_t*".into());
+                    c_abi_params.push("size_t".into());
+                    c_call_args.push(format!("(const uint8_t*){cn}.data"));
+                    c_call_args.push(format!("(size_t){cn}.len"));
+                }
+                "BYTES" => {
+                    c_abi_params.push("const uint8_t*".into());
+                    c_abi_params.push("size_t".into());
+                    c_call_args.push(format!("{cn}.data"));
+                    c_call_args.push(format!("(size_t){cn}.len"));
+                }
+                _ => return Err(format!("unsupported foreign parameter type `{ty}`")),
+            }
+        }
+
+        let c_ret_ty: &str = if let Some(ok_ty) = &result_ok_ty {
+            if ok_ty != "UNIT" {
+                let out_ct = Self::c_abi_value_type(ok_ty)?;
+                c_abi_params.push(format!("{out_ct}*"));
+                c_call_args.push("&_out".into());
+            }
+            "int32_t"
+        } else {
+            Self::c_abi_value_type(&payload_ty)?
+        };
+
+        // One definition of the prototype serves this declaration and `build/gardel_ffi.h`,
+        // which the build force-includes, so `gcc` checks the shim's definition against it.
+        let proto = foreign_c_prototype(rd, &fd.symbol)?;
+        debug_assert!(proto.starts_with(c_ret_ty) && c_abi_params.iter().all(|p| proto.contains(p.as_str())));
+        if self.foreign_symbols.insert(fd.symbol.clone()) {
+            self.foreign_protos.push(format!("extern {proto};\n"));
+        }
+
+        let sig = format!(
+            "static {cret} {}({})",
+            req.cname,
+            if wrapper_params.is_empty() {
+                "void".to_string()
+            } else {
+                wrapper_params.join(", ")
+            }
+        );
+        self.protos.push(format!("{sig};\n"));
+
+        let mod_disp = crate::resolve::readable(&md.name);
+        let rname = &rd.name;
+        let call_expr = format!("{}({})", fd.symbol, c_call_args.join(", "));
+        let mut code = String::new();
+
+        if let Some(ok_ty) = &result_ok_ty {
+            let res_ct = self.ctype(&payload_ty)?;
+            self.ctype("IO_ERROR")?;
+            let res_inst = c_instance_name(&payload_ty);
+            if ok_ty == "UNIT" {
+                code.push_str(&format!(
+                    "    int32_t _st = {call_expr};\n\
+                     \x20   {res_ct} _res;\n\
+                     \x20   if (_st == 0) {{\n\
+                     \x20       _res = make_{res_inst}_Ok(0);\n\
+                     \x20   }} else {{\n\
+                     \x20       _res = make_{res_inst}_Error(make_IO_ERROR_OsError((int64_t)_st));\n\
+                     \x20   }}\n"
+                ));
+            } else {
+                let out_ct = Self::c_abi_value_type(ok_ty)?;
+                let mut ok_branch = String::new();
+                match ok_ty.as_str() {
+                    "BOOL" => {
+                        ok_branch.push_str(&format!(
+                            "        if (_out > 1) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.range\"); }}\n\
+                             \x20       _res = make_{res_inst}_Ok(_out != 0);\n"
+                        ));
+                    }
+                    "CHAR" => {
+                        ok_branch.push_str(&format!(
+                            "        if (_out > 0x10FFFFu || (_out >= 0xD800u && _out <= 0xDFFFu)) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.range\"); }}\n\
+                             \x20       _res = make_{res_inst}_Ok(_out);\n"
+                        ));
+                    }
+                    "BYTES" => {
+                        ok_branch.push_str(&format!(
+                            "        GardelBytes _ok = {{ (const uint8_t*)_out.data, (uint64_t)_out.len, _out.owner }};\n\
+                             \x20       _res = make_{res_inst}_Ok(_ok);\n"
+                        ));
+                    }
+                    _ => {
+                        ok_branch.push_str(&format!("        _res = make_{res_inst}_Ok(_out);\n"));
+                    }
+                }
+                code.push_str(&format!(
+                    "    {out_ct} _out;\n\
+                     \x20   int32_t _st = {call_expr};\n\
+                     \x20   {res_ct} _res;\n\
+                     \x20   if (_st == 0) {{\n\
+                     {ok_branch}\
+                     \x20   }} else {{\n\
+                     \x20       _res = make_{res_inst}_Error(make_IO_ERROR_OsError((int64_t)_st));\n\
+                     \x20   }}\n"
+                ));
+            }
+        } else {
+            match payload_ty.as_str() {
+                "UNIT" => {
+                    code.push_str(&format!("    {call_expr};\n    GARDEL_UNIT _res = 0;\n"));
+                }
+                "BOOL" => {
+                    code.push_str(&format!(
+                        "    uint8_t _raw = {call_expr};\n\
+                         \x20   if (_raw > 1) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.range\"); }}\n\
+                         \x20   bool _res = (_raw != 0);\n"
+                    ));
+                }
+                "CHAR" => {
+                    code.push_str(&format!(
+                        "    uint32_t _res = {call_expr};\n\
+                         \x20   if (_res > 0x10FFFFu || (_res >= 0xD800u && _res <= 0xDFFFu)) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.range\"); }}\n"
+                    ));
+                }
+                "BYTES" => {
+                    code.push_str(&format!(
+                        "    gardel_bytes _raw = {call_expr};\n\
+                         \x20   GardelBytes _res = {{ (const uint8_t*)_raw.data, (uint64_t)_raw.len, _raw.owner }};\n"
+                    ));
+                }
+                _ => {
+                    let payload_ct = self.ctype(&payload_ty)?;
+                    code.push_str(&format!("    {payload_ct} _res = {call_expr};\n"));
+                }
+            }
+        }
+
+        // Bind `Result` (unwrapped payload for IO[A]) for runtime `ensure` checks (§11.7).
+        cx.locals.push(Local {
+            name: "Result".to_string(),
+            cname: "_res".to_string(),
+            ty: payload_ty.clone(),
+            soft: false,
+        });
+        for (label, ensure_expr) in &rd.ensures {
+            if rd.trusted.iter().any(|t| t == label) {
+                continue;
+            }
+            let cond = self.lower(&mut cx, ensure_expr, Some("BOOL"), false)?;
+            code.push_str(&format!(
+                "    if (!({})) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.{label}\"); }}\n",
+                cond.code
+            ));
+        }
+
+        if is_io && payload_ty == "UNIT" {
+            code.push_str("    return (int64_t)_res;\n");
+        } else {
+            code.push_str("    return _res;\n");
+        }
+
+        self.bodies.push(format!(
+            "/* {}.{rname} (foreign \"C\" \"{}\") */\n{sig} {{\n{code}}}\n\n",
+            md.name, fd.symbol
+        ));
+        Ok(())
     }
 
     fn param_drops(&mut self, cx: &Ctx) -> Result<String, String> {
@@ -3778,6 +4078,30 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
             ));
         }
         out.push_str(args_rt);
+        if self.has_foreign {
+            out.push_str(
+                "/* Foreign function interface support (§11.7). */\n\
+                 #ifndef GARDEL_FFI_H /* else gardel_ffi.h, included first, declared it */\n\
+                 typedef struct gardel_bytes { uint8_t *data; size_t len; void *owner; } gardel_bytes;\n\
+                 #endif\n\
+                 gardel_bytes gardel_ffi_bytes_new(size_t len) {\n\
+                 \x20   if (len > SIZE_MAX - sizeof(gardel_buf) - 1) gardel_out_of_memory();\n\
+                 \x20   void *owner = NULL;\n\
+                 \x20   char *buf = gardel_buf_alloc(len + 1, &owner);\n\
+                 \x20   buf[len] = '\\0';\n\
+                 \x20   gardel_bytes b = { (uint8_t *)buf, len, owner };\n\
+                 \x20   return b;\n\
+                 }\n\
+                 static void gardel_ffi_violation(const char *what) {\n\
+                 \x20   fprintf(stderr, \"error: foreign contract violated: %s\\n\", what);\n\
+                 \x20   exit(70);\n\
+                 }\n\n",
+            );
+            for s in &self.foreign_protos {
+                out.push_str(s);
+            }
+            out.push('\n');
+        }
         for s in &self.protos {
             out.push_str(s);
         }

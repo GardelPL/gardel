@@ -42,7 +42,7 @@ Gardel trades mutation, inheritance, and ad-hoc loops for mathematical proofs, s
 
 1. **One module, one ADT.** A `module` defines one data type, its operations, and its invariant. `functions` and `program` modules hold free functions and entry points.
 2. **Pure, total, deterministic.** Every routine terminates and nothing mutates. A whole program can run without end only as a `reactive program`, through the runtime's event loop (§11.6); its routines are total too. Evaluation order never changes a result for exact discrete types (`U64`, `I64`, `MATH_INT`, `BOOL`, `CHAR`, and algebraic data types, satisfying strict Church-Rosser bit-for-bit confluence). `F64` operations follow strict IEEE-754 expression-tree semantics without compiler re-association. Command-query separation becomes queries versus transformers that return a new value. `old` and `modifies` are unnecessary.
-3. **Contracts are proofs, not checks.** `require`, `ensure`, `invariant`, `variant`, and `check` are discharged by the verifier and erased. Nothing is evaluated at runtime.
+3. **Contracts are proofs, not checks.** `require`, `ensure`, `invariant`, `variant`, and `check` are discharged by the verifier and erased; nothing is evaluated at runtime for any Gardel code. The one exception is an `ensure` on a foreign routine, with the implicit `range` check of a `CHAR` or `BOOL` result (§11.7): it states a fact about code the verifier cannot see, and is therefore checked where the foreign value enters.
 4. **Invariants are types.** A module's invariant is part of what its type means, so it holds for every value wherever that value travels.
 5. **Selective export is a verification firewall.** Visibility lists control both name access and which facts the solver sees.
 6. **Concepts with laws replace inheritance.** Polymorphism comes from `concept` declarations whose laws are proven, guaranteeing unique, deterministic behavior across generic code.
@@ -407,7 +407,8 @@ A project may declare its identity and boundaries via a `Gardel.toml` file in it
   - Segments separated by `.` cannot be empty, must start with an ASCII lowercase letter (`a`–`z`), and cannot end with `-`.
   - The package name cannot start with `gardel.` or derive the default alias `GARDEL`, which is reserved for the Standard Prelude.
   - The default alias of a package is the uppercase form of its last segment with `-` replaced by `_` (e.g. `acme.http-client` $\longrightarrow$ `HTTP_CLIENT`, `echo-server` $\longrightarrow$ `ECHO_SERVER`).
-- **TOML subset:** Manifest parsing enforces a strict, dependency-free TOML 1.0 subset (tables, quoted and bare keys, basic strings, inline tables of strings, and comments). Constructs outside this subset, duplicate keys, duplicate tables, or bad escape sequences fail statically with 1-based line numbers.
+- **TOML subset:** Manifest parsing enforces a strict, dependency-free TOML 1.0 subset (tables, quoted and bare keys, basic strings, arrays of strings, inline tables of strings, and comments). Constructs outside this subset, duplicate keys, duplicate tables, or bad escape sequences fail statically with 1-based line numbers.
+- **`[native]` table:** Declares native C sources and system libraries linked into the project and its clients (§11.7).
 - **Project layout & CLI invocation:**
   - Standard source code resides in `src/`.
   - Invoking `gardelc --project <DIR>`, `gardelc <DIR>` on a directory containing `Gardel.toml`, or `gardelc` without input operands in such a directory reads the manifest, resolves sources under `src/`, and compiles in project mode. Files outside `src/` are not part of the project, and a project cannot be combined with other input operands.
@@ -462,7 +463,7 @@ A receiver's type is followed through parameters, `let`s, routine results with t
 
 #### 5. Source Formatting (`gardelc fmt`, Task H.18)
 Gardel has one source style, with no options. `gardelc fmt` rewrites a file into it, and `gardelc fmt --check` lists the files that are not in it. The formatter keeps every token and every line break, so a formatted file has the same tokens in the same order and parses to the same tree; it checks this before it writes, and leaves a file that does not lex or parse as it is. It sets:
-- **Indentation**, two spaces a level. A unit's sections (`representation`, `create`, `feature`, `specify`, `invariant`) and its `end` are at column 0; a routine or law at 2; its `require`, `variant`, `trigger`, `do`, `ensure` and `end` at 4, and their contents at 6. The block of an `if`, `match` arm, `fn`, `with IO`, `check` or `assume` is one level deeper than the line that opened it, and its `else` or `end` is at that line's level; an `if` after `=` is one level deeper than its line. Lines inside brackets left open are one level deeper than the line that opened them, two in a routine's header. A line that continues another is one level deeper when that one ended with `=`, `:`, `->`, `<-`, `.` or `not`, or when it starts with a binary operator or `.`; after a line that ends with a binary operator, the next one is at the same level. In `require`, `ensure`, `invariant`, `check` and `assume`, a line that is not a `tag:` is one level deeper than the tags.
+- **Indentation**, two spaces a level. A unit's sections (`representation`, `create`, `feature`, `specify`, `invariant`) and its `end` are at column 0; a routine or law at 2; its `require`, `variant`, `trigger`, `do`, `foreign`, `ensure` and `end` at 4, and their contents at 6. The block of an `if`, `match` arm, `fn`, `with IO`, `check` or `assume` is one level deeper than the line that opened it, and its `else` or `end` is at that line's level; an `if` after `=` is one level deeper than its line. Lines inside brackets left open are one level deeper than the line that opened them, two in a routine's header. A line that continues another is one level deeper when that one ended with `=`, `:`, `->`, `<-`, `.` or `not`, or when it starts with a binary operator or `.`; after a line that ends with a binary operator, the next one is at the same level. In `require`, `ensure`, `invariant`, `check` and `assume`, a line that is not a `tag:` (or `trusted tag:` in `ensure`) is one level deeper than the tags.
 - **Spaces** between tokens on a line: one around binary operators, `->` and `<-`, after `:` and `,`, inside the braces of a record (`{ n = 0 }`) and none inside those of an export list (`{ANY}`), and none around `.`, after `(` and `[`, before `)`, `]`, `,` and `:`, before the `(` of a call or the `[` of type arguments, or after a sign. A quantifier's `.` has a space after it (`forall k: NAT. ...`).
 - **Comments and blank lines.** A comment alone on its line takes the indentation of the code after it. Comments after code, on lines in a row at one level, start in one column, two spaces after the longest code. At most one blank line follows another line, and none starts or ends the file.
 
@@ -1445,11 +1446,11 @@ The foundational doctrine rests on two distinct, complementary mechanisms:
 | **Domain** | Internal program logic, algorithmic contracts, representation invariants. | External boundary inputs, I/O, parsing, network, validation. |
 | **Meaning of Failure** | **Programmer bug.** The calling code broke the agreed contract. | **Expected runtime condition.** The world or input is imperfect. |
 | **Enforcement** | **Static proof (Compile-time).** Discharged by SMT (Boogie/Z3). | **Value propagation (Runtime).** Modeled as algebraic sum types. |
-| **Runtime Overhead** | **Zero.** Contract assertions generate no code in verified binaries. | **Predictable.** Efficient tag-and-payload variant dispatch. |
+| **Runtime Overhead** | **Zero** for Gardel code (foreign `ensure` checks run at the FFI boundary, §11.7). | **Predictable.** Efficient tag-and-payload variant dispatch. |
 | **Failure Recovery** | Not applicable; program does not compile if contracts fail. | Railway-oriented composition via `and_then`, `map`, `unwrap_or`. |
 
 1. **Preconditions (`require`): Bugs Rejected at Compile Time:**
-   Preconditions state the domain of total internal functions (e.g., non-empty stack for `pop`, non-zero divisor for division, valid index for array access). A precondition violation represents an internal software defect. Because `gardelc` mandates that all preconditions be verified statically before compilation, **runtime assertion checks and panic handlers do not exist in Gardel binaries.** If the solver cannot prove that a precondition always holds, the build fails.
+   Preconditions state the domain of total internal functions (e.g., non-empty stack for `pop`, non-zero divisor for division, valid index for array access). A precondition violation represents an internal software defect. Because `gardelc` mandates that all preconditions be verified statically before compilation, **runtime assertion checks and panic handlers do not exist for Gardel code.** A program that declares no foreign routine has none at all. A program that declares one has one check per checkable foreign `ensure` clause (plus range checks on `CHAR` and `BOOL` results) and one abort entry (`gardel_ffi.h`, §11.7): a failed foreign `ensure` is a bug in the shim rather than an expected condition of the outside world, so it stops the program at the boundary before a false value reaches verified code. If the solver cannot prove that a precondition always holds, the build fails.
 2. **Fallible Values (`RESULT[E, A]`): Total Domain Fallibility:**
    Operations that process untrusted external inputs (such as parsing strings, decoding bytes, reading disk or network I/O, or validating user forms) cannot assume preconditions statically. These operations must be total functions returning the prelude sum type `RESULT[E, A]` (or `OPTION[A]` when error diagnostics are unneeded).
 
@@ -2245,7 +2246,7 @@ Gardel removes the special-purpose `fold` and `unfold` syntax of v0.2. Instead, 
 
 Gardel keeps a pure core and moves all input and output to the program boundary through a linear action type `IO[A]`.
 
-1. **Where IO lives.** Only a `program` module and routines typed `IO[A]` may perform effects. Core modules stay pure and verified. A `reactive program` uses no `IO`: it requests effects as commands (§11.6).
+1. **Where IO lives.** Only a `program` module and routines typed `IO[A]` may perform effects. Core modules stay pure and verified. The one exception to declaring `IO[A]` outside a `program` is an effectful foreign routine in a `functions` module (§11.7), which can still be called only from a `program`'s `with IO` or another `IO` routine. A `reactive program` uses no `IO`: it requests effects as commands (§11.6).
 2. **Linear actions and affine consumption.** An `IO[A]` value represents an unexecuted linear action token that must be consumed exactly once along every execution path in a `with IO` sequence. An `IO[...]` value cannot be duplicated, dropped silently in a branch, or captured by a multi-use closure (`fn`). Every branch of a conditional (`if` or `match`) within an IO routine must uniformly consume or return an `IO` action.
 3. **Typing rules for `with IO`.** Sequences within a `with IO` block obey explicit monadic sequencing rules:
    - Binding statement `x <- e`: requires $e : \text{IO}[A]$, and binds $x : A$ in all subsequent statements of the block.
@@ -2295,11 +2296,11 @@ Gardel keeps a pure core and moves all input and output to the program boundary 
    Standard text and binary I/O operations maintain this strict separation:
    - `IO.print(s: STRING): IO[UNIT]`: emits verified text to standard output.
    - `IO.print_line(s: STRING): IO[UNIT]`: emits verified text followed by a newline.
-   - **Command-line arguments.** `main(args: SEQ[STRING])` receives the arguments after the program name, in order. They cross the same boundary as input lines: each must be well-formed UTF-8 (RFC 3629, the `read_line` check), and if one is not, the runtime prints a message to standard error and exits with code 2 before `main` runs. On Windows the arguments are taken from the UTF-16 command line and converted (an unpaired surrogate is invalid). This check is what makes every element of `args` a valid `STRING`, as its type says.
+   - **Command-line arguments.** `main(args: SEQ[STRING])` receives the arguments after the program name, in order. They cross the same boundary as input lines: each must be well-formed UTF-8 (RFC 3629, the `read_line` check), and if one is not, the runtime prints an `error:` message to standard error and exits before `main` runs (§11.8). On Windows the arguments are taken from the UTF-16 command line and converted (an unpaired surrogate is invalid). This check is what makes every element of `args` a valid `STRING`, as its type says.
    - `IO.read_line: IO[RESULT[IO_ERROR, STRING]]`: reads a line from standard input, performing boundary UTF-8 decoding. A line is shorter than $2^{48}$ bytes (a longer one yields `Error(OsError(EOVERFLOW))`; no 64-bit system can hold one anyway); a trailing `\n` or `\r\n` is removed. End of input before any byte yields `Error(EndOfInput)`, a read failure yields `Error(OsError(errno))`, and malformed UTF-8 yields `Error(Decode(e))` with the first `STRING_ERROR` in the check order of `STRING.from_utf8` (§3, Layer 3). Only a well-formed line becomes `Ok(s)`. The verifier models each read as a fresh, unknown value (two reads are never assumed equal) and assumes only that an `Ok` payload satisfies the `STRING` invariant and has `byte_length` $< 2^{48}$; the runtime checks above are what justify that assumption. The length bound is what lets a client prove that combining input with other text cannot overflow (e.g. `"Hello, ".concat(name)`).
    - `IO.now: IO[I64]`: the wall clock, in milliseconds since 1970-01-01 UTC, with no leap seconds, as POSIX counts them. Each read is a fresh value: the verifier assumes only that it is an `I64`, so a time is not known to be after 1970, and two reads are not known to be in order, as the system's clock can be set back.
    - `IO.random(count: NAT): IO[RESULT[IO_ERROR, BYTES]]`: `count` bytes from the system's generator (`BCryptGenRandom` on Windows, `getentropy` on POSIX), for keys and tokens. A `count` above 1024 is `Error(OsError(c))` with the system's code for an invalid argument, as is a generator that fails. Each call is a fresh value, so two results are never assumed equal; the verifier assumes only that an `Ok` payload is a `BYTES` of exactly `count` bytes, which the runtime makes sure of, so a call with a constant `count` above 1024 is known to be an `Error`.
-   - `IO.log(level: LOG_LEVEL, text: STRING): IO[UNIT]`: writes `text` as one line on standard error, after `debug: `, `info: `, `warn: ` or `severe: `, when `level` is at least the one `GARDEL_LOG_LEVEL` names (`info` when it is unset; the names in any case; any other value stops the program with exit status 2 at its first log line). `LOG_LEVEL` is the prelude enumeration `Debug | Info | Warn | Severe`, ordered by declaration (§9). A byte below 0x20, 0x7F and `\` are written as `\xNN` and `\\`, so a text is always one line. Standard output is flushed first, so the line follows what was printed before it.
+   - `IO.log(level: LOG_LEVEL, text: STRING): IO[UNIT]`: writes `text` as one line on standard error, after `debug: `, `info: `, `warn: ` or `severe: `, when `level` is at least the one `GARDEL_LOG_LEVEL` names (`info` when it is unset; the names in any case; any other value stops the program at its first log line, §11.8). `LOG_LEVEL` is the prelude enumeration `Debug | Info | Warn | Severe`, ordered by declaration (§9). A byte below 0x20, 0x7F and `\` are written as `\xNN` and `\\`, so a text is always one line. Standard output is flushed first, so the line follows what was printed before it.
    - `IO.env(name: STRING): IO[OPTION[STRING]]`: the value of the environment variable `name`, or `None` when it is not set, when `name` is empty or holds `=` or a NUL, or when the value is not UTF-8 (on Windows, UTF-16 that is not valid). Each read is a fresh value; the verifier assumes only that a `Some` payload satisfies the `STRING` invariant.
    - `IO.read_file(path: STRING): IO[RESULT[IO_ERROR, BYTES]]`: reads raw binary contents from a file path.
    - `IO.write_file(path: STRING, data: BYTES): IO[RESULT[IO_ERROR, UNIT]]`: writes raw binary data to a file path.
@@ -2496,13 +2497,13 @@ Every ready socket gets one event per pass, and sockets and timers take turns, s
 
 `WriteFile(tag, path, data)` writes `data` to `path`, creating it or replacing it whole, and is answered by one `FileWritten(tag, res)`: the number of bytes written, or the system's error. The bytes go to a new file beside `path`, named after it, the process and a count, which is flushed to the disk and then renamed over `path`, so a crash leaves the old file or the new one, never a part of either; on POSIX the new file takes the mode of the file it replaces, and the directory is synced after the rename. When anything fails, the new file is removed and `path` is as it was. A path that is a directory, in a directory that does not exist, empty or with a NUL fails.
 
-For tests and replay, `GARDEL_EVENTS` replaces the outside world with a script: event names separated by spaces, such as `Tick:1 Key:Up Key:113 Line:hello%20there LineEnd LineFailed:5 Accepted:1 Received:1:hi%20there SendFailed:1:32 ListenFailed:8888:98 Closed:1 Connected:5:2 ConnectFailed:6:111 Shutdown`. `Connected:<tag>:<id>` and `ConnectFailed:<tag>:<code>` give the tag first. `Resized:<width>:<height>` is a size. Files and processes are `FileRead:<tag>:<text>`, `FileReadFailed:<tag>:<code>`, `DirListed:<tag>:<entries>`, `DirListFailed:<tag>:<code>`, `ProcessStarted:<tag>:<id>`, `ProcessFailed:<tag>:<code>`, `ProcessOutput:<id>:<text>`, `ProcessErrorOutput:<id>:<text>`, `ProcessExited:<id>:<code>`, `AttachedEnded:<tag>:<code>`, `AttachFailed:<tag>:<code>`, `FileWritten:<tag>:<count>` and `WriteFailed:<tag>:<code>`, the clock and the generator are `Clock:<tag>:<wall>:<monotonic>`, whose wall time may start with `-`, `RandomBytes:<tag>:<bytes>` and `RandomFailed:<tag>:<code>`, the environment is `EnvRead:<tag>:<value>` and `EnvMissing:<tag>`, where the entries of a listing are each `d` for a directory or `f` for anything else, the name and a `/`, which no name holds, as in `DirListed:1:dsrc/fGardel.toml/`. `Key:<n>` is a `Char` by scalar value, `Key:Ctrl:<letter>` a `Ctrl` chord, `Key:F<n>` a function key, and `Key:Home`, `Key:PageUp`, `Key:Insert` and the like name the other keys; `Shift+`, `Alt+` and `Ctrl+`, in that order, make a `Mod`, as in `Key:Ctrl+Right` or `Key:Alt+120`, and only for a key a terminal can send so. `Pasted:<text>` is a paste, cleaned as one read from the terminal is, and `%XX` in a line or in received data is a byte, so a script can hold a space or malformed input. `LineEnd` is the end of input, and `LineFailed:<code>` a read that failed. Timers, reads, sockets, files, processes, the clock, the generator, the environment and the terminal's size do not run in a script, so it does not depend on the clock, the terminal, the disk or the network; `Listen`, `Connect`, `Send` and `Close` are written to standard error as lines such as `net: Send 1 hi%20there`, `net: Connect 5 127%2E0%2E0%2E1 8080` or, for a `ConnectWithin`, `net: Connect 5 example%2Ecom 80 within 500`, and the file and process commands as `file: ReadFile 2 notes%2Etxt`, `file: WriteFile 4 notes%2Etxt <data>` or `proc: RunProcess 3 gcc %2D%2Dversion in src`, and the clock, the generator and the environment as `host: ReadClock 1`, `host: Random 2 8` and `host: ReadEnv 3 PORT`. An unknown name stops the program with exit status 2. The end of a script is a `Shutdown`, so a scripted run always ends.
+For tests and replay, `GARDEL_EVENTS` replaces the outside world with a script: event names separated by spaces, such as `Tick:1 Key:Up Key:113 Line:hello%20there LineEnd LineFailed:5 Accepted:1 Received:1:hi%20there SendFailed:1:32 ListenFailed:8888:98 Closed:1 Connected:5:2 ConnectFailed:6:111 Shutdown`. `Connected:<tag>:<id>` and `ConnectFailed:<tag>:<code>` give the tag first. `Resized:<width>:<height>` is a size. Files and processes are `FileRead:<tag>:<text>`, `FileReadFailed:<tag>:<code>`, `DirListed:<tag>:<entries>`, `DirListFailed:<tag>:<code>`, `ProcessStarted:<tag>:<id>`, `ProcessFailed:<tag>:<code>`, `ProcessOutput:<id>:<text>`, `ProcessErrorOutput:<id>:<text>`, `ProcessExited:<id>:<code>`, `AttachedEnded:<tag>:<code>`, `AttachFailed:<tag>:<code>`, `FileWritten:<tag>:<count>` and `WriteFailed:<tag>:<code>`, the clock and the generator are `Clock:<tag>:<wall>:<monotonic>`, whose wall time may start with `-`, `RandomBytes:<tag>:<bytes>` and `RandomFailed:<tag>:<code>`, the environment is `EnvRead:<tag>:<value>` and `EnvMissing:<tag>`, where the entries of a listing are each `d` for a directory or `f` for anything else, the name and a `/`, which no name holds, as in `DirListed:1:dsrc/fGardel.toml/`. `Key:<n>` is a `Char` by scalar value, `Key:Ctrl:<letter>` a `Ctrl` chord, `Key:F<n>` a function key, and `Key:Home`, `Key:PageUp`, `Key:Insert` and the like name the other keys; `Shift+`, `Alt+` and `Ctrl+`, in that order, make a `Mod`, as in `Key:Ctrl+Right` or `Key:Alt+120`, and only for a key a terminal can send so. `Pasted:<text>` is a paste, cleaned as one read from the terminal is, and `%XX` in a line or in received data is a byte, so a script can hold a space or malformed input. `LineEnd` is the end of input, and `LineFailed:<code>` a read that failed. Timers, reads, sockets, files, processes, the clock, the generator, the environment and the terminal's size do not run in a script, so it does not depend on the clock, the terminal, the disk or the network; `Listen`, `Connect`, `Send` and `Close` are written to standard error as lines such as `net: Send 1 hi%20there`, `net: Connect 5 127%2E0%2E0%2E1 8080` or, for a `ConnectWithin`, `net: Connect 5 example%2Ecom 80 within 500`, and the file and process commands as `file: ReadFile 2 notes%2Etxt`, `file: WriteFile 4 notes%2Etxt <data>` or `proc: RunProcess 3 gcc %2D%2Dversion in src`, and the clock, the generator and the environment as `host: ReadClock 1`, `host: Random 2 8` and `host: ReadEnv 3 PORT`. An unknown name stops the program as a host refusal (§11.8). The end of a script is a `Shutdown`, so a scripted run always ends.
 
 **Event log and replay.** With `GARDEL_RECORD=<file>` a run writes a log, and with `GARDEL_REPLAY=<file>` the program runs from one. These are environment variables, as `GARDEL_EVENTS` is, because the command line belongs to the program: a flag taken from it would change `args`, and `args` is an input to the run.
 
 A log is text, with one line for each thing that happened, in order: a `gardel-log 1 <PROGRAM>` header, an `arg <text>` line per argument, an `event <token>` line per delivered event, in the script syntax above, a `command <token>` line per command, as `Print:<text>`, `SetTimer:<id>:<millis>`, `ReadLine`, `ReadKey`, `Listen:<port>`, `Send:<id>:<text>`, `Close:<id>`, `Connect:<tag>:<host>:<port>`, `CancelTimer:<id>`, `Write:<text>`, `TerminalSize`, `ReadFile:<tag>:<path>`, `ListDir:<tag>:<path>`, `RunProcess:<tag>:<program>:<dir>` followed by `:<arg>` for each argument, `RunAttached` in the same form, `WriteProcess:<id>:<text>`, `CloseInput:<id>`, `StopProcess:<id>`, `WriteFile:<tag>:<path>:<data>`, `ReadClock:<tag>`, `Random:<tag>:<count>`, `Log:<level>:<text>`, with the level as `debug`, `info`, `warn` or `severe`, `ReadEnv:<tag>:<name>`, or `ConnectWithin:<tag>:<host>:<port>:<millis>`, and finally `exit <code>`. Texts use `%XX`. Each event reaches the file before `step` runs, so a run that dies leaves the event that killed it, and a command is logged before it is performed.
 
-A replay is a scripted run: arguments and events come from the log, and timers, reads, sockets, files and processes do not run, so a replay needs none of the files the run read, writes none, and starts none of its processes. Each command, and the exit code, is compared with the log before it takes effect. The first difference stops the program with exit status 3 and a message giving the log line, what the log says and what the program did. A log that is not for this program, malformed text, arguments on the command line, or `GARDEL_REPLAY` with `GARDEL_RECORD` or `GARDEL_EVENTS` stop it with exit status 2.
+A replay is a scripted run: arguments and events come from the log, and timers, reads, sockets, files and processes do not run, so a replay needs none of the files the run read, writes none, and starts none of its processes. Each command, and the exit code, is compared with the log before it takes effect. The first difference stops the program with a replay-difference exit (§11.8) and a message giving the log line, what the log says and what the program did. A log that is not for this program, malformed text, arguments on the command line, or `GARDEL_REPLAY` with `GARDEL_RECORD` or `GARDEL_EVENTS` stop it as a host refusal (§11.8).
 
 A log with no `exit` line is a run that was cut short, by a kill or a full disk. A last line with no line break is dropped, and the replay checks what is there, gets the `Shutdown` of a script's end, says on standard error that the rest was not checked, and exits with the program's own code. If the log cannot be written, the run continues without one and warns once: a recording does not end a server.
 
@@ -2513,6 +2514,154 @@ A log holds everything the program received and typed-in text, in the clear, and
 Guaranteed, given the proof obligations hold: no crash, out-of-bounds access or overflow in any step; the state invariant after every step; finite handling of each event by Gardel code; every run that receives `Shutdown` ends with the code chosen by `step`; and determinism: the states and commands are a function of `args` and the observed event sequence, which a replay checks for a recorded run.
 
 Not guaranteed, because the verifier does not model the outside world (§11, item 5): that events arrive, that commands succeed or how long they take, the arrival order of concurrent events, liveness, or delivery of `Shutdown` on `SIGKILL` or power loss. `Shutdown` is delivered for SIGINT, SIGTERM and the Windows console control events.
+
+### 11.7 Foreign routines
+
+A Gardel program may call external code over the C ABI through `foreign` routines. This section was specified in Phase G, task G.0: the compiler implements it in G.1 (parser and checks), G.2 (verifier) and G.3 (C backend), and the trust report in G.7. Because the verifier cannot inspect foreign code, the boundary enforces nine requirements:
+
+1. **Pure and effectful are separate kinds.** Only deterministic, total, stateless, thread-safe code may be declared pure; anything with state or side effects must be typed `IO[A]`.
+2. **Contracts are the only facts.** The verifier sees a foreign routine only through its `require` and `ensure`, never a body.
+3. **Foreign `ensure` clauses are checked at run time.** Every compilable `ensure` is checked after each call; any clause the backend cannot compile must be marked `trusted` so trust is visible in the source.
+4. **Trust is reported.** Every foreign symbol and every `trusted` clause in the build (dependencies included) is listed by `gardelc --trust-report [DIR]` (task G.7), so verification has an explicit trust boundary. The report reads the sources and verifies nothing; for each package of the build it gives the `[native]` C files and libraries and each foreign routine's signature, kind (pure or effectful), symbol and place, with its `trusted` clauses. `--json-diagnostics` gives it as one JSON object, and `gardelc doc` puts it on the package's front page.
+5. **Linking is not in the source.** `.gdl` files name only the ABI and symbol; C sources and libraries are declared in `Gardel.toml`.
+6. **Fixed ABI and allocator ownership.** Returned buffers come from Gardel's allocator (`gardel_ffi_bytes_new`); shims never free Gardel memory and never retain borrowed pointers.
+7. **Handles have an explicit lifetime.** Opaque foreign resources (planned in Phase G.6) carry an explicit close and release symbol.
+8. **No unwinding across the boundary.** Panics or exceptions never unwind into C; caller-handled failures return `RESULT`.
+9. **Thread safety.** Pure foreign routines may run concurrently under OpenMP parallel execution.
+
+#### Kinds and placement
+
+The kind of a foreign routine is determined by its return type:
+
+| Kind | Return type | Shim must be | Verifier model (§12) | Callable from |
+| :--- | :--- | :--- | :--- | :--- |
+| Pure | not `IO[...]` | deterministic, total, stateless, thread-safe, keeps no pointer | uninterpreted function; `require` asserted at each call, `ensure` assumed after each call | any executable Gardel code (including `reactive program`) |
+| Effectful | `IO[A]` | may have effects, must return | action returning a fresh value per call (no relation between calls); `ensure` assumed on result | `program` modules and `IO` routines |
+
+Placement rules:
+- A foreign routine may be declared only in a `functions` module, with no type parameters and no `Current` (`E0503`).
+- An effectful (`IO[A]`) foreign routine is the one exception to §11's rule that `IO` appears only in a `program` module: it may be declared in a `functions` module so libraries can expose native effects, while remaining callable only from a `program`'s `with IO` or another `IO` routine. A `reactive program` has no `IO` and cannot call effectful foreign routines.
+- A foreign routine may not have a `do` body, local statements, or a `variant` (`E0502`).
+- A foreign routine may not be called in contracts or ghost code (`require`, `ensure`, `invariant`, `check`, `assume`, a `law`, or a `specify` routine: `E0507`), so no proof rests on a value that no runtime check observed.
+- One C symbol may not be declared with two different signatures anywhere in the build, dependencies included (`E0504`). The symbol name must be a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`) and must not be reserved (`E0508`): a C keyword, `main`, a C library function the runtime uses (such as `malloc`, `free` or `exit`), a name C reserves (starting with `__` or `_` and an uppercase letter), or a name the C backend generates (starting with `gardel_`, `drop_`, `dup_`, `make_`, `string_` or `TAG_`, or containing `__`).
+
+#### Syntax
+
+`foreign "C" "<symbol>"` replaces `do <Block>`. The only supported ABI string is `"C"`. Inside a foreign routine's `ensure` block, a clause that cannot be compiled to a runtime check may be prefixed with `trusted` (`trusted` is forbidden outside a foreign routine's `ensure`, `E0506`).
+
+```eiffel
+functions HASH
+
+feature {ANY}
+
+  fnv1a(data: BYTES): U64
+    foreign "C" "ghash_fnv1a"
+    end
+
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1048576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+    end
+
+end
+```
+
+An effectful foreign routine in a `functions` module:
+
+```eiffel
+functions COUNTER
+
+feature {ANY}
+
+  next: IO[U64]
+    foreign "C" "gcounter_next"
+    end
+
+end
+```
+
+#### Linking (`[native]` in `Gardel.toml`)
+
+Native code is statically linked and declared in `Gardel.toml`:
+
+```toml
+[native]
+c    = ["native/shim.c"]   # C source files relative to the manifest (must exist)
+link = ["m"]               # system libraries passed as -l<name>
+```
+
+Each path in `c` is resolved relative to the manifest directory and must exist. Each name in `link` must match `[A-Za-z0-9_+.-]+`. A dependency's `[native]` entries are linked into every client build, in dependency order.
+
+#### Crossable types and C ABI
+
+Only the types in the table below may appear in a foreign routine's parameters or return type (`E0501`). An effectful routine's result `IO[A]` crosses as `A`, for any `A` the table allows as a result, so `IO[UNIT]`, `IO[U64]` and `IO[RESULT[IO_ERROR, BYTES]]` are all allowed. Other ADTs, `SEQ`, `LIST`, and function types do not cross directly; encode them as `BYTES` and decode them in Gardel through a `RESULT`-returning gateway (§7.2.2).
+
+| Gardel type | C argument | C result |
+| :--- | :--- | :--- |
+| `NAT`, `U64` | `uint64_t` | `uint64_t` |
+| `I64` | `int64_t` | `int64_t` |
+| `F64` | `double` | `double` |
+| `BOOL` | `uint8_t` (`0` or `1`) | `uint8_t` (checked `0` or `1`) |
+| `CHAR` | `uint32_t` | `uint32_t` (checked Unicode scalar value) |
+| `BYTES` | `const uint8_t *ptr, size_t len` (borrowed for the call) | `gardel_bytes` allocated with `gardel_ffi_bytes_new(len)` |
+| `STRING` | `const uint8_t *ptr, size_t len` (UTF-8, borrowed for the call) | not allowed (return `BYTES` and decode with `STRING.from_utf8`) |
+| `RESULT[IO_ERROR, A]` (`A` crossable, not `RESULT`, result only) | — | returns `int32_t` status (`0` = `Ok(a)`, non-zero `s` = `Error(OsError(s))`) and writes `A` through a trailing out-pointer parameter; for `A` = `UNIT` there is no out pointer |
+| `UNIT` | not allowed (a routine with nothing to pass takes no parameter) | `void` |
+
+`BOOL` crosses as `uint8_t`, not C's `bool`: a C `bool` holding anything other than 0 or 1 is undefined behaviour, so the C compiler could remove a check on it. With a `RESULT` result, the out value is read only when the status is `0`; on any other status the shim leaves it unset and allocates nothing for it, and the program neither reads nor frees it.
+
+`gardel_ffi.h` (emitted beside the generated C file in `build/` and printable via `gardelc ffi-header`, both from task G.3) defines `gardel_bytes { uint8_t *data; size_t len; void *owner; }`, `gardel_bytes gardel_ffi_bytes_new(size_t len)` (defined with external linkage in the generated C file on top of Gardel's allocator), and `GARDEL_FFI_OK = 0`. The emitted header also declares the C prototype of every foreign routine of the project, and the build includes it in every C file it compiles, so a shim whose definition does not match its Gardel declaration is refused by the C compiler (`E0401`).
+
+#### Runtime contract checks, value bounds, and shim failures
+
+- **Preconditions (`require`)** are proved statically at call sites as for any Gardel routine; they are never checked at run time.
+- **Value bounds.** Every C value of `uint64_t`, `int64_t`, and `double` is a valid `NAT`/`U64`, `I64`, or `F64`. A `CHAR` result is checked after every call to be a Unicode scalar value ($[0, \text{0xD7FF}] \cup [\text{0xE000}, \text{0x10FFFF}]$), and a `BOOL` result (a `uint8_t`) is checked to be `0` or `1`, under the implicit clause label `range`.
+- **Postconditions (`ensure`).** Every `ensure` clause that the C backend can compile is evaluated immediately after the foreign call, with parameters and `Result` bound. A clause is compilable when it uses no ghost symbols (such as `specify` routines and `model`), no quantifiers, and none of `+`, `-`, `*`, `/`, `%`, `<<`, `>>` or negation (other than of a literal): contract arithmetic is over unbounded numbers, and a 64-bit C evaluation could wrap or trap and so disagree with what the verifier assumes. The wrapping operators `+%`, `-%`, `*%` and the bitwise `&`, `|`, `^` mean the same on both sides and are compilable. A clause that cannot be compiled is a static error (`E0505`) unless marked `trusted`.
+- **Violation handling.** If an implicit `range` check or a compiled `ensure` clause evaluates to `False`, the runtime prints:
+  ```text
+  error: foreign contract violated: <MODULE>.<routine>.<label>
+  ```
+  to standard error and exits with code 70 (§11.8).
+- **Failures inside the shim.** A crash, panic, or abort inside a shim terminates the process. Shims must never unwind across the C ABI; expected domain or OS failures must be returned as `RESULT[IO_ERROR, A]`.
+
+#### Shim obligations
+
+Every C shim linked into a Gardel program must uphold the following obligations (which the compiler cannot verify):
+1. **Pure routines** must be deterministic, total (always return), stateless, and thread-safe under concurrent calls from OpenMP worker threads.
+2. **Effectful routines** must return (never hang indefinitely or longjmp/unwind past the caller).
+3. **Memory ownership:** every `gardel_bytes` returned to Gardel must be allocated solely by `gardel_ffi_bytes_new(len)` on the calling thread (never `malloc`, static buffers, or a shim-spawned thread). A shim must never free Gardel-owned buffers.
+4. **No retained pointers:** borrowed `const uint8_t *` pointers passed for `BYTES` or `STRING` arguments are valid only for the duration of the call and must not be stored past return.
+5. **No unwinding:** no C++ exception or Rust panic may unwind across the C boundary.
+
+#### Foreign routine diagnostics
+
+| Rule | Meaning |
+| :--- | :--- |
+| `E0501: foreign_type_not_crossable` | A parameter or return type of a `foreign` routine is not in the crossable C-ABI type table (e.g. an ADT, `SEQ`, `LIST`, closure, `STRING` result, or `RESULT` with an error type other than `IO_ERROR`) |
+| `E0502: foreign_with_do` | A `foreign` routine also has a `do` body, local statements, or a `variant` |
+| `E0503: foreign_misplaced` | A `foreign` routine is declared outside a `functions` module, has type parameters, or appears in a `reactive program` |
+| `E0504: foreign_symbol_clash` | The same C symbol is declared with two different signatures across the build (dependencies included) |
+| `E0505: foreign_ensure_unchecked` | An `ensure` clause on a `foreign` routine cannot be compiled to a runtime C check and is not marked `trusted` |
+| `E0506: trusted_outside_foreign` | `trusted` appears on a clause outside the `ensure` block of a `foreign` routine |
+| `E0507: foreign_in_contract` | A `foreign` routine is called inside a `require`, `ensure`, `invariant`, `check`, `assume`, `law`, or `specify` routine |
+| `E0508: foreign_symbol_invalid` | A `foreign` symbol is not a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`), is reserved (a C keyword, `main`, a C library function the runtime uses, a name C reserves, or a name the C backend generates, §11.7), or uses an unsupported ABI string |
+
+### 11.8 Runtime exit codes
+
+A compiled Gardel binary exits with the following status codes:
+
+| Code | Meaning | Reference |
+| :--- | :--- | :--- |
+| any | The program's own exit code, from `main` (`IO.exit`) or `Stop(code, ...)` | §3, §11.6 |
+| `1` | The runtime ran out of a resource it cannot do without: memory (`Out of memory`) or an allocator slot for a thread | the C runtime |
+| `2` | The host refused to start or to continue: a command-line argument that is not valid UTF-8, an invalid `GARDEL_LOG_LEVEL`, an unknown name in `GARDEL_EVENTS`, a replay log that is not for this program or is malformed, or incompatible replay/record environment variables | §11, §11.6 |
+| `3` | A reactive replay differed from its recorded log | §11.6 |
+| `70` | A foreign contract (or implicit `range` check on `CHAR`/`BOOL`) was violated (`EX_SOFTWARE`) | §11.7 |
+
+Because a program may return `1`, `2`, `3`, or `70` itself, the exit status alone does not distinguish a runtime exit from a program exit. The line the runtime prints on standard error does: every runtime-initiated exit prints one, saying why. Most start with `error:`; a broken foreign contract always prints `error: foreign contract violated: <MODULE>.<routine>.<label>`.
 
 ---
 
@@ -2538,11 +2687,14 @@ Both `create` and `feature` routines returning an instance of `Current` (or any 
 | Termination | each recursive routine and law proof | `variant` strictly decreases in a well-founded order |
 | Exhaustiveness | each `match` | every omitted case is unreachable in the branch proof context |
 | Reactive shutdown | `step` of each `reactive program` | `e.is_shutdown implies Result.is_stop` (tag `shutdown_must_stop`, §11.6) |
+| Foreign ensure | each `ensure` of a `foreign` routine (§11.7) | checked at run time after each call, or marked `trusted` if not compilable to C |
 | Law | each `satisfies` | every law of the concept holds |
 | `check` | each `check` block | the predicate holds, then joins the active proof context |
 | `assume` | each `assume` block | none; joins the proof context and is listed by `gardelc --audit` |
 
-Static rules introduced in v0.5: `E0104: entry_point_reference` (§4), `E0316: unreachable_match_arm` (§5.1), `E0317: unsatisfied_bound`, `E0318: method_not_in_bound`, `E0320: unsupported_bound` and `E0323: underivable_instance` (§9), `E0319: variant_no_measure` (§7), `E0321: refined_function_type_position` and `E0322: refined_function_escapes` (§8), and the family `"Phase 4 (Reactive Violation)"` with the tags `missing_init`, `missing_step`, `main_in_reactive`, `bad_init_signature`, `bad_step_signature`, `state_type_mismatch`, `entry_point_require`, `io_in_reactive` and `shutdown_must_stop` (§11.6).
+**Foreign routines in the verifier (§11.7).** A pure `foreign` routine is modelled as an uninterpreted Boogie function with no definition axiom and no body-verification procedure, so two calls with equal arguments give equal results. Its `ensure` clauses (both runtime-checked and `trusted`) and the result type's range facts (machine bounds, `CHAR` scalar range, and `BYTES` elements $< 256$) are assumed after each call, at the call site, and never stated as a global axiom. An ordinary routine's body is a witness that its `ensure` can be met; a foreign routine has none, and an axiom made of contradictory clauses would let every module that sees it prove anything, modules that never call it included. Assumed at the call, a contract that cannot be met only makes the code after that call unreachable, which is what the run-time check does to it when it runs; a `trusted` clause that cannot be met is the trust its author declared. Its `require` and `ensure` clauses are still checked for well-definedness, and callers must prove its `require`. An effectful (`IO[A]`) `foreign` routine is modelled as an action that returns a fresh, unknown value on each call—so two calls with equal arguments are never assumed equal—with its `ensure` clauses assumed as postconditions on the result. In those clauses `Result` is the `A`: the value a `x <- r(...)` binds, not the action.
+
+Static rules introduced in v0.5: `E0104: entry_point_reference` (§4), `E0316: unreachable_match_arm` (§5.1), `E0317: unsatisfied_bound`, `E0318: method_not_in_bound`, `E0320: unsupported_bound` and `E0323: underivable_instance` (§9), `E0319: variant_no_measure` (§7), `E0321: refined_function_type_position` and `E0322: refined_function_escapes` (§8), `E0501`–`E0508` (§11.7, enforced from Phase G task G.1), and the family `"Phase 4 (Reactive Violation)"` with the tags `missing_init`, `missing_step`, `main_in_reactive`, `bad_init_signature`, `bad_step_signature`, `state_type_mismatch`, `entry_point_require`, `io_in_reactive` and `shutdown_must_stop` (§11.6).
 
 A solver result that is neither proof nor refutation is an error with its own rule, and its message says that the obligation is unproven: `"Phase 3 Boogie (Verification Resource Limit)"` for an obligation that exhausted the solver limit (§7.3), `"Phase 3 Boogie (Verification Timeout)"` for a procedure that did not finish, and `"Phase 3 Boogie (Verification Incomplete)"` when Boogie gives no clean result. A refutation always carries a counterexample.
 
@@ -3030,9 +3182,11 @@ SpecifySection::= "specify" VisList ( RoutineDecl | LawDecl )+
 
 RoutineDecl   ::= LowerIdent TypeParams? Params? ":" Type
                     RequireBlock? VariantBlock?
-                    "do" Block
+                    RoutineBody
                     EnsureBlock?
                   "end"
+RoutineBody   ::= "do" Block
+                | "foreign" String String
 Signature     ::= LowerIdent Params? ":" Type
 Params        ::= "(" Param ( "," Param )* ")"
 Param         ::= LowerIdent ":" Type
@@ -3044,7 +3198,8 @@ LawDecl       ::= "law" LowerIdent TypeParams? Params?
                   "end"
 
 RequireBlock  ::= "require" TaggedPred+
-EnsureBlock   ::= "ensure" TaggedPred+
+EnsureBlock   ::= "ensure" EnsureClause+
+EnsureClause  ::= "trusted"? LowerIdent ":" Expr
 InvariantBlock::= "invariant" TaggedPred+
 VariantBlock  ::= "variant" Expr ( "," Expr )*
 TriggerBlock  ::= "trigger" Expr ( "," Expr )*

@@ -246,6 +246,16 @@ fn gtoml_agrees_with_gardelc_on_every_manifest() {
     assert!(found.len() >= 20, "{found:?}");
     for path in &found {
         let text = fs::read_to_string(path).expect("manifest read");
+        // `gtoml` reads no arrays yet, and `gardelc` reads them only in `[native]` (G.1, review
+        // correction 9). A manifest with one (`gmath`'s, G.3b) is left out until `gtoml` gains
+        // string arrays.
+        let has_array = parse_toml_subset(&text).is_ok_and(|ts| {
+            ts.values().any(|t| t.entries.values().any(|(_, v)| matches!(v, TomlValue::Array(_))))
+        });
+        if has_array {
+            assert!(text.contains("[native]"), "{}: an array outside `[native]`", path.display());
+            continue;
+        }
         agree(&echo, &path.display().to_string(), &text);
     }
     for (i, text) in TEXTS.iter().enumerate() {
