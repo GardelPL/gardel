@@ -482,6 +482,8 @@ pub(crate) struct TypedC<'a> {
     pending_groups: Vec<(String, String, String)>,
     /// True once at least one reachable `foreign` routine has been lowered (§11.7).
     has_foreign: bool,
+    /// Native services declared in `[native.services]` (Phase G.6b, §11.6).
+    native_services: Vec<(String, String)>,
     /// Deduplicated `extern` prototypes for reachable C symbols.
     foreign_protos: Vec<String>,
     foreign_symbols: HashSet<String>,
@@ -568,6 +570,7 @@ impl<'a> TypedC<'a> {
             nontail_self: false,
             pending_groups: Vec::new(),
             has_foreign: false,
+            native_services: Vec::new(),
             foreign_protos: Vec::new(),
             foreign_symbols: HashSet::new(),
             errors: Vec::new(),
@@ -3870,6 +3873,7 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
         let names = file_types.map(c_instance_name);
         let files_typed = crate::host_files::typed_runtime(&names);
         let files_rt = crate::host_files::HOST_FILES_RUNTIME;
+        let native_rt = crate::host_native::native_runtime(&self.native_services);
         self.needs_clock_random = false;
         self.needs_log_env = false;
         let os_rt = crate::host_files::OS_CLOCK_RANDOM;
@@ -3903,7 +3907,7 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
         let drop_args = self.drop_stmt("SEQ[STRING]", "args")?;
         Ok((
             format!(
-                "{REACTIVE_RUNTIME}\n{os_rt}\n{log_rt}\n{files_rt}\n{files_typed}\
+                "{REACTIVE_RUNTIME}\n{os_rt}\n{log_rt}\n{files_rt}\n{files_typed}\n{native_rt}\
                  static void gardel_run_commands({cmds} p) {{\n    for (; p; p = p->tail) {{\n        {cmd} c = p->head;\n        switch (c->tag) {{\n{run}        default: abort();\n        }}\n    }}\n    gardel_log_flush();\n    /* The program may now wait for days: what it printed must already be out. */\n    fflush(stdout);\n}}\n\n\
                  static {keyt} gardel_key_plain(struct gardel_host_event ev) {{\n    switch (ev.key) {{\n{make_key}        default: abort();\n    }}\n}}\n\n\
                  /* A key with Shift, Alt or Ctrl is that key in a `Mod`. */\n\
@@ -3941,6 +3945,7 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
                  \x20           GARDEL_HOST_PROBE();\n\
                  #endif\n\
                  \x20       }}\n\
+                 \x20       gardel_native_stopping = true;\n\
                  \x20       gardel_run_commands(r->Stop.cmds);\n\
                  \x20       code = (int)r->Stop.code;\n\
                  \x20       gardel_log_exit(code);\n\
@@ -3948,6 +3953,7 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
                  \x20   }}\n\
                  \x20   gardel_net_finish();\n\
                  \x20   gardel_proc_finish();\n\
+                 \x20   gardel_native_finish();\n\
                  \x20   gardel_term_restore();\n\
                  \x20   gardel_host_finished();\n\
                  \x20   return code;\n\
@@ -4078,9 +4084,9 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
             ));
         }
         out.push_str(args_rt);
-        if self.has_foreign {
+        if self.has_foreign || !self.native_services.is_empty() {
             out.push_str(
-                "/* Foreign function interface support (§11.7). */\n\
+                "/* Foreign function interface support (§11.7, §11.6). */\n\
                  #ifndef GARDEL_FFI_H /* else gardel_ffi.h, included first, declared it */\n\
                  typedef struct gardel_bytes { uint8_t *data; size_t len; void *owner; } gardel_bytes;\n\
                  #endif\n\
@@ -4091,14 +4097,26 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
                  \x20   buf[len] = '\\0';\n\
                  \x20   gardel_bytes b = { (uint8_t *)buf, len, owner };\n\
                  \x20   return b;\n\
-                 }\n\
-                 static void gardel_ffi_violation(const char *what) {\n\
-                 \x20   fprintf(stderr, \"error: foreign contract violated: %s\\n\", what);\n\
-                 \x20   exit(70);\n\
-                 }\n\n",
+                 }\n",
             );
+            if self.has_foreign {
+                out.push_str(
+                    "static void gardel_ffi_violation(const char *what) {\n\
+                     \x20   fprintf(stderr, \"error: foreign contract violated: %s\\n\", what);\n\
+                     \x20   exit(70);\n\
+                     }\n",
+                );
+            }
+            out.push('\n');
             for s in &self.foreign_protos {
                 out.push_str(s);
+            }
+            let mut seen_svc_syms = std::collections::BTreeSet::new();
+            for (_, sym) in &self.native_services {
+                if seen_svc_syms.insert(sym.as_str()) {
+                    out.push_str(&crate::foreign::service_c_prototype(sym));
+                    out.push('\n');
+                }
             }
             out.push('\n');
         }
@@ -4125,6 +4143,7 @@ enum gardel_host_kind {
     GARDEL_HOST_DIR_LISTED, GARDEL_HOST_PROC_STARTED, GARDEL_HOST_PROC_FAILED, GARDEL_HOST_PROC_OUT,
     GARDEL_HOST_PROC_ERR, GARDEL_HOST_PROC_EXITED, GARDEL_HOST_ATTACHED_ENDED, GARDEL_HOST_FILE_WRITTEN,
     GARDEL_HOST_PASTED, GARDEL_HOST_CLOCK, GARDEL_HOST_RANDOM, GARDEL_HOST_ENV,
+    GARDEL_HOST_NATIVE_REPLY,
     /* A name lookup a Connect asked for has ended. The loop takes it itself: a program never
        sees it, only the Connected or ConnectFailed it leads to. */
     GARDEL_HOST_RESOLVED
@@ -6703,6 +6722,7 @@ pub(crate) fn host_command_code(variant: &str) -> Option<&'static str> {
         "Random" => Some("gardel_host_random(c->Random.tag, c->Random.count);"),
         "Log" => Some("gardel_host_log((int)c->Log.level->tag, c->Log.text);"),
         "ReadEnv" => Some("gardel_host_read_env(c->ReadEnv.tag, c->ReadEnv.name);"),
+        "Native" => Some("gardel_host_native(c->Native.tag, c->Native.service, c->Native.request);"),
         _ => None,
     }
 }
@@ -6736,6 +6756,7 @@ pub(crate) fn host_command_log(variant: &str) -> Option<&'static str> {
         "Random" => Some("gardel_log_word(\"Random:\"); gardel_log_number(c->Random.tag); gardel_log_word(\":\"); gardel_log_number(c->Random.count);"),
         "Log" => Some("gardel_log_word(\"Log:\"); gardel_log_word(gardel_level_names[c->Log.level->tag]); gardel_log_word(\":\"); gardel_log_text(c->Log.text.data, c->Log.text.len);"),
         "ReadEnv" => Some("gardel_log_word(\"ReadEnv:\"); gardel_log_number(c->ReadEnv.tag); gardel_log_word(\":\"); gardel_log_text(c->ReadEnv.name.data, c->ReadEnv.name.len);"),
+        "Native" => Some("gardel_log_word(\"Native:\"); gardel_log_number(c->Native.tag); gardel_log_word(\":\"); gardel_log_text(c->Native.service.data, c->Native.service.len); gardel_log_word(\":\"); gardel_log_text((const char*)c->Native.request.data, c->Native.request.len);"),
         _ => None,
     }
 }
@@ -6768,6 +6789,7 @@ pub(crate) fn host_event_code(variant: &str) -> Option<&'static str> {
         "Clock" => Some("case GARDEL_HOST_CLOCK: return make_EVENT_Clock(ev.tag, ev.code, ev.id);"),
         "RandomBytes" => Some("case GARDEL_HOST_RANDOM: return make_EVENT_RandomBytes(ev.tag, gardel_file_value(ev));"),
         "EnvRead" => Some("case GARDEL_HOST_ENV: return make_EVENT_EnvRead(ev.tag, gardel_env_value(ev));"),
+        "NativeReply" => Some("case GARDEL_HOST_NATIVE_REPLY: return make_EVENT_NativeReply(ev.tag, gardel_file_value(ev));"),
         _ => None,
     }
 }
@@ -6805,7 +6827,16 @@ pub(crate) fn host_key_code(variant: &str) -> Option<&'static str> {
 /// constructs that could not be lowered (when there are any, the text starts with
 /// `#error`).
 pub fn emit_c11_typed(root: &ModuleDecl, extra: &[&ModuleDecl]) -> (String, Vec<String>) {
+    emit_c11_typed_with_services(root, extra, &[])
+}
+
+pub(crate) fn emit_c11_typed_with_services(
+    root: &ModuleDecl,
+    extra: &[&ModuleDecl],
+    services: &[(String, String)],
+) -> (String, Vec<String>) {
     let mut b = TypedC::new(root, extra);
+    b.native_services = services.to_vec();
     let mut entry = String::new();
     let mut args_rt = String::new();
     if root.kind == ModuleKind::Program {

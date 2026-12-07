@@ -1,0 +1,13 @@
+gardel-log 1 ECHO_SERVER
+command Listen:8888
+event Accepted:1
+event Accepted:2
+event Received:2:Hello%20from%20PowerShell%21%0D%0A
+command Send:2:Hello%20from%20PowerShell%21%0D%0A
+event Closed:2
+event Accepted:3
+event Received:3:Hello%20from%20PowerShell%21%0D%0A
+command Send:3:Hello%20from%20PowerShell%21%0D%0A
+event Closed:3
+event Shutdown
+exit 0

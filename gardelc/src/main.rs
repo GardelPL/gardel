@@ -17,6 +17,7 @@ mod boogie_params;
 mod boogie_reserved;
 mod c11_typed;
 mod host_files;
+mod host_native;
 mod compat;
 mod check_log_cmd;
 mod doc_cmd;
@@ -18350,6 +18351,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("fmt_cmd.rs", include_str!("fmt_cmd.rs")),
     ("foreign.rs", include_str!("foreign.rs")),
     ("host_files.rs", include_str!("host_files.rs")),
+    ("host_native.rs", include_str!("host_native.rs")),
     ("main.rs", include_str!("main.rs")),
     ("manifest.rs", include_str!("manifest.rs")),
     ("mutate_cmd.rs", include_str!("mutate_cmd.rs")),
@@ -24441,6 +24443,9 @@ fn compiler_main() {
         fail_fast,
     };
     let mut checked = with_types_only(no_verify, || check_and_verify_project(&mut units, opts));
+    checked
+        .fatal
+        .extend(foreign::check_foreign_service_clashes(&units, &native_inputs.services));
     if verify_deps && prelude_mode && !bounded_check {
         let cache = ProofCache::open(verifier_id(), false).ok().map(Rc::new);
         let failed = verify_embedded_prelude(cache);
@@ -24831,7 +24836,8 @@ fn compiler_main() {
         // other project modules (and the prelude) available to it.
         let others: Vec<&ModuleDecl> =
             all_modules.iter().filter(|o| o.name != m.name).map(|o| &**o).collect();
-        let (c_code, errs) = emit_c11_typed(m, &others);
+        let (c_code, errs) =
+            c11_typed::emit_c11_typed_with_services(m, &others, &native_inputs.services);
         if m.name == module.name {
             c_backend_errors = errs;
         }
@@ -24848,12 +24854,15 @@ fn compiler_main() {
         }
     }
 
-    // Write `build/gardel_ffi.h` when foreign routines or `[native]` C shims are present (§11.7).
+    // Write `build/gardel_ffi.h` when foreign routines, `[native]` C shims, or `[native.services]` are present (§11.6–§11.7).
     let has_foreign = all_modules
         .iter()
         .any(|m| m.feature_routines.iter().any(|(_, r)| r.foreign.is_some()));
-    if has_foreign || !native_inputs.c_files.is_empty() {
-        let header = foreign::ffi_header(&foreign::project_ffi_prototypes(all_modules.iter().copied()));
+    if has_foreign || !native_inputs.c_files.is_empty() || !native_inputs.services.is_empty() {
+        let header = foreign::ffi_header(&foreign::project_ffi_prototypes(
+            all_modules.iter().copied(),
+            &native_inputs.services,
+        ));
         if let Err(e) = write_if_changed("build/gardel_ffi.h", &header) {
             eprintln!("[ERROR] Failed to write FFI header 'build/gardel_ffi.h': {e}");
             std::process::exit(1);

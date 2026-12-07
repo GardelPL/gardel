@@ -233,6 +233,6 @@ Answered with G.0 (2026-12-02): G-D1 to G-D8, the open questions and N1 to N8 as
 In the order of `ffi_plan.md` §2.3, revised:
 
 1. **G.7 trust report**, before any large shim: every `foreign` symbol and `trusted` clause, with the package; small once G.1 exists. Done 2026-12-05 (§3, G.7).
-2. **G.6b native commands, with a C echo service**, right after G.3: it unblocks foreign effects for reactive programs, which every server in the repository is.
+2. **G.6b native commands, with a C echo service**, right after G.3: it unblocks foreign effects for reactive programs, which every server in the repository is. Detailed in [`native_commands_plan.md`](native_commands_plan.md).
 3. **G.4, G.5 Rust shims**: the MinGW `-gnu` target is the riskiest setup on Windows.
 4. **G.6 SQLite**, then H.17 (rows and migrations) over it; H.15 (TLS) after G.6b.

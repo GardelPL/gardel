@@ -1727,7 +1727,7 @@ When a postcondition mentions ghost concepts (such as `model`, `specify`, or a q
 
 #### What a Package Takes on Trust
 
-`gardelc --trust-report DIR` lists the code the proofs of the package in `DIR`, and of its dependencies, cannot see: the `[native]` C files and libraries, each foreign routine with its kind and C symbol, and each `trusted` clause. It reads the sources and proves nothing, so it is quick to run before depending on a package:
+`gardelc --trust-report DIR` lists the code the proofs of the package in `DIR`, and of its dependencies, cannot see: the `[native]` C files, libraries, and `[native.services]` entries, each foreign routine with its kind and C symbol, and each `trusted` clause. It reads the sources and proves nothing, so it is quick to run before depending on a package:
 
 ```text
 $ gardelc --trust-report gmath
@@ -1738,7 +1738,7 @@ gmath 0.1.0
   MATH.sin(x: F64): F64  pure  "gmath_sin"  src/math.gdl:10
   ...
 
-5 foreign routines (5 pure, 0 effectful), 0 trusted clauses, 1 C file, 0 libraries, in 1 of 1 package.
+5 foreign routines (5 pure, 0 effectful), 0 native services, 0 trusted clauses, 1 C file, 0 libraries, in 1 of 1 package.
 ```
 
 A pure routine is trusted to be a deterministic, total function; an effectful one only to return. Add `--json-diagnostics` for the same report as JSON. `gardelc doc` writes it on the package's front page, and each routine's page shows its `foreign` line and which clauses are `trusted`.
@@ -1777,8 +1777,8 @@ The runtime calls `init`, performs the commands it returns, waits for an event, 
 | Prelude type | Contents |
 | :--- | :--- |
 | `STEP[S]` | `Continue(next, cmds)` or `Stop(code, cmds)` |
-| `COMMAND` | `Print`, `Write`, `TerminalSize`, `SetTimer`, `CancelTimer`, `ReadLine`, `ReadKey`, `Listen`, `Connect`, `Send`, `Close`, `ReadFile`, `ListDir`, `RunProcess`, `WriteProcess`, `CloseInput`, `StopProcess`, `RunAttached`, `WriteFile`, `ReadClock`, `Random`, `Log`, `ReadEnv` |
-| `EVENT` | `Tick`, `Line`, `Key`, `Resized`, `Accepted`, `ListenFailed`, `Connected`, `ConnectFailed`, `Received`, `SendFailed`, `Closed`, `FileRead`, `DirListed`, `ProcessStarted`, `ProcessFailed`, `ProcessOutput`, `ProcessErrorOutput`, `ProcessExited`, `AttachedEnded`, `FileWritten`, `Pasted`, `Clock`, `RandomBytes`, `EnvRead`, `Shutdown` |
+| `COMMAND` | `Print`, `Write`, `TerminalSize`, `SetTimer`, `CancelTimer`, `ReadLine`, `ReadKey`, `Listen`, `Connect`, `ConnectWithin`, `Send`, `Close`, `ReadFile`, `ListDir`, `RunProcess`, `WriteProcess`, `CloseInput`, `StopProcess`, `RunAttached`, `WriteFile`, `ReadClock`, `Random`, `Log`, `ReadEnv`, `Native` |
+| `EVENT` | `Tick`, `Line`, `Key`, `Resized`, `Accepted`, `ListenFailed`, `Connected`, `ConnectFailed`, `Received`, `SendFailed`, `Closed`, `FileRead`, `DirListed`, `ProcessStarted`, `ProcessFailed`, `ProcessOutput`, `ProcessErrorOutput`, `ProcessExited`, `AttachedEnded`, `FileWritten`, `Pasted`, `Clock`, `RandomBytes`, `EnvRead`, `NativeReply`, `Shutdown` |
 | `KEY` | `Char(c)`, arrows, `Enter`, `Escape`, `Backspace`, `Tab`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Insert`, `Function(n)`, `Ctrl(c)`, `Mod(key, shift, alt, ctrl)`, `Other`, `KeysEnded` |
 | `CONN_ID`, `PROC_ID` | Opaque connection and process handles: they can be compared and stored, never forged |
 | `DIR_ENTRY` | An entry of a listing: `name` and `is_dir` |
@@ -1798,6 +1798,7 @@ Rules worth knowing:
 - `Random(tag, count)` answers with `RandomBytes(tag, res)`: `count` bytes from the system's generator, at most 1024, for keys, tokens and ids that must not be guessed. The bytes are written to a recording, since a replay needs them, so **a recording of a program that makes secrets is itself a secret**: keep it as you keep the keys. An `Ok` holds `count` bytes, but the event does not say what you asked for, so check the length where you take them in (`if bs.length = 16 then ...`).
 - `Log(level, text)` writes one line on standard error, as `IO.log` does (above), at once and in order with what the step printed before it. It is logged and compared on a replay like `Print`, so a replay writes the same lines.
 - `ReadEnv(tag, name)` answers with `EnvRead(tag, value)`, the variable's value as an `OPTION[STRING]`, in the next step. A server reads its port this way, in `init`, and listens once the answer comes: see `examples/todo_api`.
+- `Native(tag, service, request)` calls an in-process C service declared under `[native.services]` in `Gardel.toml` (`echo = "gecho_service"`) and answers with `NativeReply(tag, res)`. Each service maps to its own C symbol and runs on its own helper thread in FIFO order, never blocking timers or sockets, and replies are untrusted `BYTES` decoded through a `RESULT`-returning gateway. On a non-zero status, a service must leave `*reply` unset without calling `gardel_ffi_bytes_new`, and should avoid status codes `2` (unknown service) and `125` (stopping) if callers distinguish host errors from service errors. A scripted run or replay reads `NativeReply`/`NativeFailed` from the script or log without calling the service.
 - `RunProcess(tag, program, args, dir)` starts a program, with no shell: each argument reaches it as you wrote it. It answers with `ProcessStarted(tag, proc)` or `ProcessFailed(tag, err)`. Then `ProcessOutput(proc, data)` and `ProcessErrorOutput(proc, data)` bring what it writes, and `ProcessExited(proc, code)` comes last. `WriteProcess(proc, data)` and `CloseInput(proc)` feed its input, and `StopProcess(proc)` kills it and whatever it started.
 - `RunAttached(tag, program, args, dir)` gives a program the terminal, say an editor or another full-screen program, and answers with `AttachedEnded(tag, res)` when it ends. Your keys go to it meanwhile. After it, `Resized` comes again, so a screen is drawn anew.
 - `Ctrl(c)` is Ctrl with a letter, given lowercase. Ctrl-H, Ctrl-I, Ctrl-J and Ctrl-M are `Backspace`, `Tab` and `Enter`, and Ctrl-C is always a `Shutdown`, so a program in raw mode can still be stopped and leaves the terminal as it found it.

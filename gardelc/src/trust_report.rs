@@ -34,12 +34,17 @@ pub(crate) struct PackageTrust {
     pub version: String,
     pub c_files: Vec<String>,
     pub link: Vec<String>,
+    /// Native services declared in `[native.services]`: `(service_name, c_symbol, line)`.
+    pub services: Vec<(String, String, usize)>,
     pub routines: Vec<ForeignEntry>,
 }
 
 impl PackageTrust {
     fn is_empty(&self) -> bool {
-        self.c_files.is_empty() && self.link.is_empty() && self.routines.is_empty()
+        self.c_files.is_empty()
+            && self.link.is_empty()
+            && self.services.is_empty()
+            && self.routines.is_empty()
     }
 }
 
@@ -73,6 +78,7 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
             version: p.manifest.project.version.clone(),
             c_files: p.manifest.native.c.iter().map(|(c, _)| c.clone()).collect(),
             link: p.manifest.native.link.clone(),
+            services: p.manifest.native.services.clone(),
             routines,
         });
     }
@@ -120,14 +126,16 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 fn totals(ps: &[PackageTrust]) -> String {
     let routines: Vec<&ForeignEntry> = ps.iter().flat_map(|p| &p.routines).collect();
     let pure = routines.iter().filter(|e| !e.effectful).count();
+    let services: usize = ps.iter().map(|p| p.services.len()).sum();
     let trusted: usize = routines.iter().map(|e| e.trusted.len()).sum();
     let c: usize = ps.iter().map(|p| p.c_files.len()).sum();
     let link: usize = ps.iter().map(|p| p.link.len()).sum();
     let with = ps.iter().filter(|p| !p.is_empty()).count();
     format!(
-        "{} ({pure} pure, {} effectful), {}, {}, {}, in {with} of {}.",
+        "{} ({pure} pure, {} effectful), {}, {}, {}, {}, in {with} of {}.",
         plural(routines.len(), "foreign routine", "foreign routines"),
         routines.len() - pure,
+        plural(services, "native service", "native services"),
         plural(trusted, "trusted clause", "trusted clauses"),
         plural(c, "C file", "C files"),
         plural(link, "library", "libraries"),
@@ -150,6 +158,9 @@ pub(crate) fn text(ps: &[PackageTrust]) -> String {
         }
         if !p.link.is_empty() {
             let _ = writeln!(s, "  libraries: {}", p.link.join(", "));
+        }
+        for (name, sym, line) in &p.services {
+            let _ = writeln!(s, "  service {name}  \"{sym}\"  Gardel.toml:{line}");
         }
         for e in &p.routines {
             let _ = writeln!(
@@ -190,12 +201,20 @@ pub(crate) fn json(ps: &[PackageTrust]) -> String {
                 crate::json_list(trusted)
             )
         });
+        let services = p.services.iter().map(|(name, sym, line)| {
+            format!(
+                "{{\"name\": {}, \"symbol\": {}, \"line\": {line}}}",
+                crate::json_str(name),
+                crate::json_str(sym)
+            )
+        });
         format!(
-            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"foreign\": {}}}",
+            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"foreign\": {}}}",
             crate::json_str(&p.name),
             crate::json_str(&p.version),
             strs(&p.c_files),
             strs(&p.link),
+            crate::json_list(services),
             crate::json_list(routines)
         )
     });
@@ -222,6 +241,9 @@ pub(crate) fn markdown(ps: &[PackageTrust]) -> String {
         if !p.link.is_empty() {
             let libs: Vec<String> = p.link.iter().map(|l| format!("`{l}`")).collect();
             let _ = writeln!(s, "- Libraries: {}", libs.join(", "));
+        }
+        for (name, sym, line) in &p.services {
+            let _ = writeln!(s, "- Native service `{name}`, C symbol `{sym}`, at `Gardel.toml:{line}`");
         }
         for e in &p.routines {
             let _ = writeln!(

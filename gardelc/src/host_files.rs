@@ -1454,6 +1454,13 @@ static bool gardel_log_host_event(struct gardel_host_event* ev) {
         if (ev->ok) gardel_log_text((const char*)ev->data.data, ev->data.len);
         else gardel_log_number((uint64_t)ev->err);
         return true;
+    case GARDEL_HOST_NATIVE_REPLY:
+        gardel_log_word(ev->ok ? "NativeReply:" : "NativeFailed:");
+        gardel_log_number(ev->tag);
+        gardel_log_word(":");
+        if (ev->ok) gardel_log_text((const char*)ev->data.data, ev->data.len);
+        else gardel_log_number((uint64_t)ev->err);
+        return true;
     case GARDEL_HOST_ENV:
         /* EnvRead:<tag>:<bytes>, or EnvMissing:<tag> when the variable is not set. */
         gardel_log_word(ev->ok ? "EnvRead:" : "EnvMissing:");
@@ -1532,6 +1539,7 @@ static bool gardel_script_host(const char* name, size_t n, struct gardel_host_ev
         {"FileWritten:", GARDEL_HOST_FILE_WRITTEN, true}, {"WriteFailed:", GARDEL_HOST_FILE_WRITTEN, false},
         {"RandomBytes:", GARDEL_HOST_RANDOM, true}, {"RandomFailed:", GARDEL_HOST_RANDOM, false},
         {"EnvRead:", GARDEL_HOST_ENV, true},
+        {"NativeReply:", GARDEL_HOST_NATIVE_REPLY, true}, {"NativeFailed:", GARDEL_HOST_NATIVE_REPLY, false},
     };
     /* EnvMissing:<tag> */
     if (n >= 11 && memcmp(name, "EnvMissing:", 11) == 0) {
@@ -1585,7 +1593,8 @@ static bool gardel_script_host(const char* name, size_t n, struct gardel_host_ev
         i++;
         bool text = kinds[k].ok && (kind == GARDEL_HOST_FILE_READ || kind == GARDEL_HOST_DIR_LISTED
                                     || kind == GARDEL_HOST_PROC_OUT || kind == GARDEL_HOST_PROC_ERR
-                                    || kind == GARDEL_HOST_RANDOM || kind == GARDEL_HOST_ENV);
+                                    || kind == GARDEL_HOST_RANDOM || kind == GARDEL_HOST_ENV
+                                    || kind == GARDEL_HOST_NATIVE_REPLY);
         if (text) {
             size_t len;
             char* t = gardel_script_text(name, n, i, &len);

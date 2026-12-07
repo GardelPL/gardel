@@ -26,13 +26,15 @@ pub struct Manifest {
     pub native: NativeSection,
 }
 
-/// The optional `[native]` table in `Gardel.toml` (Phase G, §11.7).
+/// The optional `[native]` and `[native.services]` tables in `Gardel.toml` (Phase G, §11.6–§11.7).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NativeSection {
     /// C source files relative to the manifest directory, with 1-based line numbers.
     pub c: Vec<(String, usize)>,
     /// System libraries passed as `-l<name>`.
     pub link: Vec<String>,
+    /// Native services declared in `[native.services]`: `(service_name, c_symbol, line)`.
+    pub services: Vec<(String, String, usize)>,
 }
 
 /// One entry of `[dependencies]`: `"acme.json" = { path = "../json", as = "J" }`.
@@ -294,7 +296,11 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, ManifestError> {
     tables_by_line.sort_by_key(|(_, tbl)| tbl.line);
 
     for (tbl_name, tbl) in tables_by_line {
-        if tbl_name != "project" && tbl_name != "dependencies" && tbl_name != "native" {
+        if tbl_name != "project"
+            && tbl_name != "dependencies"
+            && tbl_name != "native"
+            && tbl_name != "native.services"
+        {
             return Err(ManifestError {
                 line: tbl.line,
                 message: format!("unknown table '[{tbl_name}]' in manifest"),
@@ -381,16 +387,133 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, ManifestError> {
         None => Vec::new(),
     };
 
-    let native = match raw_tables.get("native") {
+    let mut native = match raw_tables.get("native") {
         Some(table) => parse_native(table)?,
         None => NativeSection::default(),
     };
+    if let Some(table) = raw_tables.get("native.services") {
+        native.services = parse_native_services(table)?;
+    }
 
     Ok(Manifest {
         project: ProjectSection { name, version },
         dependencies,
         native,
     })
+}
+
+/// C keywords (C11 and C23), names the generated program defines, and C standard
+/// library functions the runtime links, which a shim or native service may not redefine.
+const RESERVED_C_NAMES: &[&str] = &[
+    // C keywords
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double",
+    "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long",
+    "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct",
+    "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool",
+    "true", "false", "nullptr", "alignas", "alignof", "constexpr", "static_assert",
+    "thread_local", "typeof", "typeof_unqual",
+    // the entry point
+    "main",
+    // C standard library functions the runtime uses
+    "abort", "atexit", "calloc", "exit", "fclose", "fflush", "fopen", "fprintf",
+    "fputs", "fread", "free", "fwrite", "getenv", "malloc", "memcmp", "memcpy",
+    "memmove", "memset", "printf", "putchar", "puts", "qsort", "realloc", "snprintf",
+    "sprintf", "strcmp", "strlen", "strncmp",
+];
+
+/// Why `sym` is reserved, if it is.
+#[allow(dead_code, reason = "used by foreign.rs; manifest.rs is included standalone by tests/gtoml.rs")]
+pub(crate) fn reserved_c_name(sym: &str) -> Option<&'static str> {
+    if RESERVED_C_NAMES.contains(&sym) {
+        return Some("is a C keyword, `main`, or a C library function the runtime uses");
+    }
+    if ["drop_", "dup_", "make_", "string_", "TAG_"]
+        .iter()
+        .any(|p| sym.starts_with(p))
+        || sym.contains("__")
+    {
+        return Some(
+            "starts with `drop_`, `dup_`, `make_`, `string_` or `TAG_`, or contains `__`, which the C backend uses for the names it generates",
+        );
+    }
+    let b = sym.as_bytes();
+    if b.len() >= 2 && b[0] == b'_' && (b[1] == b'_' || b[1].is_ascii_uppercase()) {
+        return Some("starts with `__` or `_` and an uppercase letter, which C reserves");
+    }
+    None
+}
+
+/// Whether `sym` is a valid, non-reserved C identifier (`E0508` / `[native.services]`).
+pub(crate) fn is_valid_c_symbol(sym: &str) -> bool {
+    let mut chars = sym.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !sym.starts_with("gardel_") && reserved_c_name(sym).is_none()
+}
+
+/// Validates a native service name in `[native.services]` (`[A-Za-z_][A-Za-z0-9_-]*`).
+pub(crate) fn validate_service_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return Err("native service name in `[native.services]` cannot be empty".to_string());
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(format!(
+            "invalid native service name '{name}' in `[native.services]`: must match [A-Za-z_][A-Za-z0-9_-]*"
+        ));
+    }
+    Ok(())
+}
+
+/// Reads `[native.services]`, validating each service name and its C symbol.
+fn parse_native_services(table: &RawTable) -> Result<Vec<(String, String, usize)>, ManifestError> {
+    let mut entries: Vec<(&String, &(usize, TomlValue))> = table.entries.iter().collect();
+    entries.sort_by_key(|(_, (line, _))| *line);
+
+    let mut out = Vec::new();
+    let mut seen_syms: BTreeMap<String, String> = BTreeMap::new();
+    for (service_name, (line, val)) in entries {
+        let line = *line;
+        if let Err(message) = validate_service_name(service_name) {
+            return Err(ManifestError { line, message });
+        }
+        let TomlValue::String(sym) = val else {
+            return Err(ManifestError {
+                line,
+                message: format!(
+                    "native service '{service_name}' in `[native.services]` must map to a C symbol string"
+                ),
+            });
+        };
+        if !is_valid_c_symbol(sym) {
+            return Err(ManifestError {
+                line,
+                message: format!(
+                    "native service '{service_name}' in `[native.services]` has invalid or reserved C symbol '{sym}'"
+                ),
+            });
+        }
+        if let Some(prev_svc) = seen_syms.get(sym) {
+            return Err(ManifestError {
+                line,
+                message: format!(
+                    "C symbol '{sym}' is mapped by both native service '{prev_svc}' and '{service_name}' in `[native.services]`: each service must have a distinct C symbol so it runs on one thread"
+                ),
+            });
+        }
+        seen_syms.insert(sym.clone(), service_name.clone());
+        out.push((service_name.clone(), sym.clone(), line));
+    }
+    Ok(out)
 }
 
 /// Validates a system library name in `[native].link` (`[A-Za-z0-9_+.-]+`).
@@ -524,10 +647,12 @@ pub struct NativeBuildInputs {
     pub include_dirs: Vec<PathBuf>,
     /// Manifest files (`Gardel.toml`) whose modification times trigger a rebuild.
     pub manifests: Vec<PathBuf>,
+    /// Declared native services `(service_name, c_symbol)` in dependency order.
+    pub services: Vec<(String, String)>,
 }
 
-/// Collects `[native]` C files, `-l` libraries, and `Gardel.toml` paths from `packages`
-/// (which are already ordered dependencies-first, root-last).
+/// Collects `[native]` C files, `-l` libraries, `Gardel.toml` paths, and `[native.services]`
+/// from `packages` (which are already ordered dependencies-first, root-last).
 pub fn collect_native_inputs(packages: &[Package]) -> NativeBuildInputs {
     let mut out = NativeBuildInputs::default();
     let mut seen_c: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
@@ -548,6 +673,9 @@ pub fn collect_native_inputs(packages: &[Package]) -> NativeBuildInputs {
             if seen_lib.insert(lib.clone()) {
                 out.link_libs.push(lib.clone());
             }
+        }
+        for (svc, sym, _) in &pkg.manifest.native.services {
+            out.services.push((svc.clone(), sym.clone()));
         }
     }
     out
@@ -575,6 +703,43 @@ pub fn load_packages(root: &Path) -> Result<Vec<Package>, ProjectResolutionError
     let mut loader = PackageLoader { seen: BTreeMap::new(), active: Vec::new(), done: Vec::new() };
     let (manifest, src_dir) = resolve_manifest_project_dir(root)?;
     loader.visit(root, manifest, src_dir)?;
+    // Reject duplicate native service names or C symbols across packages (Phase G.6b).
+    let mut seen_services: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_service_syms: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for pkg in &loader.done {
+        let manifest_path = pkg
+            .dir
+            .join("Gardel.toml")
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (svc, sym, line) in &pkg.manifest.native.services {
+            if let Some(prev_pkg) = seen_services.get(svc) {
+                return Err(dependency_error(
+                    &manifest_path,
+                    *line,
+                    format!(
+                        "native service '{svc}' is declared by both package '{prev_pkg}' and package '{}'",
+                        pkg.manifest.project.name
+                    ),
+                ));
+            }
+            if let Some((prev_pkg, prev_svc)) = seen_service_syms.get(sym) {
+                return Err(dependency_error(
+                    &manifest_path,
+                    *line,
+                    format!(
+                        "C symbol '{sym}' is mapped by both native service '{prev_svc}' (in package '{prev_pkg}') and '{svc}' (in package '{}'): each service must have a distinct C symbol so it runs on one thread",
+                        pkg.manifest.project.name
+                    ),
+                ));
+            }
+            seen_services.insert(svc.clone(), pkg.manifest.project.name.clone());
+            seen_service_syms.insert(
+                sym.clone(),
+                (pkg.manifest.project.name.clone(), svc.clone()),
+            );
+        }
+    }
     Ok(loader.done)
 }
 
@@ -788,6 +953,9 @@ fn parse_table_header(line: &str, line_num: usize) -> Result<String, ManifestErr
         });
     }
 
+    if raw_name == "native.services" {
+        return Ok("native.services".to_string());
+    }
     parse_key(raw_name, line_num)
 }
 
@@ -1535,6 +1703,86 @@ mod tests {
         assert_eq!(err.line, 5);
         assert!(err.message.contains("escapes the package directory"), "{}", err.message);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn native_services_section_parses_and_validates() {
+        let good = r#"
+            [project]
+            name = "svc-app"
+            version = "0.1.0"
+
+            [native]
+            c = ["native/echo.c"]
+
+            [native.services]
+            echo = "gecho_service"
+            slow_echo = "gslow_service"
+        "#;
+        let m = parse_manifest(good).expect("valid [native.services] should parse");
+        assert_eq!(
+            m.native.services,
+            vec![
+                ("echo".to_string(), "gecho_service".to_string(), 10),
+                ("slow_echo".to_string(), "gslow_service".to_string(), 11),
+            ]
+        );
+
+        // Invalid service name (colon breaks log format).
+        let bad_name = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native.services]\n\"a:b\" = \"sym\"\n";
+        let err = parse_manifest(bad_name).expect_err("service name with colon must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("invalid native service name"), "{}", err.message);
+
+        // Reserved C symbol.
+        let bad_sym = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native.services]\necho = \"gardel_echo\"\n";
+        let err = parse_manifest(bad_sym).expect_err("reserved symbol must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("invalid or reserved C symbol"), "{}", err.message);
+
+        // Non-string value (inline table).
+        let non_str = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native.services]\necho = { a = \"sym\" }\n";
+        let err = parse_manifest(non_str).expect_err("non-string service value must fail");
+        assert_eq!(err.line, 5);
+        assert!(err.message.contains("must map to a C symbol string"), "{}", err.message);
+
+        // Duplicate C symbol mapped by two services in one manifest must fail.
+        let dup_sym = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native.services]\na = \"same_sym\"\nb = \"same_sym\"\n";
+        let err = parse_manifest(dup_sym).expect_err("duplicate C symbol in [native.services] must fail");
+        assert_eq!(err.line, 6);
+        assert!(err.message.contains("same_sym"), "{}", err.message);
+
+        // Duplicate service name or C symbol across dependency and root package is rejected by load_packages.
+        let base = std::env::temp_dir().join(format!(
+            "gardel_native_services_dup_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let dep_dir = base.join("dep");
+        let app_dir = base.join("app");
+        std::fs::create_dir_all(dep_dir.join("src")).unwrap();
+        std::fs::create_dir_all(app_dir.join("src")).unwrap();
+        std::fs::write(
+            dep_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-dep\"\nversion = \"0.1.0\"\n[native.services]\necho = \"dep_echo\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-app\"\nversion = \"0.1.0\"\n[dependencies]\n\"my-dep\" = { path = \"../dep\", as = \"D\" }\n[native.services]\necho = \"app_echo\"\n",
+        )
+        .unwrap();
+        let err = load_packages(&app_dir).expect_err("duplicate service name across packages must fail");
+        assert!(err.message.contains("my-dep") && err.message.contains("my-app"), "{}", err.message);
+
+        std::fs::write(
+            app_dir.join("Gardel.toml"),
+            "[project]\nname = \"my-app\"\nversion = \"0.1.0\"\n[dependencies]\n\"my-dep\" = { path = \"../dep\", as = \"D\" }\n[native.services]\nother = \"dep_echo\"\n",
+        )
+        .unwrap();
+        let err = load_packages(&app_dir).expect_err("duplicate C symbol across packages must fail");
+        assert!(err.message.contains("dep_echo") && err.message.contains("my-dep"), "{}", err.message);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0 complete (2026-12-02; spec §11.7, §11.8, §12, §15 and guide updated). How Gardel calls code written in other languages, and how other languages will later call Gardel. Core implementation steps G.0 to G.3b are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), which also records G.7 (complete 2026-12-05, but for native services, which come with G.6b).
+Status: G.0–G.3b and G.7 complete; G.6b core (native commands with C services and trust report) complete on Windows (2026-12-06; Linux/ASan pending). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), and G.6b core in [`native_commands_plan.md`](native_commands_plan.md).
 
 ---
 
@@ -237,7 +237,7 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - [x] Spec §11.7 "Foreign routines": §1.4 requirements, G-D1 to G-D6, N1–N8, the type table, the shim obligations and error codes `E0501`–`E0508`.
 - [x] Amend Principle 3 (§2) and §7.2.1 for run-time checks of foreign `ensure` clauses, add the row to §12's obligations table, and document foreign verification semantics in §12 and grammar in §15.
 - [x] One table of runtime exit codes (§11.8, G-D8), referred to from §11 and §11.6.
-- [ ] §11.6: `Native` and `NativeReply`, their rules (§1.6), and their scripted and log forms (deferred to G.6b).
+- [x] §11.6: `Native` and `NativeReply`, their rules (§1.6), and their scripted and log forms (completed in G.6b, 2026-12-06).
 - [x] Guide section "Calling C: Foreign Routines" with pure and effectful C shims, `trusted`, exit 70, and "if in doubt, make it `IO`" (Rust shim example waits for G.4/G.5).
 - Acceptance: spec, guide, and both plans agree.
 
@@ -293,20 +293,21 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the example verifies 0/0 and runs on both platforms. AddressSanitizer clean on Linux with the shim built in debug mode.
 
 #### G.6b Native commands: SQLite for reactive programs (§1.6, G-D7)
-- [ ] Prelude: `Native(tag, service, request)` in `COMMAND` and `NativeReply(tag, res)` in `EVENT`, each at the end. Check for name clashes with existing programs, as F.7 did.
-- [ ] `[native.services]` in `Gardel.toml`. `gardelc` emits a table of service names and symbols into the program's C file, with an `extern` prototype for each.
-- [ ] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.
-- [ ] `gardel_ffi_bytes_new` is safe on a helper thread, with a test that allocates on the helper and frees on the main thread.
-- [ ] Scripted and log forms, as every new command needs (Phase D decision 3): events `NativeReply:<tag>:<text>` and `NativeFailed:<tag>:<code>`; command `Native:<tag>:<service>:<text>` in the log, and `native: <tag> <service> <text>` on standard error in a script. A replay calls no service.
+Core machinery and C echo service detailed in [`native_commands_plan.md`](native_commands_plan.md) (complete on Windows 2026-12-06; Linux/ASan pending; SQLite and `todo_api` wiring wait on G.4–G.6):
+- [x] Prelude: `Native(tag, service, request)` in `COMMAND` and `NativeReply(tag, res)` in `EVENT`, each at the end. Checked for name clashes (none).
+- [x] `[native.services]` in `Gardel.toml`. `gardelc` emits a table of service names and symbols into the program's C file, with an `extern` prototype for each (checked via `-include build/gardel_ffi.h`), and rejects duplicate service names or C symbols.
+- [x] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.
+- [x] `gardel_ffi_bytes_new` is safe on a helper thread, with a test that allocates on the helper and frees on the main thread.
+- [x] Scripted and log forms, as every new command needs (Phase D decision 3): events `NativeReply:<tag>:<text>` and `NativeFailed:<tag>:<code>`; command `Native:<tag>:<service>:<text>` in the log, and `native: <tag> <service> <text>` on standard error in a script. A replay calls no service.
 - [ ] `native/sqlite` gains `gsqlite_service`, over the same `rusqlite` code as G.6. Requests and replies are JSON: `open`, `exec`, `query` and `close`, with the database named by a number the service gives out.
 - [ ] A Gardel package `gsqlite_reactive` (or a module of the G.6 package): one routine per request that builds the `Native` command, and a gateway that decodes a reply into rows, returning `RESULT`.
 - [ ] `examples/todo_api` keeps its todos in SQLite, through an `on_await` route (F.8): the request waits under its tag, and `wake` answers it on `NativeReply`.
 - [ ] Tests:
-  - a C service that echoes its request, so CI needs `gcc` alone;
-  - a service that sleeps 2 seconds while a timer ticks every 100 ms: no tick is late;
-  - two requests to one service are answered in the order sent;
-  - an undeclared service and a non-zero status each give an `Error`;
-  - a recorded session of `todo_api` replays with the database file deleted.
+  - [x] a C service that echoes its request, so CI needs `gcc` alone;
+  - [x] a service that sleeps while a timer ticks: no tick is late;
+  - [x] requests to one service are answered in the order sent;
+  - [x] an undeclared service and a non-zero status each give an `Error`;
+  - [ ] a recorded session of `todo_api` replays with the database file deleted (covered for the C echo service; `todo_api` waits on G.6).
 - Acceptance: `todo_api` verifies 0/0 under `--strict`, keeps its todos across a restart, and its recorded session replays exactly with no database. The proven invariants of `TODO_STORE` are unchanged.
 
 #### G.7 Trust report and packages

@@ -244,61 +244,12 @@ pub(crate) fn is_crossable_result_type(ty: &str) -> bool {
 
 /// Whether `sym` is a valid, non-reserved C identifier for `foreign "C"` (`E0508`).
 pub(crate) fn is_valid_c_symbol(sym: &str) -> bool {
-    let mut chars = sym.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return false;
-    }
-    !sym.starts_with("gardel_") && reserved_c_name(sym).is_none()
+    crate::manifest::is_valid_c_symbol(sym)
 }
-
-/// C keywords (C11 and C23), names the generated program defines, and C standard
-/// library functions the runtime links, which a shim may not redefine. A symbol
-/// that is a valid identifier but one of these would verify and then fail at `gcc`.
-const RESERVED_C_NAMES: &[&str] = &[
-    // C keywords
-    "auto", "break", "case", "char", "const", "continue", "default", "do", "double",
-    "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long",
-    "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct",
-    "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool",
-    "true", "false", "nullptr", "alignas", "alignof", "constexpr", "static_assert",
-    "thread_local", "typeof", "typeof_unqual",
-    // the entry point
-    "main",
-    // C standard library functions the runtime uses
-    "abort", "atexit", "calloc", "exit", "fclose", "fflush", "fopen", "fprintf",
-    "fputs", "fread", "free", "fwrite", "getenv", "malloc", "memcmp", "memcpy",
-    "memmove", "memset", "printf", "putchar", "puts", "qsort", "realloc", "snprintf",
-    "sprintf", "strcmp", "strlen", "strncmp",
-];
 
 /// Why `sym` is reserved, if it is.
 fn reserved_c_name(sym: &str) -> Option<&'static str> {
-    if RESERVED_C_NAMES.contains(&sym) {
-        return Some("is a C keyword, `main`, or a C library function the runtime uses");
-    }
-    // Prefixes of names the C backend generates (constructors, reference counting,
-    // the string runtime, variant tags) and its `MODULE__routine` scheme.
-    if ["drop_", "dup_", "make_", "string_", "TAG_"]
-        .iter()
-        .any(|p| sym.starts_with(p))
-        || sym.contains("__")
-    {
-        return Some(
-            "starts with `drop_`, `dup_`, `make_`, `string_` or `TAG_`, or contains `__`, which the C backend uses for the names it generates",
-        );
-    }
-    // C reserves identifiers that start with `_` and an uppercase letter or a second `_`.
-    let b = sym.as_bytes();
-    if b.len() >= 2 && b[0] == b'_' && (b[1] == b'_' || b[1].is_ascii_uppercase()) {
-        return Some("starts with `__` or `_` and an uppercase letter, which C reserves");
-    }
-    None
+    crate::manifest::reserved_c_name(sym)
 }
 
 fn canonical_type(ty: &str) -> String {
@@ -414,9 +365,57 @@ pub(crate) fn ffi_header(prototypes: &[String]) -> String {
     s
 }
 
-/// The prototypes of every foreign routine in `modules`, each symbol once, sorted so the
-/// header's text (and its time, through `write_if_changed`) changes only when they do.
-pub(crate) fn project_ffi_prototypes<'m>(modules: impl Iterator<Item = &'m ModuleDecl>) -> Vec<String> {
+/// C prototype for a native service declared in `[native.services]` (Phase G.6b, §11.6).
+pub(crate) fn service_c_prototype(symbol: &str) -> String {
+    format!("extern int32_t {symbol}(const uint8_t *request, size_t len, gardel_bytes *reply);")
+}
+
+/// Checks for `E0504` symbol clashes between `foreign "C"` routines and declared native services.
+pub(crate) fn check_foreign_service_clashes(
+    units: &[SourceUnit],
+    services: &[(String, String)],
+) -> Vec<Diagnostic> {
+    if services.is_empty() {
+        return Vec::new();
+    }
+    let service_by_sym: HashMap<&str, &str> = services
+        .iter()
+        .map(|(svc, sym)| (sym.as_str(), svc.as_str()))
+        .collect();
+    let mut diags = Vec::new();
+    for u in units {
+        for m in &u.ast.modules {
+            for (_, r) in &m.feature_routines {
+                let Some(f) = &r.foreign else {
+                    continue;
+                };
+                if let Some(svc) = service_by_sym.get(f.symbol.as_str()) {
+                    diags.push(make_diag(
+                        "Phase G (Foreign)",
+                        &m.name,
+                        &r.name,
+                        E0504,
+                        format!(
+                            "{E0504}: foreign routine `{}.{}` uses C symbol `{}` which is already declared as native service `{svc}` in `[native.services]`",
+                            m.name, r.name, f.symbol
+                        ),
+                        u,
+                        Some(f.span),
+                    ));
+                }
+            }
+        }
+    }
+    diags
+}
+
+/// The prototypes of every foreign routine in `modules` and every declared native service,
+/// each symbol once, sorted so the header's text (and its time, through `write_if_changed`)
+/// changes only when they do.
+pub(crate) fn project_ffi_prototypes<'m>(
+    modules: impl Iterator<Item = &'m ModuleDecl>,
+    services: &[(String, String)],
+) -> Vec<String> {
     let mut seen = BTreeMap::new();
     for m in modules {
         for (_, r) in m.feature_routines.iter() {
@@ -426,6 +425,10 @@ pub(crate) fn project_ffi_prototypes<'m>(modules: impl Iterator<Item = &'m Modul
                 }
             }
         }
+    }
+    for (_, sym) in services {
+        seen.entry(sym.clone())
+            .or_insert_with(|| service_c_prototype(sym));
     }
     seen.into_values().collect()
 }

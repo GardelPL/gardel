@@ -56,7 +56,7 @@ fn gmath_report_lists_exactly_its_symbols() {
     assert!(text.contains("  MATH.sin(x: F64): F64  pure  \"gmath_sin\"  src/math.gdl:10\n"), "{text}");
     assert!(
         text.contains(
-            "5 foreign routines (5 pure, 0 effectful), 0 trusted clauses, 1 C file, 0 libraries, in 1 of 1 package."
+            "5 foreign routines (5 pure, 0 effectful), 0 native services, 0 trusted clauses, 1 C file, 0 libraries, in 1 of 1 package."
         ),
         "{text}"
     );
@@ -114,7 +114,7 @@ fn a_dependency_and_its_trusted_clause_are_reported() {
     assert!(before.contains("  DEVICE.checksum(b: BYTES): U64  pure  \"dev_checksum\"  src/device.gdl:7\n"), "{before}");
     assert!(before.contains("  DEVICE.tick: IO[U64]  effectful  \"dev_tick\"  src/device.gdl:13\n"), "{before}");
     assert!(!before.contains("trusted small"), "{before}");
-    assert!(before.contains("2 foreign routines (1 pure, 1 effectful), 0 trusted clauses, 1 C file, 1 library, in 1 of 2 packages."), "{before}");
+    assert!(before.contains("2 foreign routines (1 pure, 1 effectful), 0 native services, 0 trusted clauses, 1 C file, 1 library, in 1 of 2 packages."), "{before}");
 
     d.write("dev/src/device.gdl", &DEVICE.replace("      small:", "      trusted small:"));
     let out = gardelc(&d.path.join("app"), &["--trust-report"]);
@@ -129,7 +129,7 @@ fn a_dependency_and_its_trusted_clause_are_reported() {
     assert!(json.starts_with("{\"packages\": [{\"name\": \"dev\", \"version\": \"0.2.0\", \"c\": [\"native/dev.c\"], \"link\": [\"m\"]"), "{json}");
     assert!(json.contains("{\"label\": \"small\", \"clause\": \"(Result < 100)\"}"), "{json}");
     assert!(json.contains("\"symbol\": \"dev_tick\", \"kind\": \"effectful\""), "{json}");
-    assert!(json.contains("{\"name\": \"app\", \"version\": \"1.0.0\", \"c\": [], \"link\": [], \"foreign\": []}"), "{json}");
+    assert!(json.contains("{\"name\": \"app\", \"version\": \"1.0.0\", \"c\": [], \"link\": [], \"services\": [], \"foreign\": []}"), "{json}");
 }
 
 /// `gardelc doc` lists the same on the front page, and a routine's page shows its `foreign`
@@ -158,4 +158,54 @@ fn the_report_refuses_other_flags() {
     let out = gardelc(&root(), &["--trust-report", "gmath", "--strict"]);
     assert_eq!(out.status.code(), Some(2), "{}", all(&out));
     assert!(all(&out).contains("`--strict` does not go with --trust-report"), "{}", all(&out));
+}
+
+/// G.6b: `[native.services]` declared by a package or its dependency appear in the text
+/// report, JSON report, and `gardelc doc` front page.
+#[test]
+fn native_services_are_reported_in_text_json_and_doc() {
+    let d = Dir::new("svc");
+    d.write(
+        "svc-dep/Gardel.toml",
+        "[project]\nname = \"svc-dep\"\nversion = \"0.1.0\"\n\n[native]\nc = [\"native/echo.c\"]\n\n[native.services]\necho = \"gecho_service\"\n",
+    );
+    d.write("svc-dep/native/echo.c", "/* not compiled by the report */\n");
+    d.write(
+        "svc-dep/src/echo_cmd.gdl",
+        "functions ECHO_CMD\n\nfeature {ANY}\n\n  ping(tag: NAT): COMMAND\n    do\n      Native(tag, \"echo\", BYTES.empty)\n    end\n\nend\n",
+    );
+    d.write(
+        "app/Gardel.toml",
+        "[project]\nname = \"app\"\nversion = \"1.0.0\"\n\n[dependencies]\n\"svc-dep\" = { path = \"../svc-dep\" }\n",
+    );
+    d.write(
+        "app/src/app.gdl",
+        "functions APP\n\nfeature {ANY}\n\n  one: NAT\n    do\n      1\n    end\n\nend\n",
+    );
+
+    let out = gardelc(&d.path.join("app"), &["--trust-report"]);
+    assert!(out.status.success(), "{}", all(&out));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("  service echo  \"gecho_service\"  Gardel.toml:9\n"), "{text}");
+    assert!(
+        text.contains("0 foreign routines (0 pure, 0 effectful), 1 native service, 0 trusted clauses, 1 C file, 0 libraries, in 1 of 2 packages."),
+        "{text}"
+    );
+
+    let out = gardelc(&d.path.join("app"), &["--trust-report", "--json-diagnostics"]);
+    assert!(out.status.success(), "{}", all(&out));
+    let json = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        json.contains("\"services\": [{\"name\": \"echo\", \"symbol\": \"gecho_service\", \"line\": 9}]"),
+        "{json}"
+    );
+
+    let doc_dir = d.path.join("doc");
+    let out = gardelc(&d.path.join("app"), &["doc", ".", "--out", &doc_dir.to_string_lossy()]);
+    assert!(out.status.success(), "{}", all(&out));
+    let front = fs::read_to_string(doc_dir.join("index.md")).expect("front page");
+    assert!(
+        front.contains("- Native service `echo`, C symbol `gecho_service`, at `Gardel.toml:9`"),
+        "{front}"
+    );
 }
