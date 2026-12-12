@@ -68,8 +68,8 @@ Each step ends with the fast suites green, `gardelc --stdlib --strict` 0/0 and `
 - [x] R8 in `trust_report.rs`, text, JSON and `gardelc doc`; `tests/trust.rs`. Each package's crates (directory and crate name); the crates.io crates of the last build's `build/rust/Cargo.lock` with versions, or "not resolved yet" before a build; the totals line counts Rust crates only when there are some, so a C-only build's line is unchanged. For `ffi_hash`: 10 crates, `sha2 0.10.9` among them.
 
 ### Step 5: Windows full suite, then Linux and ASan
-- [ ] The full suite on Windows.
-- [ ] Linux in Docker: `rust_shims`, `ffi`, `native_commands` and `trust` under ASan (the C side is instrumented; Rust code is not, which is noted), then the full suite.
+- [x] The full suite on Windows, on 44d3aa0 (2026-12-12): 259 unit tests and every suite pass; the gtui timing test alone gives 8.8 ms a frame; `--stdlib --strict` 0/0.
+- [x] Linux in Docker: `rust_shims`, `ffi`, `native_commands` and `trust` under ASan (the C side is instrumented; Rust code is not, which is noted), then the full suite. On 44d3aa0 (2026-12-12), Ubuntu 24.04, gcc 13.3, rustc 1.100: ASan over `rust_shims`, `native_commands`, `trust`, `ffi` and `gmath`, 34 instrumented gcc calls, 7 of them links with the Rust archive, 0 reports. Full run: the stdlib and 18 examples 0/0 (`ffi_hash` fetches `sha2` from crates.io in the container), 260 unit tests, every suite passes but the gtui timing test (29.6 ms under the full run's load); alone it passes at 14.9 ms, as in the G.3b and G.6b runs. The `unreachable-pub` warnings in that log are gtoml's `#[path]` copy of `manifest.rs` and name items older than this change.
 
 ---
 
