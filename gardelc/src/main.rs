@@ -30,6 +30,7 @@ mod patterns;
 mod proof_cache;
 mod refined;
 mod resolve;
+mod rust_build;
 mod test_cmd;
 mod trust_report;
 pub use c11_typed::emit_c11_typed;
@@ -6676,8 +6677,15 @@ pub fn compile_program_c(
     for cf in &native.c_files {
         cmd.arg(cf);
     }
+    // The build's Rust shims, as one static library (G.4), then the system libraries it needs.
+    if let Some(archive) = &native.rust_archive {
+        cmd.arg(archive);
+    }
     cmd.args(["-o", exe]);
     for lib in &native.link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    for lib in &native.rust_libs {
         cmd.arg(format!("-l{lib}"));
     }
     cmd.args(GCC_NET_LIBS);
@@ -6701,7 +6709,7 @@ pub fn executable_is_current(
     if e_time < c_time {
         return false;
     }
-    for cf in &native.c_files {
+    for cf in native.c_files.iter().chain(&native.rust_archive) {
         match modified(cf) {
             Some(t) if e_time >= t => {}
             _ => return false,
@@ -18360,6 +18368,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("proof_cache.rs", include_str!("proof_cache.rs")),
     ("refined.rs", include_str!("refined.rs")),
     ("resolve.rs", include_str!("resolve.rs")),
+    ("rust_build.rs", include_str!("rust_build.rs")),
     ("test_cmd.rs", include_str!("test_cmd.rs")),
     ("trust_report.rs", include_str!("trust_report.rs")),
 ];
@@ -23927,6 +23936,9 @@ fn compiler_main() {
     if args.iter().any(|a| a == "--trust-report") {
         std::process::exit(trust_report::run(&args));
     }
+    if args.get(1).is_some_and(|a| a == "ffi-bindings") {
+        std::process::exit(rust_build::run_bindings_cmd(&args[2..]));
+    }
     if args.get(1).is_some_and(|a| a == "ffi-header") {
         print!("{}", foreign::ffi_header(&[]));
         std::process::exit(0);
@@ -23940,6 +23952,7 @@ fn compiler_main() {
         eprintln!("       gardelc doc [DIR] [--out <DIR>]  write a Markdown page for each module of the package, with its contracts, to DIR/build/doc");
         eprintln!("       gardelc fmt [PATH ...] [--check]  give .gdl files the one style; --check lists those that differ from it");
         eprintln!("       gardelc ffi-header  print gardel_ffi.h for C shims (§11.7)");
+        eprintln!("       gardelc ffi-bindings <MODULE> [--project <DIR>] [--out <FILE>]  write the Rust signature checks of a module's foreign routines (§11.7)");
         eprintln!("       gardelc --trust-report [DIR | --project <DIR>] [--json-diagnostics]  list the foreign code and trusted clauses of the package in DIR and its dependencies, without verifying (§11.7)");
         eprintln!("       gardelc mutate [DIR] [--only <MODULE>] [--limit <N>] [--seed <N>] [--jobs <N>] [--list]  change the package's code in small ways, and report the changes that neither its proofs nor its tests refuse (§4.2)");
         eprintln!(
@@ -24872,11 +24885,34 @@ fn compiler_main() {
 
     // The build's own diagnostics: a C compiler that fails or is missing (Task F.11b).
     let mut build_diags: Vec<Diagnostic> = Vec::new();
-    let exe_current =
-        module.kind.is_entry_point() && executable_is_current(&primary_c, &primary_exe, &native_inputs);
+    // Rust shims are built by Cargo before the program is linked (G.4), after their bindings
+    // follow the Gardel declarations (G.5).
+    let rust_ready = !module.kind.is_entry_point()
+        || match rust_build::refresh_bindings(&native_inputs.rust_crates, &all_modules)
+            .and_then(|()| rust_build::prepare(&mut native_inputs, std::path::Path::new("build")))
+        {
+            Ok(()) => true,
+            Err(e) => {
+                build_diags.push(
+                    Diagnostic::basic(
+                        "error",
+                        "E0402: rust_build_failed",
+                        "cargo".to_string(),
+                        "rust_build_failed".to_string(),
+                        format!("E0402: rust_build_failed: {e}. There is no executable; the proofs stand"),
+                    )
+                    .with_module(&resolve::readable(&module.name))
+                    .with_ai_context(Span::unknown("Gardel.toml"), Vec::new(), BTreeMap::new(), Vec::new()),
+                );
+                false
+            }
+        };
+    let exe_current = module.kind.is_entry_point()
+        && rust_ready
+        && executable_is_current(&primary_c, &primary_exe, &native_inputs);
     let gcc_compiled = if exe_current {
         true
-    } else if module.kind.is_entry_point() {
+    } else if module.kind.is_entry_point() && rust_ready {
         match compile_program_c(&primary_c, &primary_exe, &native_inputs) {
             Ok(out) if out.status.success() => {
                 // Its warnings, if any, are the C compiler's to show, not a result of the run.

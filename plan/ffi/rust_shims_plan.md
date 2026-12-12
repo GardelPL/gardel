@@ -53,19 +53,19 @@ Each step ends with the fast suites green, `gardelc --stdlib --strict` 0/0 and `
 - [x] Guide, "Calling C": "A Shim in Rust", with `gardel-ffi` and `gardelc ffi-bindings`.
 
 ### Step 2: G.4, Rust shims in the build
-- [ ] `manifest.rs`: `rust: Vec<(String, usize)>` in `NativeSection`, checked as in R1; `rust_crates` in `NativeBuildInputs`, dependencies first.
-- [ ] `rust_build.rs` (new, in `VERIFIER_SOURCES` in sorted order): write `build/rust/` (R2, R3), run Cargo (R4, R5, R6), read `--print native-static-libs` once per build and cache it beside the archive, return the archive and the libraries.
-- [ ] `compile_program_c` and `executable_is_current`: the archive and Rust's libraries after the shim `.c` files and before `-l` libraries.
-- [ ] Tests (`tests/rust_shims.rs`, skipped without Cargo): an FNV-1a crate with no dependencies gives the same values as G.3's C shim; two packages with a crate each link into one program (one `std`); a panicking shim behind `guard` gives `Error(OsError(...))`, and without `guard` aborts with the panic exit; a Rust service (G.6b) answers `NativeReply`; editing the crate rebuilds; a missing GNU target gives the `rustup` message (by pointing `gardelc` at a target that is not installed).
+- [x] `manifest.rs`: `rust: Vec<(String, usize)>` in `NativeSection`, checked as in R1; `rust_crates` in `NativeBuildInputs`, dependencies first.
+- [x] `rust_build.rs` (new, in `VERIFIER_SOURCES` in sorted order): write `build/rust/` (R2, R3), run Cargo (R4, R5, R6), read `--print native-static-libs` once per build and cache it beside the archive, return the archive and the libraries. rustc prints the list only when it builds the library, so it comes through `CARGO_ENCODED_RUSTFLAGS=--print=native-static-libs` and is kept in `build/rust/native-static-libs.txt`. A failure is `E0402: rust_build_failed`. R6 in practice: `--locked` needs a `Cargo.lock`, so the first build, and one whose set of crates changed, resolve without it; every other build is `--locked`.
+- [x] `compile_program_c` and `executable_is_current`: the archive after the shim `.c` files, Rust's libraries after the `-l` libraries; the same in `gardelc test` and `gardelc check-log`.
+- [x] Tests (`tests/rust_shims.rs`, skipped without Cargo; and two unit tests, `manifest` and `rust_build`): an FNV-1a crate with no dependencies gives the same values as G.3's C shim; two packages with a crate each link into one program (one `std`); a panicking shim behind `guard` gives `Error(OsError(...))`, and without `guard` aborts with the panic exit; a Rust service (G.6b) answers `NativeReply`; editing the crate rebuilds; a missing GNU target gives the `rustup` message (by pointing `gardelc` at a target that is not installed).
 
 ### Step 3: G.5, `gardel-ffi` and bindings
-- [ ] `tools/gardel-ffi`: `BytesIn<'a>`, `BytesOut` (through `gardel_ffi_bytes_new`), `Status`, `guard`.
-- [ ] `gardelc ffi-bindings <module>` (R7).
-- [ ] `examples/ffi_hash`: the `HASH` module of `ffi_plan.md` (G-D2) over the `sha2` crate; a program that hashes a file; verifies 0/0.
-- [ ] Tests: changing a parameter type in the `.gdl` without updating the shim fails `cargo build` with a type error; `ffi_hash` gives the SHA-256 of known inputs.
+- [x] `tools/gardel-ffi`: `BytesIn<'a>`, `BytesOut` (through `gardel_ffi_bytes_new`), `Status`, `guard` (a panic gives `PANICKED`, 70). Un-ignored in `.gitignore` (`tools/*` was ignored). It has no test binary of its own: `gardel_ffi_bytes_new` is defined only by a Gardel program, so the crate is tested through `tests/rust_shims.rs`.
+- [x] `gardelc ffi-bindings <MODULE> [--project DIR] [--out FILE]` (R7), in `rust_build.rs`. Beyond the plan: every build rewrites each bindings file it finds in a shim crate's `src/` (by its first line), so the check follows the `.gdl` without the command being run again; without that, G.5's acceptance would hold only for someone who reran it. Native services have no bindings yet: their signature is fixed, and `gardel_ffi.h` checks a C service.
+- [x] `examples/ffi_hash`: the `HASH` module of `ffi_plan.md` (G-D2) over the `sha2` crate; verifies 0/0 under `--strict`. It hashes a line of standard input, not a file: a `program` has no file reading (files are a reactive program's commands).
+- [x] Tests: changing a parameter type in the `.gdl` without updating the shim fails `cargo build` with a type error ("mismatched types", through `E0402`); `guard` gives `Error(OsError(70))` and `BytesOut` a result; `ffi_hash` gives the SHA-256 of `abc` and of the empty line.
 
 ### Step 4: Trust report
-- [ ] R8 in `trust_report.rs`, text, JSON and `gardelc doc`; `tests/trust.rs`.
+- [x] R8 in `trust_report.rs`, text, JSON and `gardelc doc`; `tests/trust.rs`. Each package's crates (directory and crate name); the crates.io crates of the last build's `build/rust/Cargo.lock` with versions, or "not resolved yet" before a build; the totals line counts Rust crates only when there are some, so a C-only build's line is unchanged. For `ffi_hash`: 10 crates, `sha2 0.10.9` among them.
 
 ### Step 5: Windows full suite, then Linux and ASan
 - [ ] The full suite on Windows.

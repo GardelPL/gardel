@@ -1734,7 +1734,7 @@ pub unsafe extern "C" fn ghash_sha256(ptr: *const u8, len: usize) -> gardel_ffi:
 }
 ```
 
-On Windows the crate is built for `x86_64-pc-windows-gnu`, to link with MinGW `gcc`; if that target is missing, the build says to run `rustup target add x86_64-pc-windows-gnu`. Every Rust crate of a build, dependencies included, goes into one generated library in `build/rust/`, so a program holds one copy of Rust's standard library. A panic never unwinds into C: `guard` turns one into an error status where the routine returns a `RESULT` (or in a native service), and a panic that reaches the boundary anywhere else aborts the program, as a crash in a C shim would.
+On Windows the crate is built for `x86_64-pc-windows-gnu`, to link with MinGW `gcc`; if that target is missing, the build says to run `rustup target add x86_64-pc-windows-gnu`. Every Rust crate of a build, dependencies included, goes into one generated library in `build/rust/`, so a program holds one copy of Rust's standard library. A panic never unwinds into C: `guard` turns one into `Error(OsError(70))` where the routine returns a `RESULT` (or in a native service), and a panic that reaches the boundary anywhere else aborts the program, as a crash in a C shim would. Each build rewrites the bindings file from `HASH`'s declarations, so changing a parameter type in the `.gdl` makes Cargo refuse the old shim. `gardelc --trust-report` lists the crate and, after a build, the crates.io crates it depends on; `examples/ffi_hash` is this module in full.
 
 #### Runtime Checks, `trusted` Clauses, and Exit Code 70
 

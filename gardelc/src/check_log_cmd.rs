@@ -214,6 +214,10 @@ pub(crate) fn run(args: &[String]) -> i32 {
     if work.join("build/gardel_ffi.h").is_file() {
         native.include_dirs.push(work.join("build"));
     }
+    if let Err(e) = crate::rust_build::prepare(&mut native, &work.join("build")) {
+        println!("[check-log] the Rust shims did not build: {e}");
+        return 2;
+    }
     let c = work.join("build").join("check_log.c");
     let exe = work.join("build").join(format!("check_log_bin{}", std::env::consts::EXE_SUFFIX));
     let (c_s, exe_s) = (c.to_string_lossy().into_owned(), exe.to_string_lossy().into_owned());

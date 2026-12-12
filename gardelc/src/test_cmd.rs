@@ -239,6 +239,10 @@ pub(crate) fn run(args: &[String]) -> i32 {
     if tests.join("build/gardel_ffi.h").is_file() {
         native.include_dirs.push(tests.join("build"));
     }
+    if let Err(e) = crate::rust_build::prepare(&mut native, &tests.join("build")) {
+        println!("[test] the Rust shims of `{}` did not build: {e}", tests.display());
+        return 1;
+    }
     let input = tests.join("cases.txt");
     let input = input.is_file().then_some(input.as_path());
     let mut failed = Vec::new();

@@ -36,14 +36,21 @@ pub(crate) struct PackageTrust {
     pub link: Vec<String>,
     /// Native services declared in `[native.services]`: `(service_name, c_symbol, line)`.
     pub services: Vec<(String, String, usize)>,
+    /// Rust shim crates in `[native].rust` (G.4): `(directory, crate name)`.
+    pub rust: Vec<(String, String)>,
     pub routines: Vec<ForeignEntry>,
 }
+
+/// The crates the build's Rust shims depend on, from crates.io, as the last build's
+/// `build/rust/Cargo.lock` gives them: `None` when there is no lock yet.
+pub(crate) type RustDependencies = Option<Vec<(String, String)>>;
 
 impl PackageTrust {
     fn is_empty(&self) -> bool {
         self.c_files.is_empty()
             && self.link.is_empty()
             && self.services.is_empty()
+            && self.rust.is_empty()
             && self.routines.is_empty()
     }
 }
@@ -79,10 +86,59 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
             c_files: p.manifest.native.c.iter().map(|(c, _)| c.clone()).collect(),
             link: p.manifest.native.link.clone(),
             services: p.manifest.native.services.clone(),
+            rust: p
+                .manifest
+                .native
+                .rust
+                .iter()
+                .map(|(d, _)| {
+                    let name = crate::rust_build::package_name(&p.dir.join(d)).unwrap_or_else(|_| "?".to_string());
+                    (d.clone(), name)
+                })
+                .collect(),
             routines,
         });
     }
     Ok(out)
+}
+
+/// The crates.io crates of `dir/build/rust/Cargo.lock` (the shims, `gardel-ffi` and the
+/// generated crate are path crates, with no `source`, and are left out).
+pub(crate) fn rust_dependencies(dir: &Path, ps: &[PackageTrust]) -> RustDependencies {
+    if ps.iter().all(|p| p.rust.is_empty()) {
+        return Some(Vec::new());
+    }
+    let lock = fs::read_to_string(dir.join("build/rust/Cargo.lock")).ok()?;
+    let mut out = Vec::new();
+    for block in lock.split("[[package]]").skip(1) {
+        let field = |key: &str| {
+            block.lines().find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+            })
+        };
+        if let (Some(name), Some(version), Some(_)) = (field("name"), field("version"), field("source")) {
+            out.push((name, version));
+        }
+    }
+    Some(out)
+}
+
+fn dependencies_line(deps: &RustDependencies) -> Option<String> {
+    match deps {
+        Some(d) if d.is_empty() => None,
+        Some(d) => {
+            let list: Vec<String> = d.iter().map(|(n, v)| format!("{n} {v}")).collect();
+            Some(format!(
+                "Rust dependencies, from crates.io (build/rust/Cargo.lock): {}: {}.",
+                plural(d.len(), "crate", "crates"),
+                list.join(", ")
+            ))
+        }
+        None => Some(
+            "Rust dependencies: not resolved yet; a build writes them to build/rust/Cargo.lock.".to_string(),
+        ),
+    }
 }
 
 fn foreign_entry(module: &str, r: &RoutineDecl, file: &str) -> Option<ForeignEntry> {
@@ -130,9 +186,12 @@ fn totals(ps: &[PackageTrust]) -> String {
     let trusted: usize = routines.iter().map(|e| e.trusted.len()).sum();
     let c: usize = ps.iter().map(|p| p.c_files.len()).sum();
     let link: usize = ps.iter().map(|p| p.link.len()).sum();
+    let rust: usize = ps.iter().map(|p| p.rust.len()).sum();
     let with = ps.iter().filter(|p| !p.is_empty()).count();
+    // Rust crates are counted only where there are some, so the line of a C-only build stays.
+    let rust = if rust == 0 { String::new() } else { format!(", {}", plural(rust, "Rust crate", "Rust crates")) };
     format!(
-        "{} ({pure} pure, {} effectful), {}, {}, {}, {}, in {with} of {}.",
+        "{} ({pure} pure, {} effectful), {}, {}, {}{rust}, {}, in {with} of {}.",
         plural(routines.len(), "foreign routine", "foreign routines"),
         routines.len() - pure,
         plural(services, "native service", "native services"),
@@ -144,7 +203,7 @@ fn totals(ps: &[PackageTrust]) -> String {
 }
 
 /// The report as text, for `gardelc --trust-report`.
-pub(crate) fn text(ps: &[PackageTrust]) -> String {
+pub(crate) fn text(ps: &[PackageTrust], deps: &RustDependencies) -> String {
     let mut s = String::new();
     let root = ps.last().map_or_else(String::new, |p| format!(" {} {}", p.name, p.version));
     let _ = writeln!(s, "Trust report for{root}: the code its proofs take on trust (§11.7).");
@@ -155,6 +214,10 @@ pub(crate) fn text(ps: &[PackageTrust]) -> String {
         let _ = writeln!(s, "\n{} {}", p.name, p.version);
         if !p.c_files.is_empty() {
             let _ = writeln!(s, "  C files: {}", p.c_files.join(", "));
+        }
+        if !p.rust.is_empty() {
+            let crates: Vec<String> = p.rust.iter().map(|(d, n)| format!("{d} ({n})")).collect();
+            let _ = writeln!(s, "  Rust crates: {}", crates.join(", "));
         }
         if !p.link.is_empty() {
             let _ = writeln!(s, "  libraries: {}", p.link.join(", "));
@@ -178,12 +241,15 @@ pub(crate) fn text(ps: &[PackageTrust]) -> String {
             }
         }
     }
+    if let Some(line) = dependencies_line(deps) {
+        let _ = writeln!(s, "\n{line}");
+    }
     let _ = writeln!(s, "\n{}", totals(ps));
     s
 }
 
 /// The report as one JSON object, for `gardelc --trust-report --json-diagnostics`.
-pub(crate) fn json(ps: &[PackageTrust]) -> String {
+pub(crate) fn json(ps: &[PackageTrust], deps: &RustDependencies) -> String {
     let strs = |v: &[String]| crate::json_list(v.iter().map(|x| crate::json_str(x)));
     let packages = ps.iter().map(|p| {
         let routines = p.routines.iter().map(|e| {
@@ -208,21 +274,31 @@ pub(crate) fn json(ps: &[PackageTrust]) -> String {
                 crate::json_str(sym)
             )
         });
+        let rust = p.rust.iter().map(|(d, n)| {
+            format!("{{\"path\": {}, \"crate\": {}}}", crate::json_str(d), crate::json_str(n))
+        });
         format!(
-            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"foreign\": {}}}",
+            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"rust\": {}, \"foreign\": {}}}",
             crate::json_str(&p.name),
             crate::json_str(&p.version),
             strs(&p.c_files),
             strs(&p.link),
             crate::json_list(services),
+            crate::json_list(rust),
             crate::json_list(routines)
         )
     });
-    format!("{{\"packages\": {}}}\n", crate::json_list(packages))
+    let deps = match deps {
+        Some(d) => crate::json_list(d.iter().map(|(n, v)| {
+            format!("{{\"name\": {}, \"version\": {}}}", crate::json_str(n), crate::json_str(v))
+        })),
+        None => "null".to_string(),
+    };
+    format!("{{\"packages\": {}, \"rust_dependencies\": {deps}}}\n", crate::json_list(packages))
 }
 
 /// The section of `gardelc doc`'s front page.
-pub(crate) fn markdown(ps: &[PackageTrust]) -> String {
+pub(crate) fn markdown(ps: &[PackageTrust], deps: &RustDependencies) -> String {
     let mut s = String::from(
         "\n## Trusted code\n\nThe proofs cannot see inside foreign code (§11.7): they take on trust that each \
          pure routine is a deterministic, total function, that each effectful one returns, and each \
@@ -237,6 +313,10 @@ pub(crate) fn markdown(ps: &[PackageTrust]) -> String {
         if !p.c_files.is_empty() {
             let files: Vec<String> = p.c_files.iter().map(|c| format!("`{c}`")).collect();
             let _ = writeln!(s, "- C files: {}", files.join(", "));
+        }
+        if !p.rust.is_empty() {
+            let crates: Vec<String> = p.rust.iter().map(|(d, n)| format!("`{d}` (`{n}`)")).collect();
+            let _ = writeln!(s, "- Rust crates: {}", crates.join(", "));
         }
         if !p.link.is_empty() {
             let libs: Vec<String> = p.link.iter().map(|l| format!("`{l}`")).collect();
@@ -261,6 +341,9 @@ pub(crate) fn markdown(ps: &[PackageTrust]) -> String {
             }
         }
         s.push('\n');
+    }
+    if let Some(line) = dependencies_line(deps) {
+        let _ = writeln!(s, "{line}\n");
     }
     let _ = writeln!(s, "{}", totals(ps));
     s
@@ -292,7 +375,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
     let dir = dir.unwrap_or_else(|| ".".to_string());
     match collect(Path::new(&dir)) {
         Ok(ps) => {
-            print!("{}", if json_out { json(&ps) } else { text(&ps) });
+            let deps = rust_dependencies(Path::new(&dir), &ps);
+            print!("{}", if json_out { json(&ps, &deps) } else { text(&ps, &deps) });
             0
         }
         Err(e) => {

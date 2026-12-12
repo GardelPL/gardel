@@ -17,6 +17,8 @@ build/
 # External tools and binaries
 tools/*
 !tools/tablon/
+!tools/gardel-ffi/
+tools/gardel-ffi/target/
 tools/tablon/build/
 
 # Editor and IDE directories

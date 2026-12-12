@@ -129,7 +129,7 @@ fn a_dependency_and_its_trusted_clause_are_reported() {
     assert!(json.starts_with("{\"packages\": [{\"name\": \"dev\", \"version\": \"0.2.0\", \"c\": [\"native/dev.c\"], \"link\": [\"m\"]"), "{json}");
     assert!(json.contains("{\"label\": \"small\", \"clause\": \"(Result < 100)\"}"), "{json}");
     assert!(json.contains("\"symbol\": \"dev_tick\", \"kind\": \"effectful\""), "{json}");
-    assert!(json.contains("{\"name\": \"app\", \"version\": \"1.0.0\", \"c\": [], \"link\": [], \"services\": [], \"foreign\": []}"), "{json}");
+    assert!(json.contains("{\"name\": \"app\", \"version\": \"1.0.0\", \"c\": [], \"link\": [], \"services\": [], \"rust\": [], \"foreign\": []}"), "{json}");
 }
 
 /// `gardelc doc` lists the same on the front page, and a routine's page shows its `foreign`
@@ -208,4 +208,27 @@ fn native_services_are_reported_in_text_json_and_doc() {
         front.contains("- Native service `echo`, C symbol `gecho_service`, at `Gardel.toml:9`"),
         "{front}"
     );
+}
+
+/// A Rust crate in `[native].rust` is listed; before a build has resolved its dependencies,
+/// the report says so (G.4, R8).
+#[test]
+fn rust_crates_are_reported_before_a_build() {
+    let d = Dir::new("rust");
+    d.write(
+        "Gardel.toml",
+        "[project]\nname = \"r\"\nversion = \"0.1.0\"\n\n[native]\nrust = [\"native/shim\"]\n",
+    );
+    d.write("native/shim/Cargo.toml", "[package]\nname = \"r_shim\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    d.write("src/r.gdl", "functions R\n\nfeature {ANY}\n\n  one: U64\n    foreign \"C\" \"r_one\"\n    end\n\nend\n");
+    let out = gardelc(&d.path, &["--trust-report"]);
+    assert!(out.status.success(), "{}", all(&out));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("  Rust crates: native/shim (r_shim)\n"), "{text}");
+    assert!(text.contains("Rust dependencies: not resolved yet; a build writes them to build/rust/Cargo.lock."), "{text}");
+    assert!(text.contains("0 C files, 1 Rust crate, 0 libraries, in 1 of 1 package."), "{text}");
+    let out = gardelc(&d.path, &["--trust-report", "--json-diagnostics"]);
+    let json = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(json.contains("\"rust\": [{\"path\": \"native/shim\", \"crate\": \"r_shim\"}]"), "{json}");
+    assert!(json.trim_end().ends_with("\"rust_dependencies\": null}"), "{json}");
 }

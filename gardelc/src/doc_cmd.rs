@@ -112,7 +112,9 @@ fn document(package: &Path, out: &Path) -> Result<usize, String> {
             front.push('\n');
         }
     }
-    front.push_str(&crate::trust_report::markdown(&crate::trust_report::collect(package)?));
+    let trust = crate::trust_report::collect(package)?;
+    let deps = crate::trust_report::rust_dependencies(package, &trust);
+    front.push_str(&crate::trust_report::markdown(&trust, &deps));
     write(&out.join("index.md"), &front)?;
     for p in &pages {
         write(&out.join(format!("{}.md", p.name)), &p.text)?;

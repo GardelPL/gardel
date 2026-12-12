@@ -33,6 +33,8 @@ pub struct NativeSection {
     pub c: Vec<(String, usize)>,
     /// System libraries passed as `-l<name>`.
     pub link: Vec<String>,
+    /// Rust shim crate directories relative to the manifest, with 1-based line numbers (G.4).
+    pub rust: Vec<(String, usize)>,
     /// Native services declared in `[native.services]`: `(service_name, c_symbol, line)`.
     pub services: Vec<(String, String, usize)>,
 }
@@ -261,6 +263,26 @@ pub fn resolve_manifest_project_dir(
                     "{manifest_path_str}:{line}: native C file '{c_path}' escapes the package directory"
                 ),
             });
+        }
+    }
+    for (crate_path, line) in &manifest.native.rust {
+        let fail = |what: &str| ProjectResolutionError {
+            rule: "Manifest",
+            tag: "manifest_error",
+            path: manifest_path_str.clone(),
+            line: *line,
+            message: format!("{manifest_path_str}:{line}: Rust crate '{crate_path}' {what}"),
+        };
+        let full = dir.join(crate_path);
+        if !full.is_dir() {
+            return Err(fail("is not a directory"));
+        }
+        if !full.join("Cargo.toml").is_file() {
+            return Err(fail("has no Cargo.toml"));
+        }
+        let full_canon = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+        if !full_canon.starts_with(&dir_canon) {
+            return Err(fail("escapes the package directory"));
         }
     }
     let src_dir = dir.join("src");
@@ -565,6 +587,37 @@ fn parse_native(table: &RawTable) -> Result<NativeSection, ManifestError> {
                     native.c.push((p.clone(), line));
                 }
             }
+            "rust" => {
+                let TomlValue::Array(items) = val else {
+                    return Err(ManifestError {
+                        line,
+                        message: "key 'rust' in `[native]` must be an array of strings".to_string(),
+                    });
+                };
+                for p in items {
+                    if p.trim().is_empty() {
+                        return Err(ManifestError {
+                            line,
+                            message: "Rust crate path in `[native].rust` cannot be empty".to_string(),
+                        });
+                    }
+                    if Path::new(p).is_absolute() {
+                        return Err(ManifestError {
+                            line,
+                            message: format!(
+                                "Rust crate path '{p}' in `[native].rust` must be relative to the manifest"
+                            ),
+                        });
+                    }
+                    if native.rust.iter().any(|(q, _)| q == p) {
+                        return Err(ManifestError {
+                            line,
+                            message: format!("Rust crate path '{p}' is named twice in `[native].rust`"),
+                        });
+                    }
+                    native.rust.push((p.clone(), line));
+                }
+            }
             "link" => {
                 let TomlValue::Array(items) = val else {
                     return Err(ManifestError {
@@ -583,7 +636,7 @@ fn parse_native(table: &RawTable) -> Result<NativeSection, ManifestError> {
                 return Err(ManifestError {
                     line,
                     message: format!(
-                        "unknown key '{other}' in `[native]` table (expected 'c' or 'link')"
+                        "unknown key '{other}' in `[native]` table (expected 'c', 'rust' or 'link')"
                     ),
                 });
             }
@@ -649,6 +702,12 @@ pub struct NativeBuildInputs {
     pub manifests: Vec<PathBuf>,
     /// Declared native services `(service_name, c_symbol)` in dependency order.
     pub services: Vec<(String, String)>,
+    /// Rust shim crate directories, deduplicated in dependency order (G.4).
+    pub rust_crates: Vec<PathBuf>,
+    /// The static library built from `rust_crates`, once `rust_build::prepare` has run.
+    pub rust_archive: Option<PathBuf>,
+    /// The system libraries that library needs (`--print native-static-libs`), as `-l` names.
+    pub rust_libs: Vec<String>,
 }
 
 /// Collects `[native]` C files, `-l` libraries, `Gardel.toml` paths, and `[native.services]`
@@ -667,6 +726,13 @@ pub fn collect_native_inputs(packages: &[Package]) -> NativeBuildInputs {
             let key = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
             if seen_c.insert(key) {
                 out.c_files.push(full);
+            }
+        }
+        for (crate_rel, _) in &pkg.manifest.native.rust {
+            let full = pkg.dir.join(crate_rel);
+            let key = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+            if seen_c.insert(key) {
+                out.rust_crates.push(full);
             }
         }
         for lib in &pkg.manifest.native.link {
@@ -1597,10 +1663,10 @@ mod tests {
         assert!(m.native.link.is_empty());
 
         // Unknown key in [native].
-        let bad_key = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nrust = [\"x\"]\n";
+        let bad_key = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\ncrates = [\"x\"]\n";
         let err = parse_manifest(bad_key).expect_err("unknown key must fail");
         assert_eq!(err.line, 5);
-        assert!(err.message.contains("unknown key 'rust'"));
+        assert!(err.message.contains("unknown key 'crates'"));
 
         // Non-array value in [native].
         let non_arr = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nc = \"a.c\"\n";
@@ -1703,6 +1769,43 @@ mod tests {
         assert_eq!(err.line, 5);
         assert!(err.message.contains("escapes the package directory"), "{}", err.message);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn native_rust_crates_parse_and_resolve() {
+        let m = parse_manifest(
+            "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nrust = [\"native/x\", \"native/y\"]\n",
+        )
+        .expect("rust crates parse");
+        assert_eq!(m.native.rust, vec![("native/x".to_string(), 5), ("native/y".to_string(), 5)]);
+        for (bad, why) in [
+            ("rust = \"native/x\"", "must be an array of strings"),
+            ("rust = [\"\"]", "cannot be empty"),
+            ("rust = [\"native/x\", \"native/x\"]", "named twice"),
+            ("crates = [\"native/x\"]", "expected 'c', 'rust' or 'link'"),
+        ] {
+            let src = format!("[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\n{bad}\n");
+            let err = parse_manifest(&src).expect_err(bad);
+            assert!(err.message.contains(why), "{bad}: {}", err.message);
+        }
+
+        let base = std::env::temp_dir().join(format!("gardel_native_rust_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join("native/shim")).unwrap();
+        let toml = "[project]\nname = \"a\"\nversion = \"0.1.0\"\n[native]\nrust = [\"native/shim\"]\n";
+        std::fs::write(base.join("Gardel.toml"), toml).unwrap();
+        let err = load_packages(&base).expect_err("a crate without Cargo.toml");
+        assert!(err.message.contains("Rust crate 'native/shim' has no Cargo.toml"), "{}", err.message);
+        std::fs::write(base.join("native/shim/Cargo.toml"), "[package]\nname = \"shim\"\n").unwrap();
+        let pkgs = load_packages(&base).expect("a crate with Cargo.toml");
+        let native = collect_native_inputs(&pkgs);
+        assert_eq!(native.rust_crates.len(), 1);
+        assert!(native.rust_crates[0].ends_with("native/shim"));
+        std::fs::write(base.join("Gardel.toml"), toml.replace("native/shim", "native/none")).unwrap();
+        let err = load_packages(&base).expect_err("a missing crate directory");
+        assert!(err.message.contains("is not a directory"), "{}", err.message);
         let _ = std::fs::remove_dir_all(&base);
     }
 
