@@ -408,7 +408,7 @@ A project may declare its identity and boundaries via a `Gardel.toml` file in it
   - The package name cannot start with `gardel.` or derive the default alias `GARDEL`, which is reserved for the Standard Prelude.
   - The default alias of a package is the uppercase form of its last segment with `-` replaced by `_` (e.g. `acme.http-client` $\longrightarrow$ `HTTP_CLIENT`, `echo-server` $\longrightarrow$ `ECHO_SERVER`).
 - **TOML subset:** Manifest parsing enforces a strict, dependency-free TOML 1.0 subset (tables, quoted and bare keys, basic strings, arrays of strings, inline tables of strings, and comments). Constructs outside this subset, duplicate keys, duplicate tables, or bad escape sequences fail statically with 1-based line numbers.
-- **`[native]` table:** Declares native C sources and system libraries linked into the project and its clients (§11.7).
+- **`[native]` table:** Declares native C sources, Rust crates, and system libraries linked into the project and its clients (§11.7).
 - **Project layout & CLI invocation:**
   - Standard source code resides in `src/`.
   - Invoking `gardelc --project <DIR>`, `gardelc <DIR>` on a directory containing `Gardel.toml`, or `gardelc` without input operands in such a directory reads the manifest, resolves sources under `src/`, and compiles in project mode. Files outside `src/` are not part of the project, and a project cannot be combined with other input operands.
@@ -2521,12 +2521,12 @@ Not guaranteed, because the verifier does not model the outside world (§11, ite
 
 ### 11.7 Foreign routines
 
-A Gardel program may call external code over the C ABI through `foreign` routines. This section was specified in Phase G, task G.0: the compiler implements it in G.1 (parser and checks), G.2 (verifier) and G.3 (C backend), and the trust report in G.7. Because the verifier cannot inspect foreign code, the boundary enforces nine requirements:
+A Gardel program may call external code over the C ABI through `foreign` routines. This section was specified in Phase G, task G.0: the compiler implements it in G.1 (parser and checks), G.2 (verifier) and G.3 (C backend), the trust report in G.7, and shims written in Rust in G.4 and G.5. Because the verifier cannot inspect foreign code, the boundary enforces nine requirements:
 
 1. **Pure and effectful are separate kinds.** Only deterministic, total, stateless, thread-safe code may be declared pure; anything with state or side effects must be typed `IO[A]`.
 2. **Contracts are the only facts.** The verifier sees a foreign routine only through its `require` and `ensure`, never a body.
 3. **Foreign `ensure` clauses are checked at run time.** Every compilable `ensure` is checked after each call; any clause the backend cannot compile must be marked `trusted` so trust is visible in the source.
-4. **Trust is reported.** Every foreign symbol, every native service (§11.6), and every `trusted` clause in the build (dependencies included) is listed by `gardelc --trust-report [DIR]` (tasks G.7 and G.6b), so verification has an explicit trust boundary. The report reads the sources and verifies nothing; for each package of the build it gives the `[native]` C files, libraries, and `[native.services]` entries, and each foreign routine's signature, kind (pure or effectful), symbol and place, with its `trusted` clauses. `--json-diagnostics` gives it as one JSON object, and `gardelc doc` puts it on the package's front page.
+4. **Trust is reported.** Every foreign symbol, every native service (§11.6), and every `trusted` clause in the build (dependencies included) is listed by `gardelc --trust-report [DIR]` (tasks G.7 and G.6b), so verification has an explicit trust boundary. The report reads the sources and verifies nothing; for each package of the build it gives the `[native]` C files, Rust crates (with the crates they depend on), libraries, and `[native.services]` entries, and each foreign routine's signature, kind (pure or effectful), symbol and place, with its `trusted` clauses. `--json-diagnostics` gives it as one JSON object, and `gardelc doc` puts it on the package's front page.
 5. **Linking is not in the source.** `.gdl` files name only the ABI and symbol; C sources and libraries are declared in `Gardel.toml`.
 6. **Fixed ABI and allocator ownership.** Returned buffers come from Gardel's allocator (`gardel_ffi_bytes_new`); shims never free Gardel memory and never retain borrowed pointers.
 7. **Handles have an explicit lifetime.** Opaque foreign resources (planned in Phase G.6) carry an explicit close and release symbol.
@@ -2599,6 +2599,21 @@ link = ["m"]               # system libraries passed as -l<name>
 
 Each path in `c` is resolved relative to the manifest directory and must exist. Each name in `link` must match `[A-Za-z0-9_+.-]+`. A dependency's `[native]` entries are linked into every client build, in dependency order.
 
+A shim may also be a Rust crate (tasks G.4 and G.5):
+
+```toml
+[native]
+rust = ["native/hash"]    # crate directories relative to the manifest, each with a Cargo.toml
+```
+
+Each path in `rust` must be a directory inside the package holding a `Cargo.toml`, named once. The crate exports its foreign symbols as `#[no_mangle] pub extern "C"` functions and is built as a Rust library (`rlib`, Cargo's default). The build then works as follows:
+
+- **One Rust library per build.** The compiler writes one crate in `build/rust/` that depends on every Rust crate of the build, dependencies included, and builds it as a single static library. A program holds one copy of Rust's standard library, built with one set of options, whatever the number of crates.
+- **Cargo builds it.** `gardelc` runs `cargo build --release --locked` for that crate on every build, with its target directory in `build/rust/target`, and relinks the executable when the library has changed. The crates a shim depends on come from crates.io on the first build; with `GARDEL_OFFLINE=1`, Cargo is run with `--offline` and uses only crates it already has.
+- **Target.** On Windows the C backend links with MinGW `gcc`, so the library is built for `x86_64-pc-windows-gnu`; on Linux, for the host. When `cargo` or that target is missing, the build stops with an error that gives the command to run (for example `rustup target add x86_64-pc-windows-gnu`).
+- **Panics.** The library unwinds on a panic. `gardel-ffi`'s `guard` turns a panic into an error status for a routine that returns `RESULT[IO_ERROR, A]` or for a native service; a panic that reaches an `extern "C"` function's boundary ends the process (an abort), as a crash in a C shim does. No panic ever unwinds into C.
+- **The same contract as C.** A Rust shim allocates every `BYTES` result with `gardel_ffi_bytes_new` (wrapped by `gardel-ffi`'s `BytesOut`), never with Rust's allocator, and keeps no borrowed pointer after it returns. `gardelc ffi-bindings <MODULE>` writes the module's `extern "C"` declarations as Rust, with a compile-time check of each signature, so a shim that does not match its Gardel declaration fails `cargo build`, as a C shim fails with `E0401`.
+
 #### Crossable types and C ABI
 
 Only the types in the table below may appear in a foreign routine's parameters or return type (`E0501`). An effectful routine's result `IO[A]` crosses as `A`, for any `A` the table allows as a result, so `IO[UNIT]`, `IO[U64]` and `IO[RESULT[IO_ERROR, BYTES]]` are all allowed. Other ADTs, `SEQ`, `LIST`, and function types do not cross directly; encode them as `BYTES` and decode them in Gardel through a `RESULT`-returning gateway (§7.2.2).
@@ -2638,7 +2653,7 @@ Every C shim linked into a Gardel program must uphold the following obligations 
 2. **Effectful routines** must return (never hang indefinitely or longjmp/unwind past the caller).
 3. **Memory ownership:** every `gardel_bytes` returned to Gardel must be allocated solely by `gardel_ffi_bytes_new(len)` on the calling thread (never `malloc`, static buffers, or a shim-spawned thread). A shim must never free Gardel-owned buffers.
 4. **No retained pointers:** borrowed `const uint8_t *` pointers passed for `BYTES` or `STRING` arguments are valid only for the duration of the call and must not be stored past return.
-5. **No unwinding:** no C++ exception or Rust panic may unwind across the C boundary.
+5. **No unwinding:** no C++ exception or Rust panic may unwind across the C boundary. A Rust shim catches its panics with `guard` where the routine can report an error; anywhere else, a panic aborts the process at the boundary.
 
 #### Foreign routine diagnostics
 

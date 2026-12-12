@@ -1698,6 +1698,44 @@ int32_t gcounter_next(uint64_t *out) {
 }
 ```
 
+#### A Shim in Rust
+
+A shim can be a Rust crate instead of a C file. The crate lives in the package and is named in `Gardel.toml`; `gardelc` builds it with Cargo and links it:
+
+```toml
+[native]
+rust = ["native/hash"]
+```
+
+```toml
+# native/hash/Cargo.toml
+[package]
+name = "hash_shim"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gardel-ffi = { path = "../../../tools/gardel-ffi" }
+sha2 = "0.10"
+```
+
+`gardelc ffi-bindings HASH` writes `src/gardel_hash.rs`, the module's foreign routines as Rust declarations with a check of each signature, so a shim that does not match `HASH` fails `cargo build`. The shim uses `gardel-ffi`'s types: `BytesOut` allocates through `gardel_ffi_bytes_new`, as a `BYTES` result must:
+
+```rust
+use gardel_ffi::BytesOut;
+use sha2::{Digest, Sha256};
+
+mod gardel_hash;
+
+#[no_mangle]
+pub unsafe extern "C" fn ghash_sha256(ptr: *const u8, len: usize) -> gardel_ffi::gardel_bytes {
+    let data = unsafe { std::slice::from_raw_parts(ptr, len) };
+    BytesOut::from_slice(&Sha256::digest(data)).into_raw()
+}
+```
+
+On Windows the crate is built for `x86_64-pc-windows-gnu`, to link with MinGW `gcc`; if that target is missing, the build says to run `rustup target add x86_64-pc-windows-gnu`. Every Rust crate of a build, dependencies included, goes into one generated library in `build/rust/`, so a program holds one copy of Rust's standard library. A panic never unwinds into C: `guard` turns one into an error status where the routine returns a `RESULT` (or in a native service), and a panic that reaches the boundary anywhere else aborts the program, as a crash in a C shim would.
+
 #### Runtime Checks, `trusted` Clauses, and Exit Code 70
 
 Because the verifier cannot see inside C code, every `ensure` clause on a foreign routine that can be compiled to C is checked immediately after each call, along with implicit `range` checks that a returned `CHAR` is a valid Unicode scalar value and a returned `BOOL` is `0` or `1`.

@@ -1,6 +1,6 @@
 # Phase G.4 and G.5: Rust Shims, Detailed Plan
 
-**Status:** Draft (2026-12-12). Decisions R1 to R8 are proposed and wait for the user. The toolchain checks of §1 are done.
+**Status:** Decisions R1 to R8 approved by the user (2026-12-12), with R3 corrected the same day (§2, note under the table). The toolchain checks of §1 are done.
 
 **Scope.** G.4 and G.5 of [`ffi_plan.md`](ffi_plan.md): `rust = [...]` in `[native]`, building and linking Rust shims on Windows (MinGW `gcc`) and Linux, the `gardel-ffi` crate, `gardelc ffi-bindings`, and `examples/ffi_hash`. G.6 (SQLite over `rusqlite`) comes after and is not planned here.
 
@@ -27,18 +27,20 @@ Read from the code and checked by hand on 2026-12-12:
 
 ---
 
-## 2. Decisions (proposed, for the user)
+## 2. Decisions (approved 2026-12-12)
 
 | # | Question | Proposed decision |
 | :--- | :--- | :--- |
 | R1 | **Manifest syntax** | `rust = ["native/hash"]` in `[native]`, as in `ffi_plan.md`: each entry a crate directory, relative to the package, holding a `Cargo.toml`. Checked like `c` (exists, inside the package, no duplicates). |
 | R2 | **One Rust library per build** | `gardelc` writes one crate, `build/rust/Cargo.toml`, depending on every package's shim crate by path, with `crate-type = ["staticlib"]` and a `lib.rs` of `pub use <crate>;` lines so each crate's `#[no_mangle]` symbols are kept. One `std`, one set of Rust settings, one archive to link. Each shim crate is an `rlib` (the default), so it builds alone too. *Alternative:* one `staticlib` per crate, which works only by archive order (§1). |
-| R3 | **Profile and panics** | The generated crate is the top of the build, so its `[profile.release]` is the one Cargo uses: `panic = "abort"`, `opt-level = 3`, `debug = false`. A panic never crosses into C: G.5's `guard` catches it and returns a status; `abort` is the backstop. |
+| R3 | **Profile and panics** | The generated crate is the top of the build, so its `[profile.release]` is the one Cargo uses: `panic = "unwind"` (Cargo's default), `opt-level = 3`, `debug = false`. A panic never crosses into C: G.5's `guard` catches it and returns a status; a panic that reaches an `extern "C"` boundary aborts (Rust's own rule since 1.81), which is the backstop. |
 | R4 | **Target and missing tools** | Windows: `--target x86_64-pc-windows-gnu`, always passed by `gardelc`. Linux: the host target. No `cargo`, or no GNU target on Windows: the build stops with an error that gives the command to run (`rustup target add x86_64-pc-windows-gnu`). Tests that need Cargo skip with a message when it is absent. |
 | R5 | **Rebuilds** | Cargo decides: `gardelc` runs `cargo build --release` on every build of a project with Rust shims (a no-op takes well under a second), with `CARGO_TARGET_DIR=build/rust/target`. The executable is rebuilt when the archive is newer than it. |
 | R6 | **Network and crates** | `--locked`, with the generated `build/rust/Cargo.lock` kept beside the build. Crates come from crates.io at the first build (reachable on both platforms). No vendoring now; `gardelc` passes `--offline` when `GARDEL_OFFLINE=1`, for CI with a warm Cargo cache. Vendoring can be added later without changing manifests. |
 | R7 | **`gardel-ffi` crate and bindings** | `tools/gardel-ffi`, no dependencies, used by shims as a path dependency. `gardelc ffi-bindings <module>` writes `gardel_<module>.rs` beside the crate (`src/`), with the `extern "C"` declarations the shim must match and `const _: unsafe extern "C" fn(...) -> ... = sym;` checks. |
 | R8 | **Trust report** | Each package's Rust crates, and the number and names of the crates in the generated `Cargo.lock`, are listed with the C files: they are trusted code like any shim. |
+
+**R3 corrected (2026-12-12).** As approved, R3 set `panic = "abort"` and had `guard` catch panics. The two exclude each other: with `abort` nothing unwinds, so `catch_unwind` in `guard` never catches and every panic aborts. Checked by hand with the MinGW link: with `unwind`, a guarded routine that panics returns its status (99 in the test), and an unguarded one ends the process with "non-unwinding panic. aborting." at the boundary, before C. So the profile keeps `unwind`; what R3 asked for (no panic into C, abort as the backstop) holds. A caught panic still prints Rust's panic message on standard error; `guard` leaves the default hook in place, so the message helps find the bug.
 
 ---
 
@@ -47,8 +49,8 @@ Read from the code and checked by hand on 2026-12-12:
 Each step ends with the fast suites green, `gardelc --stdlib --strict` 0/0 and `cargo clippy` with no new warnings; the full suite runs once at the end, then Linux with ASan.
 
 ### Step 1: Specification and guide
-- [ ] Spec §11.7: `rust` in `[native]`, the one-library rule (R2), the panic rule (R3), the target (R4), and Rust crates in the trust report (R8).
-- [ ] Guide, "Calling C": a Rust shim, with `gardel-ffi` and `gardelc ffi-bindings`.
+- [x] Spec §11.7: `rust` in `[native]`, the one-library rule (R2), the panic rule (R3), the target (R4), Cargo and `GARDEL_OFFLINE` (R5, R6), bindings (R7), and Rust crates in the trust report (R8); §2's `[native]` line; shim obligation 5.
+- [x] Guide, "Calling C": "A Shim in Rust", with `gardel-ffi` and `gardelc ffi-bindings`.
 
 ### Step 2: G.4, Rust shims in the build
 - [ ] `manifest.rs`: `rust: Vec<(String, usize)>` in `NativeSection`, checked as in R1; `rust_crates` in `NativeBuildInputs`, dependencies first.
