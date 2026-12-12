@@ -1,0 +1,79 @@
+# Phase G.4 and G.5: Rust Shims, Detailed Plan
+
+**Status:** Draft (2026-12-12). Decisions R1 to R8 are proposed and wait for the user. The toolchain checks of §1 are done.
+
+**Scope.** G.4 and G.5 of [`ffi_plan.md`](ffi_plan.md): `rust = [...]` in `[native]`, building and linking Rust shims on Windows (MinGW `gcc`) and Linux, the `gardel-ffi` crate, `gardelc ffi-bindings`, and `examples/ffi_hash`. G.6 (SQLite over `rusqlite`) comes after and is not planned here.
+
+---
+
+## 1. What exists today
+
+Read from the code and checked by hand on 2026-12-12:
+
+| Area | Today | What G.4 and G.5 touch |
+| :--- | :--- | :--- |
+| Manifest | `manifest.rs`: `NativeSection { c, link, services }`; `collect_native_inputs` gives `NativeBuildInputs { c_files, link_libs, include_dirs, manifests, services }`, dependencies first. | A `rust` list of crate directories, validated like `c`, carried into `NativeBuildInputs`. |
+| C build | `main.rs`: `compile_program_c` runs `gcc -O3 -fopenmp`, `-include build/gardel_ffi.h`, the program's `.c`, each shim `.c`, then `-l` libraries and `GCC_NET_LIBS`. `executable_is_current` compares the executable's time with the `.c`, shim `.c` and `.h`, `Gardel.toml` and `gardel_ffi.h` files. | Run Cargo before `gcc`, add the static library and Rust's system libraries to the link, and make the library's time part of `executable_is_current`. |
+| FFI contract | G.3: a shim allocates `BYTES` with `gardel_ffi_bytes_new`; `gardel_ffi.h` holds the prototypes `gcc` checks (E0401). G.6b: services have the fixed signature `int32_t sym(const uint8_t*, size_t, gardel_bytes*)`. | The same contract from Rust: G.5's crate wraps it, and the generated `.rs` bindings make `cargo build` check signatures as `gardel_ffi.h` makes `gcc` check them. |
+| Trust report | G.7: C files, libraries, foreign routines, `trusted` clauses, services. | Rust crates, and the crates they depend on (from `Cargo.lock`), are trusted code too. |
+| Toolchain, Windows | `rustup`: `stable-x86_64-pc-windows-msvc` default; `x86_64-pc-windows-gnu` added 2026-12-12. MinGW-w64 `gcc` 13.2, UCRT. | — |
+| Toolchain, Linux | `gardel-linux` image: `rustc` 1.100, `gcc` 13.3; crates.io reachable over HTTPS from the container (port 80 is not needed). | — |
+
+**Checked by hand (2026-12-12, `scratchpad/rustlink`):**
+
+- A Rust `staticlib` built with `--target x86_64-pc-windows-gnu`, using `std` (heap, `format!`, a thread, `catch_unwind`), links into a C program with MinGW `gcc` 13.2 and runs: FNV-1a of `hello` is `a430d84680aabd0b`. The executable imports only UCRT (`api-ms-win-crt-*`), no `msvcrt.dll`: no two C runtimes in one process. Rust's system libraries: `kernel32 ntdll userenv ws2_32 dbghelp`.
+- The same on Linux: `gcc_s util rt pthread m dl c`; clean under ASan with leak checking on.
+- Two Rust static libraries in one program link and run, but only because the linker takes `std` from the first archive and ignores the second's copy. That holds while both come from the same compiler with the same settings, which `gardelc` cannot promise across packages. Hence R2.
+
+---
+
+## 2. Decisions (proposed, for the user)
+
+| # | Question | Proposed decision |
+| :--- | :--- | :--- |
+| R1 | **Manifest syntax** | `rust = ["native/hash"]` in `[native]`, as in `ffi_plan.md`: each entry a crate directory, relative to the package, holding a `Cargo.toml`. Checked like `c` (exists, inside the package, no duplicates). |
+| R2 | **One Rust library per build** | `gardelc` writes one crate, `build/rust/Cargo.toml`, depending on every package's shim crate by path, with `crate-type = ["staticlib"]` and a `lib.rs` of `pub use <crate>;` lines so each crate's `#[no_mangle]` symbols are kept. One `std`, one set of Rust settings, one archive to link. Each shim crate is an `rlib` (the default), so it builds alone too. *Alternative:* one `staticlib` per crate, which works only by archive order (§1). |
+| R3 | **Profile and panics** | The generated crate is the top of the build, so its `[profile.release]` is the one Cargo uses: `panic = "abort"`, `opt-level = 3`, `debug = false`. A panic never crosses into C: G.5's `guard` catches it and returns a status; `abort` is the backstop. |
+| R4 | **Target and missing tools** | Windows: `--target x86_64-pc-windows-gnu`, always passed by `gardelc`. Linux: the host target. No `cargo`, or no GNU target on Windows: the build stops with an error that gives the command to run (`rustup target add x86_64-pc-windows-gnu`). Tests that need Cargo skip with a message when it is absent. |
+| R5 | **Rebuilds** | Cargo decides: `gardelc` runs `cargo build --release` on every build of a project with Rust shims (a no-op takes well under a second), with `CARGO_TARGET_DIR=build/rust/target`. The executable is rebuilt when the archive is newer than it. |
+| R6 | **Network and crates** | `--locked`, with the generated `build/rust/Cargo.lock` kept beside the build. Crates come from crates.io at the first build (reachable on both platforms). No vendoring now; `gardelc` passes `--offline` when `GARDEL_OFFLINE=1`, for CI with a warm Cargo cache. Vendoring can be added later without changing manifests. |
+| R7 | **`gardel-ffi` crate and bindings** | `tools/gardel-ffi`, no dependencies, used by shims as a path dependency. `gardelc ffi-bindings <module>` writes `gardel_<module>.rs` beside the crate (`src/`), with the `extern "C"` declarations the shim must match and `const _: unsafe extern "C" fn(...) -> ... = sym;` checks. |
+| R8 | **Trust report** | Each package's Rust crates, and the number and names of the crates in the generated `Cargo.lock`, are listed with the C files: they are trusted code like any shim. |
+
+---
+
+## 3. Steps
+
+Each step ends with the fast suites green, `gardelc --stdlib --strict` 0/0 and `cargo clippy` with no new warnings; the full suite runs once at the end, then Linux with ASan.
+
+### Step 1: Specification and guide
+- [ ] Spec §11.7: `rust` in `[native]`, the one-library rule (R2), the panic rule (R3), the target (R4), and Rust crates in the trust report (R8).
+- [ ] Guide, "Calling C": a Rust shim, with `gardel-ffi` and `gardelc ffi-bindings`.
+
+### Step 2: G.4, Rust shims in the build
+- [ ] `manifest.rs`: `rust: Vec<(String, usize)>` in `NativeSection`, checked as in R1; `rust_crates` in `NativeBuildInputs`, dependencies first.
+- [ ] `rust_build.rs` (new, in `VERIFIER_SOURCES` in sorted order): write `build/rust/` (R2, R3), run Cargo (R4, R5, R6), read `--print native-static-libs` once per build and cache it beside the archive, return the archive and the libraries.
+- [ ] `compile_program_c` and `executable_is_current`: the archive and Rust's libraries after the shim `.c` files and before `-l` libraries.
+- [ ] Tests (`tests/rust_shims.rs`, skipped without Cargo): an FNV-1a crate with no dependencies gives the same values as G.3's C shim; two packages with a crate each link into one program (one `std`); a panicking shim behind `guard` gives `Error(OsError(...))`, and without `guard` aborts with the panic exit; a Rust service (G.6b) answers `NativeReply`; editing the crate rebuilds; a missing GNU target gives the `rustup` message (by pointing `gardelc` at a target that is not installed).
+
+### Step 3: G.5, `gardel-ffi` and bindings
+- [ ] `tools/gardel-ffi`: `BytesIn<'a>`, `BytesOut` (through `gardel_ffi_bytes_new`), `Status`, `guard`.
+- [ ] `gardelc ffi-bindings <module>` (R7).
+- [ ] `examples/ffi_hash`: the `HASH` module of `ffi_plan.md` (G-D2) over the `sha2` crate; a program that hashes a file; verifies 0/0.
+- [ ] Tests: changing a parameter type in the `.gdl` without updating the shim fails `cargo build` with a type error; `ffi_hash` gives the SHA-256 of known inputs.
+
+### Step 4: Trust report
+- [ ] R8 in `trust_report.rs`, text, JSON and `gardelc doc`; `tests/trust.rs`.
+
+### Step 5: Windows full suite, then Linux and ASan
+- [ ] The full suite on Windows.
+- [ ] Linux in Docker: `rust_shims`, `ffi`, `native_commands` and `trust` under ASan (the C side is instrumented; Rust code is not, which is noted), then the full suite.
+
+---
+
+## 4. Costs and risks
+
+- **Cold proof caches.** A new `.rs` file and edits to `main.rs` make every cache cold once, as in G.1 to G.6b.
+- **First build time.** A crate with dependencies (`sha2`) takes tens of seconds to build the first time; tests that build Rust share one `CARGO_TARGET_DIR` where they can.
+- **Two compilers' rules.** The C side keeps `gardel_ffi_bytes_new` as the only allocator for `BYTES` crossing to Gardel; a shim never returns memory from Rust's allocator. `guard` and `BytesOut` make that the easy path.
+- **ASan sees only C.** Rust code is not instrumented; a Rust bug that corrupts memory shows only where C touches it. Miri or Rust's own sanitizers are out of scope.
