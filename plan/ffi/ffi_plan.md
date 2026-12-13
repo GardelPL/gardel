@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0–G.3b and G.7 complete; G.6b core (native commands with C services and trust report) complete on Windows (2026-12-06; Linux/ASan pending). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), and G.6b core in [`native_commands_plan.md`](native_commands_plan.md).
+Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 planned in [`sqlite_plan.md`](sqlite_plan.md), decisions under review. Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -199,7 +199,7 @@ This is the first contract that runs, so it changes two statements of the spec, 
 
 The doctrine of §7.2 is kept: a failed foreign `ensure` is a bug in the shim, not a condition of the outside world, so it is not a `RESULT`. It cannot be rejected at compile time, so it stops the program at the boundary, before the false value reaches verified code. The table of obligations in spec §12 gains a row, "Foreign ensure: checked after each call, or marked `trusted`".
 
-**G-D6. Failures in the shim.** A panic or abort in a shim ends the process. Rust shims build with `panic = "abort"`, and `gardel_ffi::guard` turns a panic into an abort with a message. Errors the caller should handle go through `RESULT`, never through a crash.
+**G-D6. Failures in the shim.** A crash or abort in a shim ends the process. Errors the caller should handle go through `RESULT`, never through a crash. *Revised in G.4 (`rust_shims_plan.md`, R3):* Rust shims keep `panic = "unwind"`; `gardel_ffi::guard` catches a panic and returns the status `PANICKED` (70), and a panic that reaches an `extern "C"` boundary aborts.
 
 **G-D7. Native commands (§1.6).** A service is declared in `Gardel.toml`, beside the libraries that hold it:
 
@@ -273,16 +273,16 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: tests pass on Windows (MinGW `gcc`) and Linux. AddressSanitizer clean, checked by hand as in Roadmap C.
 
 #### G.4 Rust shims in the build
-- [ ] `rust = [...]` in `[native]`: run `cargo build --release` in each crate, then link its static library.
-- [ ] Windows: the C backend uses MinGW `gcc`, so the Rust target must be `x86_64-pc-windows-gnu`. An MSVC static library does not link with MinGW. `gardelc` passes `--target` itself and, if the target is missing, stops with the `rustup target add` command to run.
-- [ ] Add the system libraries a Rust static library needs (`cargo rustc -- --print native-static-libs`: e.g. `ws2_32`, `userenv`, `bcrypt`, `ntdll` on Windows; `pthread`, `dl`, `m` on Linux).
-- [ ] Rebuilds are left to Cargo; `gardelc` only runs it.
+- [x] `rust = [...]` in `[native]`: run `cargo build --release` in each crate, then link its static library.
+- [x] Windows: the C backend uses MinGW `gcc`, so the Rust target must be `x86_64-pc-windows-gnu`. An MSVC static library does not link with MinGW. `gardelc` passes `--target` itself and, if the target is missing, stops with the `rustup target add` command to run.
+- [x] Add the system libraries a Rust static library needs (`cargo rustc -- --print native-static-libs`: e.g. `ws2_32`, `userenv`, `bcrypt`, `ntdll` on Windows; `pthread`, `dl`, `m` on Linux).
+- [x] Rebuilds are left to Cargo; `gardelc` only runs it.
 - Acceptance: a test crate with no dependencies (FNV-1a in Rust) links and gives the same values as the C shim from G.3, on both platforms. Skipped with a message when `cargo` is absent.
 
 #### G.5 The `gardel-ffi` crate and generated bindings
-- [ ] `tools/gardel-ffi`: a small Rust crate with no dependencies. Types `BytesIn<'a>` (borrowed slice), `BytesOut` (built through `gardel_ffi_bytes_new`), `Status`, and `guard`.
-- [ ] `gardelc ffi-bindings <module>` writes `gardel_<module>.h` and `gardel_<module>.rs`. The `.rs` file has the exact `extern "C"` signatures and a compile-time check, such as `const _: unsafe extern "C" fn(*const u8, usize) -> u64 = ghash_fnv1a;`, so a shim with the wrong signature fails `cargo build`, not at run time.
-- [ ] `examples/ffi_hash`: the `HASH` module, a Rust shim using the `sha2` crate, and a program that hashes a file. Verifies 0/0.
+- [x] `tools/gardel-ffi`: a small Rust crate with no dependencies. Types `BytesIn<'a>` (borrowed slice), `BytesOut` (built through `gardel_ffi_bytes_new`), `Status`, and `guard`.
+- [x] `gardelc ffi-bindings <module>` writes `gardel_<module>.h` and `gardel_<module>.rs`. The `.rs` file has the exact `extern "C"` signatures and a compile-time check, such as `const _: unsafe extern "C" fn(*const u8, usize) -> u64 = ghash_fnv1a;`, so a shim with the wrong signature fails `cargo build`, not at run time.
+- [x] `examples/ffi_hash`: the `HASH` module, a Rust shim using the `sha2` crate, and a program that hashes a file. Verifies 0/0.
 - Acceptance: changing a parameter type in the `.gdl` file without updating the shim fails the build with a Rust type error.
 
 #### G.6 Effectful routines and handles: SQLite
@@ -293,7 +293,7 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the example verifies 0/0 and runs on both platforms. AddressSanitizer clean on Linux with the shim built in debug mode.
 
 #### G.6b Native commands: SQLite for reactive programs (§1.6, G-D7)
-Core machinery and C echo service detailed in [`native_commands_plan.md`](native_commands_plan.md) (complete on Windows 2026-12-06; Linux/ASan pending; SQLite and `todo_api` wiring wait on G.4–G.6):
+Core machinery and C echo service detailed in [`native_commands_plan.md`](native_commands_plan.md) (complete on Windows 2026-12-06, on Linux under ASan 2026-12-07; SQLite and `todo_api` wiring wait on G.6):
 - [x] Prelude: `Native(tag, service, request)` in `COMMAND` and `NativeReply(tag, res)` in `EVENT`, each at the end. Checked for name clashes (none).
 - [x] `[native.services]` in `Gardel.toml`. `gardelc` emits a table of service names and symbols into the program's C file, with an `extern` prototype for each (checked via `-include build/gardel_ffi.h`), and rejects duplicate service names or C symbols.
 - [x] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.

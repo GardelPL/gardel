@@ -1736,6 +1736,67 @@ pub unsafe extern "C" fn ghash_sha256(ptr: *const u8, len: usize) -> gardel_ffi:
 
 On Windows the crate is built for `x86_64-pc-windows-gnu`, to link with MinGW `gcc`; if that target is missing, the build says to run `rustup target add x86_64-pc-windows-gnu`. Every Rust crate of a build, dependencies included, goes into one generated library in `build/rust/`, so a program holds one copy of Rust's standard library. A panic never unwinds into C: `guard` turns one into `Error(OsError(70))` where the routine returns a `RESULT` (or in a native service), and a panic that reaches the boundary anywhere else aborts the program, as a crash in a C shim would. Each build rewrites the bindings file from `HASH`'s declarations, so changing a parameter type in the `.gdl` makes Cargo refuse the old shim. `gardelc --trust-report` lists the crate and, after a build, the crates.io crates it depends on; `examples/ffi_hash` is this module in full.
 
+#### A Handle
+
+A database connection lives across calls, so it cannot be a `BYTES` value: it is a **handle**, a module whose representation is a foreign pointer, with the symbol that releases it.
+
+```eiffel
+module DB
+
+representation {NONE}
+  foreign handle "gsqlite_release"
+
+end
+```
+
+Only effectful foreign routines take or give a handle (a pure one is `E0509`):
+
+```eiffel
+functions SQLITE
+
+feature {ANY}
+
+  open(path: STRING): IO[RESULT[IO_ERROR, DB]]
+    foreign "C" "gsqlite_open"
+    end
+
+  close(db: DB): IO[UNIT]
+    foreign "C" "gsqlite_close"
+    end
+
+end
+```
+
+A program keeps a `DB` like any value, in a local or a record, but cannot make one or compare two. The runtime counts its references and calls `gsqlite_release` once, when the last one goes, or at the end of the program for one still alive. `close` is for when the program wants the file closed now. After it, every call through that `DB` gives `Error(OsError(71))`, so a use after `close` is an error the program sees, not a crash. In Rust, `gardel-ffi`'s `Handle<T>` keeps the closed flag:
+
+```rust
+use gardel_ffi::{guard, BytesIn, Handle, Status};
+use std::ffi::c_void;
+
+#[no_mangle]
+pub unsafe extern "C" fn gsqlite_open(ptr: *const u8, len: usize, out: *mut *mut c_void) -> Status {
+    guard(|| {
+        let path = unsafe { BytesIn::new(ptr, len) };
+        let path = path.as_str().ok_or(21)?; // SQLITE_MISUSE: not UTF-8
+        let conn = rusqlite::Connection::open(path).map_err(|_| 14)?; // SQLITE_CANTOPEN
+        unsafe { *out = Handle::new(conn) };
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gsqlite_close(db: *mut c_void) {
+    unsafe { Handle::<rusqlite::Connection>::close(db) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gsqlite_release(db: *mut c_void) {
+    unsafe { Handle::<rusqlite::Connection>::release(db) }
+}
+```
+
+A routine that uses the connection goes through `Handle::with(db, |conn| ...)`, which gives `CLOSED` (71) when the handle is closed. The release symbol may run on any thread, since the last reference can go inside parallel code, so a C shim's release must not use thread-local state. `gsqlite` is this library in full, and `examples/sqlite_notes` uses it.
+
 #### Runtime Checks, `trusted` Clauses, and Exit Code 70
 
 Because the verifier cannot see inside C code, every `ensure` clause on a foreign routine that can be compiled to C is checked immediately after each call, along with implicit `range` checks that a returned `CHAR` is a valid Unicode scalar value and a returned `BOOL` is `0` or `1`.
