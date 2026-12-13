@@ -644,3 +644,152 @@ fn ffi_hash_example_gives_known_digests() {
     assert!(text.contains("Rust dependencies, from crates.io (build/rust/Cargo.lock): ") && text.contains("sha2 0.10."), "{text}");
     assert!(text.contains(", 0 C files, 1 Rust crate, 0 libraries,"), "{text}");
 }
+
+/// The shim of `a_rust_handle_closes_and_is_released_once`: a running total behind a handle.
+const TOTAL_SHIM: &str = r#"use gardel_ffi::{guard, Handle, Status};
+use std::ffi::c_void;
+
+mod gardel_totals;
+
+/// A running total, dropped by `close` or by the release.
+struct Total(u64);
+
+impl Drop for Total {
+    fn drop(&mut self) {
+        eprintln!("total dropped at {}", self.0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn total_open(out: *mut *mut c_void) -> Status {
+    guard(|| {
+        unsafe { *out = Handle::new(Total(0)) };
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn total_add(h: *mut c_void, n: u64, out: *mut u64) -> Status {
+    guard(|| {
+        let sum = unsafe { Handle::<Total>::with(h, |t| { t.0 += n; Ok(t.0) }) }?;
+        unsafe { *out = sum };
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn total_close(h: *mut c_void) {
+    unsafe { Handle::<Total>::close(h) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn total_release(h: *mut c_void) {
+    eprintln!("total released");
+    unsafe { Handle::<Total>::release(h) }
+}
+"#;
+
+/// G.6: a handle whose value is a Rust `Handle<T>`: a call through it after `close` gives
+/// `CLOSED` (71), `close` twice is allowed, the release runs once, and the bindings check the
+/// release symbol and the handle's `void *` parameters.
+#[test]
+fn a_rust_handle_closes_and_is_released_once() {
+    if !cargo_present("a_rust_handle_closes_and_is_released_once") {
+        return;
+    }
+    let d = Dir::new("handle");
+    let ffi = repo().join("tools/gardel-ffi").to_string_lossy().replace('\\', "/");
+    d.write("Gardel.toml", "[project]\nname = \"h\"\nversion = \"0.1.0\"\n[native]\nrust = [\"native/total\"]\n");
+    d.write(
+        "native/total/Cargo.toml",
+        &format!("{}\n[dependencies]\ngardel-ffi = {{ path = \"{ffi}\" }}\n", crate_toml("total_shim")),
+    );
+    d.write("native/total/src/lib.rs", TOTAL_SHIM);
+    d.write("src/total.gdl", "module TOTAL\n\nrepresentation {NONE}\n  foreign handle \"total_release\"\n\nend\n");
+    d.write(
+        "src/totals.gdl",
+        "functions TOTALS\n\nfeature {ANY}\n\n  open: IO[RESULT[IO_ERROR, TOTAL]]\n    foreign \"C\" \"total_open\"\n    end\n\n  add(t: TOTAL, n: U64): IO[RESULT[IO_ERROR, U64]]\n    foreign \"C\" \"total_add\"\n    end\n\n  close(t: TOTAL): IO[UNIT]\n    foreign \"C\" \"total_close\"\n    end\n\nend\n",
+    );
+    d.write(
+        "src/main.gdl",
+        r"program MAIN
+
+feature {ANY}
+
+  is(r: RESULT[IO_ERROR, U64], want: U64): BOOL
+    do
+      match r
+        case Ok(n) then n = want
+        case Error(_) then False
+      end
+    end
+
+  closed(r: RESULT[IO_ERROR, U64]): BOOL
+    do
+      match r
+        case Ok(_) then False
+        case Error(e) then
+          match e
+            case OsError(code) then code = 71
+            case _ then False
+          end
+      end
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        opened <- TOTALS.open
+        match opened
+          case Ok(t) then
+            with IO
+              a <- TOTALS.add(t, 5)
+              b <- TOTALS.add(t, 7)
+              TOTALS.close(t)
+              TOTALS.close(t)
+              c <- TOTALS.add(t, 1)
+              IO.exit(if is(a, 5) and is(b, 12) and closed(c) then 0 else 1 end)
+            end
+          case Error(_) then
+            IO.exit(2)
+        end
+      end
+    end
+
+end
+",
+    );
+    let written = gardelc(&d.path, &["ffi-bindings", "TOTALS"], &[]);
+    assert!(written.status.success(), "{}", all(&written));
+    let bindings = fs::read_to_string(d.path.join("native/total/src/gardel_totals.rs")).expect("bindings");
+    for line in [
+        "const _: unsafe extern \"C\" fn(*mut *mut ::std::ffi::c_void) -> i32 = crate::total_open;",
+        "const _: unsafe extern \"C\" fn(*mut ::std::ffi::c_void, u64, *mut u64) -> i32 = crate::total_add;",
+        "const _: unsafe extern \"C\" fn(*mut ::std::ffi::c_void) = crate::total_release;",
+    ] {
+        assert!(bindings.contains(line), "{line} in:\n{bindings}");
+    }
+
+    let build = gardelc(&d.path, &["--project", ".", "--strict"], &[]);
+    assert!(build.status.success(), "build failed:\n{}", all(&build));
+    let out = run(&d.path, "main", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr).replace('\r', "");
+    assert_eq!(out.status.code(), Some(0), "{}", all(&out));
+    // `close` drops the value; the release at exit frees what is left, once.
+    assert_eq!(stderr, "total dropped at 12\ntotal released\n");
+
+    // `GARDEL_RUST_PROFILE=dev` builds the same shims with Cargo's `dev` profile; any other
+    // value is refused.
+    let dev = gardelc(&d.path, &["--project", "."], &[("GARDEL_RUST_PROFILE", "dev")]);
+    assert!(dev.status.success(), "dev build failed:\n{}", all(&dev));
+    let target = d.path.join("build/rust/target");
+    let debug_lib = ["x86_64-pc-windows-gnu/debug", "debug"]
+        .iter()
+        .any(|sub| target.join(sub).join("libgardel_rust_shims.a").is_file());
+    assert!(debug_lib, "no dev-profile library under {}", target.display());
+    let out = run(&d.path, "main", &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", all(&out));
+    let bad = gardelc(&d.path, &["--project", "."], &[("GARDEL_RUST_PROFILE", "fast")]);
+    let text = all(&bad);
+    assert!(!bad.status.success() && text.contains("E0402") && text.contains("`GARDEL_RUST_PROFILE` is `fast`"), "{text}");
+}

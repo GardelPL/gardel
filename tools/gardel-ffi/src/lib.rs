@@ -11,6 +11,9 @@
 //!   one (a `RESULT[IO_ERROR, A]` result, or a native service); a panic anywhere else aborts
 //!   the process at the `extern "C"` boundary.
 //!
+//! - a handle's value lives in a [`Handle`], which keeps the closed flag of a `close`, so a
+//!   call through a closed handle gives [`CLOSED`] and not undefined behaviour.
+//!
 //! `gardelc ffi-bindings <MODULE>` writes a module of compile-time checks, so a shim whose
 //! signature does not match its Gardel declaration fails `cargo build`.
 //!
@@ -21,6 +24,7 @@
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
 
 /// `gardel_bytes` of `gardel_ffi.h`: a `BYTES` value crossing to Gardel.
 #[repr(C)]
@@ -45,6 +49,9 @@ pub const OK: Status = 0;
 
 /// The status [`guard`] gives when the code it runs panics.
 pub const PANICKED: Status = 70;
+
+/// The status of a call through a handle after its `close` (spec §11.7, Handles).
+pub const CLOSED: Status = 71;
 
 /// A `BYTES` or `STRING` argument, borrowed for the call.
 #[derive(Clone, Copy)]
@@ -135,5 +142,72 @@ pub fn guard<F: FnOnce() -> Result<(), Status>>(f: F) -> Status {
         Ok(Ok(())) => OK,
         Ok(Err(s)) => s,
         Err(_) => PANICKED,
+    }
+}
+
+/// The value behind a foreign handle (spec §11.7, Handles): a Gardel type declared with
+/// `foreign handle "release"` crosses as the pointer [`Handle::new`] gives.
+///
+/// Gardel calls the release symbol once, when the last reference goes or at the end of the
+/// program, possibly on another thread than the one that made the handle (hence `T: Send`).
+/// The library's `close` may come first, and more than once; after it, every call through
+/// the handle gives [`CLOSED`].
+///
+/// ```ignore
+/// #[no_mangle]
+/// pub unsafe extern "C" fn gsqlite_release(db: *mut c_void) {
+///     unsafe { Handle::<rusqlite::Connection>::release(db) }
+/// }
+/// ```
+pub struct Handle<T: Send> {
+    value: Mutex<Option<T>>,
+}
+
+impl<T: Send> Handle<T> {
+    /// The pointer to give Gardel for `value`. (It returns the raw pointer, not `Self`: a
+    /// handle lives in Gardel's hands from here on.)
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(value: T) -> *mut c_void {
+        Box::into_raw(Box::new(Handle { value: Mutex::new(Some(value)) })) as *mut c_void
+    }
+
+    /// Runs `f` on the value, or gives [`CLOSED`] after a `close`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must come from [`Handle::new`] with the same `T` and not be released yet, which
+    /// holds for a handle Gardel passes to a foreign routine.
+    pub unsafe fn with<R>(ptr: *mut c_void, f: impl FnOnce(&mut T) -> Result<R, Status>) -> Result<R, Status> {
+        // SAFETY: the caller promises `ptr` is a live `Handle<T>`.
+        let h = unsafe { &*(ptr as *const Handle<T>) };
+        // A panic in an earlier `f` (caught by `guard`) leaves the value as it was.
+        let mut v = h.value.lock().unwrap_or_else(|e| e.into_inner());
+        match v.as_mut() {
+            Some(t) => f(t),
+            None => Err(CLOSED),
+        }
+    }
+
+    /// Drops the value now; a second `close` does nothing.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Handle::with`].
+    pub unsafe fn close(ptr: *mut c_void) {
+        // SAFETY: the caller promises `ptr` is a live `Handle<T>`.
+        let h = unsafe { &*(ptr as *const Handle<T>) };
+        let value = h.value.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(value);
+    }
+
+    /// Frees the handle, and the value if it was not closed: the body of a release symbol.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must come from [`Handle::new`] with the same `T`, and is not used again. Gardel
+    /// calls a release symbol once per handle.
+    pub unsafe fn release(ptr: *mut c_void) {
+        // SAFETY: the caller promises `ptr` came from `Box::into_raw` in `new`.
+        drop(unsafe { Box::from_raw(ptr as *mut Handle<T>) });
     }
 }

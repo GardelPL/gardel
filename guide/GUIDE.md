@@ -1749,7 +1749,7 @@ representation {NONE}
 end
 ```
 
-Only effectful foreign routines take or give a handle (a pure one is `E0509`):
+Put the handle in a file of its own: the verifier does not yet see a type declared in the same file as the `functions` module that uses it. Only effectful foreign routines take or give a handle (a pure one is `E0509`):
 
 ```eiffel
 functions SQLITE
@@ -1795,7 +1795,7 @@ pub unsafe extern "C" fn gsqlite_release(db: *mut c_void) {
 }
 ```
 
-A routine that uses the connection goes through `Handle::with(db, |conn| ...)`, which gives `CLOSED` (71) when the handle is closed. The release symbol may run on any thread, since the last reference can go inside parallel code, so a C shim's release must not use thread-local state. `gsqlite` is this library in full, and `examples/sqlite_notes` uses it.
+A routine that uses the connection goes through `Handle::<rusqlite::Connection>::with(db, |conn| ...)`, which gives `CLOSED` (71) when the handle is closed. The release symbol may run on any thread, since the last reference can go inside parallel code, so a C shim's release must not use thread-local state. `gsqlite` is this library in full, and `examples/sqlite_notes` uses it.
 
 #### Runtime Checks, `trusted` Clauses, and Exit Code 70
 

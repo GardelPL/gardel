@@ -429,6 +429,9 @@ pub struct ModuleDecl {
     pub create_routines: Vec<(Visibility, RoutineDecl)>,
     pub feature_routines: Vec<(Visibility, RoutineDecl)>,
     pub invariants: Vec<(String, Expr)>,
+    /// `foreign handle "release"` (§11.7, G.6): the module is an opaque foreign handle whose
+    /// representation is a pointer, released by the runtime through this C symbol.
+    pub foreign_handle: Option<ForeignDecl>,
 }
 
 #[derive(Debug, Clone)]
@@ -1852,6 +1855,7 @@ impl Parser {
         let mut create_routines = Vec::new();
         let mut feature_routines = Vec::new();
         let mut invariants = Vec::new();
+        let mut foreign_handle = None;
 
         while !self.is_kw("end") {
             if self.is_kw("representation") {
@@ -1865,6 +1869,13 @@ impl Parser {
                 }
                 self.next();
                 repr_vis = self.parse_vis()?;
+                if self.is_kw("foreign") && self.tokens.get(self.pos + 1) == Some(&Token::Ident("handle".into())) {
+                    let line = self.lines.get(self.pos).copied().unwrap_or(1);
+                    self.next();
+                    self.next();
+                    let symbol = self.expect_str_lit()?;
+                    foreign_handle = Some(ForeignDecl { abi: "C".into(), symbol, span: line, has_do: false });
+                }
                 if *self.peek() == Token::Pipe {
                     let mut variants = Vec::new();
                     while *self.peek() == Token::Pipe {
@@ -1893,6 +1904,12 @@ impl Parser {
                 } else {
                     let mut fields = Vec::new();
                     while !self.is_section_or_end() {
+                        if self.is_kw("foreign") {
+                            return Err(ParseError {
+                                message: "E0510: foreign_handle_invalid: `foreign handle` must be the whole of a `representation {NONE}`, with no fields (§11.7)".into(),
+                                token_pos: self.pos,
+                            });
+                        }
                         let fname = self.expect_lower_ident()?;
                         self.expect(Token::Colon)?;
                         let ftype = self.parse_type()?;
@@ -1991,6 +2008,7 @@ impl Parser {
             create_routines,
             feature_routines,
             invariants,
+            foreign_handle,
         };
         desugar_nullary_calls(&mut m);
         desugar_routine_values(&mut m);
@@ -10972,7 +10990,10 @@ fn emit_own_boogie_parts(
     ));
 
     let mut implicit_fields = HashSet::new();
-    let hide_repr = scope == BoogieEmitScope::ContractOnly && m.repr_vis == Visibility::None;
+    // A handle (§11.7) has no representation the verifier may see, even in its own module:
+    // its type is uninterpreted, so no two handles are provably equal.
+    let hide_repr = (scope == BoogieEmitScope::ContractOnly && m.repr_vis == Visibility::None)
+        || m.foreign_handle.is_some();
     if !hide_repr {
         match &m.repr {
         ReprKind::Sum(variants) => {
@@ -22637,6 +22658,7 @@ pub fn contract_only_module(m: &ModuleDecl) -> ModuleDecl {
         create_routines,
         feature_routines,
         invariants,
+        foreign_handle: m.foreign_handle.clone(),
     }
 }
 
@@ -24836,6 +24858,7 @@ fn compiler_main() {
                 create_routines: Vec::new(),
                 feature_routines: vec![(Visibility::Any, comb.routine.clone())],
                 invariants: Vec::new(),
+                foreign_handle: None,
             };
             bend_code.push_str(&emit_bend_v2(&dummy_mod));
         }

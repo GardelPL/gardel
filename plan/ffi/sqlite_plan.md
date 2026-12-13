@@ -1,6 +1,6 @@
 # Phase G.6: Foreign Handles and SQLite, Detailed Plan
 
-**Status:** Decisions D1 to D10 approved by the user (2026-12-12). Step 1 (spec and guide) done. The toolchain check of §1 is done.
+**Status:** Decisions D1 to D10 approved by the user (2026-12-12). Step 1 (spec and guide) done; Step 2 (handles in the compiler) done on Windows (2026-12-13). The toolchain check of §1 is done.
 
 **Scope.** G.6 of [`ffi_plan.md`](ffi_plan.md): opaque foreign handle types, their release by the runtime, an explicit `close`, the `gsqlite` package over `rusqlite`, and `examples/sqlite_notes`. G.6b's SQLite service, the reactive wrapper and `todo_api` come after, and reuse the shim and the row format chosen here (D7).
 
@@ -49,12 +49,16 @@ Read from the code on 2026-12-12:
 - [x] `ffi_plan.md`: G-D6 still says `panic = "abort"`; R3 replaced it. Status line, and the G.4/G.5 boxes, which are done.
 
 ### Step 2: Handles in the compiler, tested with C shims
-- [ ] Parser: `foreign handle "sym"` in `representation {NONE}`.
-- [ ] Checks: `E0509`, `E0510`, `E0504` for release symbols; handle types are crossable in effectful routines.
-- [ ] Verifier: a handle type is an uninterpreted type with no fields and no equality.
-- [ ] C backend: the box, `dup`/`drop` calling release on the last drop, the registry and its `atexit` handler, the null check, `void *` across the call (argument and both result forms), the `gardel_ffi.h` prototype.
-- [ ] `gardel-ffi`: `Handle<T>`, `CLOSED`; `ffi-bindings` for release symbols. Trust report.
-- [ ] Tests (C shims, `gcc` only): a counter handle whose release logs to stderr: released once when the last copy goes, once at exit for one still alive, not at all after exit 70; use after close gives `Error(OsError(71))`; a null handle stops with exit 70; `E0509`, `E0510`, `E0504`. A Rust `Handle<T>` test in `rust_shims.rs`.
+- [x] Parser: `foreign handle "sym"` in `representation {NONE}`. `ModuleDecl` gains `foreign_handle`, and the representation is an empty record; a field after the clause is a parse error naming `E0510`. `gardelc fmt` keeps the clause as written.
+- [x] Checks: `E0509`, `E0510`, `E0504` for release symbols; handle types are crossable in effectful routines. `foreign.rs`: `handle_types` gives the build's handles, and the crossing checks take them. Two handles may share a release symbol (same signature); a routine may not use one.
+- [x] Verifier: a handle type is an uninterpreted type with no fields and no equality. Its representation is hidden even in its own module, so no two handles are provably equal; comparing two in code is refused.
+- [x] C backend: the box, `dup`/`drop` calling release on the last drop, the registry and its `atexit` handler, the null check, `void *` across the call (argument and both result forms), the `gardel_ffi.h` prototype. The registry (`GARDEL_HANDLE_RUNTIME` in `c11_typed.rs`) is emitted only into programs that use a handle; its lock is a spin flag, as the allocator's depot uses; the `atexit` handler is installed by the first handle. `gardel_ffi_violation` sets the flag that stops any release after exit 70. Exit 1 (out of memory) still releases, through `atexit`: release frees memory and the runtime has nothing else to protect.
+- [x] `gardel-ffi`: `Handle<T>`, `CLOSED`; `ffi-bindings` for release symbols. Trust report. `Handle<T: Send>` keeps the value in a `Mutex<Option<T>>`: `with` gives `CLOSED` once it is `None`, `close` takes it, `release` frees the box. The bindings of a module check the release symbol of every handle its routines take or give, and handles cross as `*mut c_void`. The trust report lists `handle M  release "sym"  file:line` (JSON `handles`, and `gardelc doc`), and counts handle types only where there are some. `GARDEL_RUST_PROFILE=dev` (D9) is implemented here too, as the spec already gives it.
+- [x] Tests (C shims, `gcc` only): a counter handle whose release logs to stderr: released once when the last copy goes, once at exit for one still alive, not at all after exit 70; use after close gives `Error(OsError(71))`; a null handle stops with exit 70; `E0509`, `E0510`, `E0504`. A Rust `Handle<T>` test in `rust_shims.rs`. `tests/handles.rs` (4 tests; also `E0508` for a reserved release symbol, `==` refused, both null forms, the header's prototypes and the trust report); `rust_shims.rs`: `a_rust_handle_closes_and_is_released_once`.
+
+**Found while testing, not caused by G.6** (each worked around in the tests, recorded here for later):
+- A record type in the *same file* as the `functions` module that uses it is missing from that module's proof context ("undeclared type"), and from the context of a module that uses the functions without naming the type. A type in a file of its own works. So `DB` goes in its own file in `gsqlite`, and the guide says so.
+- In a `program`, `s <- R(x)` where `R` is the program's own routine returning `IO[A]` gives `s` the type `IO[A]` in the verifier (E0199); calling `R(x)` as an action without binding works. And a routine `IO[UNIT]` ending in `IO.print_line` fails the verifier's translation ("cannot assign IO int to IO Unit").
 
 ### Step 3: `gsqlite` and `sqlite_notes`
 - [ ] `gsqlite/native/sqlite` over `rusqlite` (bundled), with `Handle<Connection>`, bound parameters and the JSON row format (D7).

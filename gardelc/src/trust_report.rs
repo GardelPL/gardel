@@ -38,6 +38,8 @@ pub(crate) struct PackageTrust {
     pub services: Vec<(String, String, usize)>,
     /// Rust shim crates in `[native].rust` (G.4): `(directory, crate name)`.
     pub rust: Vec<(String, String)>,
+    /// Handle types (G.6): `(module, release symbol, file, line)`.
+    pub handles: Vec<(String, String, String, usize)>,
     pub routines: Vec<ForeignEntry>,
 }
 
@@ -51,6 +53,7 @@ impl PackageTrust {
             && self.link.is_empty()
             && self.services.is_empty()
             && self.rust.is_empty()
+            && self.handles.is_empty()
             && self.routines.is_empty()
     }
 }
@@ -64,6 +67,7 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
         let files = crate::package_files(&p.manifest, &p.src_dir).map_err(|e| e.message)?;
         let root = fs::canonicalize(&p.dir).unwrap_or_else(|_| p.dir.clone());
         let mut routines = Vec::new();
+        let mut handles = Vec::new();
         for file in &files {
             let text = fs::read_to_string(file).map_err(|e| format!("cannot read `{file}`: {e}"))?;
             let shown = fs::canonicalize(file)
@@ -73,6 +77,9 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
             let (tokens, lines) = crate::tokenize_with_lines(&text).map_err(|e| format!("{file}: {e}"))?;
             let ast = Parser::new_with_lines(tokens, lines).parse_file().map_err(|e| format!("{file}: {e}"))?;
             for m in &ast.modules {
+                if let Some(h) = &m.foreign_handle {
+                    handles.push((m.name.clone(), h.symbol.clone(), shown.clone(), h.span));
+                }
                 for (_, r) in &m.feature_routines {
                     if let Some(entry) = foreign_entry(&m.name, r, &shown) {
                         routines.push(entry);
@@ -96,6 +103,7 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
                     (d.clone(), name)
                 })
                 .collect(),
+            handles,
             routines,
         });
     }
@@ -187,11 +195,13 @@ fn totals(ps: &[PackageTrust]) -> String {
     let c: usize = ps.iter().map(|p| p.c_files.len()).sum();
     let link: usize = ps.iter().map(|p| p.link.len()).sum();
     let rust: usize = ps.iter().map(|p| p.rust.len()).sum();
+    let handles: usize = ps.iter().map(|p| p.handles.len()).sum();
     let with = ps.iter().filter(|p| !p.is_empty()).count();
     // Rust crates are counted only where there are some, so the line of a C-only build stays.
     let rust = if rust == 0 { String::new() } else { format!(", {}", plural(rust, "Rust crate", "Rust crates")) };
+    let handles = if handles == 0 { String::new() } else { format!(", {}", plural(handles, "handle type", "handle types")) };
     format!(
-        "{} ({pure} pure, {} effectful), {}, {}, {}{rust}, {}, in {with} of {}.",
+        "{} ({pure} pure, {} effectful){handles}, {}, {}, {}{rust}, {}, in {with} of {}.",
         plural(routines.len(), "foreign routine", "foreign routines"),
         routines.len() - pure,
         plural(services, "native service", "native services"),
@@ -224,6 +234,9 @@ pub(crate) fn text(ps: &[PackageTrust], deps: &RustDependencies) -> String {
         }
         for (name, sym, line) in &p.services {
             let _ = writeln!(s, "  service {name}  \"{sym}\"  Gardel.toml:{line}");
+        }
+        for (module, sym, file, line) in &p.handles {
+            let _ = writeln!(s, "  handle {module}  release \"{sym}\"  {file}:{line}");
         }
         for e in &p.routines {
             let _ = writeln!(
@@ -274,17 +287,26 @@ pub(crate) fn json(ps: &[PackageTrust], deps: &RustDependencies) -> String {
                 crate::json_str(sym)
             )
         });
+        let handles = p.handles.iter().map(|(module, sym, file, line)| {
+            format!(
+                "{{\"module\": {}, \"release\": {}, \"file\": {}, \"line\": {line}}}",
+                crate::json_str(module),
+                crate::json_str(sym),
+                crate::json_str(file)
+            )
+        });
         let rust = p.rust.iter().map(|(d, n)| {
             format!("{{\"path\": {}, \"crate\": {}}}", crate::json_str(d), crate::json_str(n))
         });
         format!(
-            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"rust\": {}, \"foreign\": {}}}",
+            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"rust\": {}, \"handles\": {}, \"foreign\": {}}}",
             crate::json_str(&p.name),
             crate::json_str(&p.version),
             strs(&p.c_files),
             strs(&p.link),
             crate::json_list(services),
             crate::json_list(rust),
+            crate::json_list(handles),
             crate::json_list(routines)
         )
     });
@@ -324,6 +346,9 @@ pub(crate) fn markdown(ps: &[PackageTrust], deps: &RustDependencies) -> String {
         }
         for (name, sym, line) in &p.services {
             let _ = writeln!(s, "- Native service `{name}`, C symbol `{sym}`, at `Gardel.toml:{line}`");
+        }
+        for (module, sym, file, line) in &p.handles {
+            let _ = writeln!(s, "- Handle `{module}`, released by C symbol `{sym}`, at `{file}:{line}`");
         }
         for e in &p.routines {
             let _ = writeln!(

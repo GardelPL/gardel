@@ -487,11 +487,83 @@ pub(crate) struct TypedC<'a> {
     /// Deduplicated `extern` prototypes for reachable C symbols.
     foreign_protos: Vec<String>,
     foreign_symbols: HashSet<String>,
+    /// Handle types (§11.7, G.6): module name to release symbol.
+    handles: crate::foreign::Handles,
+    /// `extern` prototypes of the release symbols of the handle types in use.
+    handle_protos: Vec<String>,
     pub(crate) errors: Vec<String>,
 }
 
+/// The runtime of foreign handles, emitted once when a program uses a handle type.
+const GARDEL_HANDLE_RUNTIME: &str = r"/* Foreign handles (§11.7, Handles): every live one is in this list, newest first, so
+ * those still alive when the program ends normally are released by an atexit handler.
+ * After a broken foreign contract (exit 70) none is released. */
+typedef struct gardel_handle_node {
+    struct gardel_handle_node *prev, *next;
+    void *ptr; /* NULL once released */
+    void (*release)(void *);
+} gardel_handle_node;
+static gardel_handle_node *gardel_handles = NULL;
+static atomic_flag gardel_handles_lock = ATOMIC_FLAG_INIT;
+static bool gardel_handles_hooked = false;
+static volatile bool gardel_handles_abandoned = false;
+static void gardel_handles_acquire(void) {
+    while (atomic_flag_test_and_set_explicit(&gardel_handles_lock, memory_order_acquire)) {}
+}
+static void gardel_handles_unlock(void) {
+    atomic_flag_clear_explicit(&gardel_handles_lock, memory_order_release);
+}
+/* Takes `n` out of the list; the caller holds the lock. */
+static void *gardel_handle_unlink(gardel_handle_node *n) {
+    void *ptr = n->ptr;
+    if (ptr) {
+        if (n->prev) n->prev->next = n->next; else gardel_handles = n->next;
+        if (n->next) n->next->prev = n->prev;
+        n->prev = n->next = NULL;
+        n->ptr = NULL;
+    }
+    return ptr;
+}
+static void gardel_handles_at_exit(void) {
+    while (!gardel_handles_abandoned) {
+        gardel_handles_acquire();
+        gardel_handle_node *n = gardel_handles;
+        void (*release)(void *) = n ? n->release : NULL;
+        void *ptr = n ? gardel_handle_unlink(n) : NULL;
+        gardel_handles_unlock();
+        if (!n) return;
+        release(ptr);
+    }
+}
+static void gardel_handle_register(gardel_handle_node *n, void *ptr, void (*release)(void *)) {
+    n->ptr = ptr;
+    n->release = release;
+    n->prev = NULL;
+    gardel_handles_acquire();
+    if (!gardel_handles_hooked) {
+        gardel_handles_hooked = true;
+        atexit(gardel_handles_at_exit);
+    }
+    n->next = gardel_handles;
+    if (gardel_handles) gardel_handles->prev = n;
+    gardel_handles = n;
+    gardel_handles_unlock();
+}
+/* The last reference went: release now, unless the exit handler already did. */
+static void gardel_handle_drop(gardel_handle_node *n) {
+    gardel_handles_acquire();
+    void *ptr = gardel_handle_unlink(n);
+    gardel_handles_unlock();
+    if (ptr && !gardel_handles_abandoned) n->release(ptr);
+}
+
+";
+
 /// The C types a foreign routine's parameter of Gardel type `ty` crosses as (§11.7, G-D4).
-fn foreign_c_param_types(ty: &str) -> Result<&'static [&'static str], String> {
+fn foreign_c_param_types(ty: &str, handles: &crate::foreign::Handles) -> Result<&'static [&'static str], String> {
+    if crate::foreign::is_handle(ty, handles) {
+        return Ok(&["void*"]);
+    }
     Ok(match ty {
         "NAT" | "U64" => &["uint64_t"],
         "I64" => &["int64_t"],
@@ -505,21 +577,25 @@ fn foreign_c_param_types(ty: &str) -> Result<&'static [&'static str], String> {
 
 /// The C prototype, without `extern` and `;`, that the shim defining `symbol` must match.
 /// The wrapper's declaration and `build/gardel_ffi.h` both use it (§11.7, N6, N7).
-pub(crate) fn foreign_c_prototype(rd: &RoutineDecl, symbol: &str) -> Result<String, String> {
+pub(crate) fn foreign_c_prototype(
+    rd: &RoutineDecl,
+    symbol: &str,
+    handles: &crate::foreign::Handles,
+) -> Result<String, String> {
     let mut params: Vec<String> = Vec::new();
     for (_, t) in &rd.params {
-        params.extend(foreign_c_param_types(&cnorm(t))?.iter().map(|s| s.to_string()));
+        params.extend(foreign_c_param_types(&cnorm(t), handles)?.iter().map(ToString::to_string));
     }
     let ret = cnorm(&rd.ret_type);
     let payload = cnorm(crate::foreign::unwrap_io_type(&ret).unwrap_or(&ret));
     let c_ret = match crate::foreign::unwrap_result_io_error(&payload).map(cnorm) {
         Some(ok_ty) => {
             if ok_ty != "UNIT" {
-                params.push(format!("{}*", TypedC::c_abi_value_type(&ok_ty)?));
+                params.push(format!("{}*", TypedC::c_abi_value_type(&ok_ty, handles)?));
             }
             "int32_t"
         }
-        None => TypedC::c_abi_value_type(&payload)?,
+        None => TypedC::c_abi_value_type(&payload, handles)?,
     };
     let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
     Ok(format!("{c_ret} {symbol}({params})"))
@@ -538,7 +614,10 @@ impl<'a> TypedC<'a> {
                 mods.push(m);
             }
         }
+        let handles = crate::foreign::handle_types(mods.iter().copied());
         TypedC {
+            handles,
+            handle_protos: Vec::new(),
             mods,
             root,
             struct_fwd: Vec::new(),
@@ -760,6 +839,30 @@ impl<'a> TypedC<'a> {
         self.check_bounds(md, &targs)?;
         self.done_types.insert(inst.clone());
         self.struct_fwd.push(format!("struct {inst};\n"));
+        if let Some(h) = &md.foreign_handle {
+            let sym = h.symbol.clone();
+            self.handle_protos.push(format!("extern void {sym}(void*);\n"));
+            self.type_defs.push(format!(
+                "/* {} (foreign handle \"{sym}\") */\n\
+                 struct {inst} {{\n    _Atomic uint64_t _rc;\n    gardel_handle_node h;\n}};\n\
+                 static inline struct {inst}* make_{inst}(void* ptr) {{\n\
+                 \x20   struct {inst}* r = (struct {inst}*)gardel_alloc(sizeof(struct {inst}));\n\
+                 \x20   atomic_init(&r->_rc, 1);\n\
+                 \x20   gardel_handle_register(&r->h, ptr, {sym});\n\
+                 \x20   return r;\n}}\n\
+                 static inline struct {inst}* dup_{inst}(struct {inst}* p) {{\n    atomic_fetch_add_explicit(&p->_rc, 1, memory_order_relaxed);\n    return p;\n}}\n\n",
+                crate::resolve::readable(&md.name)
+            ));
+            self.rc_protos.push(format!("static void drop_{inst}(struct {inst}* p);\n"));
+            self.bodies.push(format!(
+                "static void drop_{inst}(struct {inst}* p) {{\n\
+                 \x20   if (p && gardel_rc_release(&p->_rc)) {{\n\
+                 \x20       gardel_handle_drop(&p->h);\n\
+                 \x20       gardel_free(p, sizeof(struct {inst}));\n\
+                 \x20   }}\n}}\n\n"
+            ));
+            return Ok(());
+        }
         let self_ty = cnorm(ty);
         let mut def = String::new();
         // (variant or None for a record, fields: name, Gardel type, C type)
@@ -1670,7 +1773,10 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
         body
     }
 
-    fn c_abi_value_type(ty: &str) -> Result<&'static str, String> {
+    fn c_abi_value_type(ty: &str, handles: &crate::foreign::Handles) -> Result<&'static str, String> {
+        if crate::foreign::is_handle(ty, handles) {
+            return Ok("void*");
+        }
         Ok(match ty {
             "NAT" | "U64" => "uint64_t",
             "I64" => "int64_t",
@@ -1762,24 +1868,28 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
                     c_call_args.push(format!("{cn}.data"));
                     c_call_args.push(format!("(size_t){cn}.len"));
                 }
+                _ if crate::foreign::is_handle(&ty, &self.handles) => {
+                    c_abi_params.push("void*".into());
+                    c_call_args.push(format!("{cn}->h.ptr"));
+                }
                 _ => return Err(format!("unsupported foreign parameter type `{ty}`")),
             }
         }
 
         let c_ret_ty: &str = if let Some(ok_ty) = &result_ok_ty {
             if ok_ty != "UNIT" {
-                let out_ct = Self::c_abi_value_type(ok_ty)?;
+                let out_ct = Self::c_abi_value_type(ok_ty, &self.handles)?;
                 c_abi_params.push(format!("{out_ct}*"));
                 c_call_args.push("&_out".into());
             }
             "int32_t"
         } else {
-            Self::c_abi_value_type(&payload_ty)?
+            Self::c_abi_value_type(&payload_ty, &self.handles)?
         };
 
         // One definition of the prototype serves this declaration and `build/gardel_ffi.h`,
         // which the build force-includes, so `gcc` checks the shim's definition against it.
-        let proto = foreign_c_prototype(rd, &fd.symbol)?;
+        let proto = foreign_c_prototype(rd, &fd.symbol, &self.handles)?;
         debug_assert!(proto.starts_with(c_ret_ty) && c_abi_params.iter().all(|p| proto.contains(p.as_str())));
         if self.foreign_symbols.insert(fd.symbol.clone()) {
             self.foreign_protos.push(format!("extern {proto};\n"));
@@ -1816,9 +1926,18 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
                      \x20   }}\n"
                 ));
             } else {
-                let out_ct = Self::c_abi_value_type(ok_ty)?;
+                let out_ct = Self::c_abi_value_type(ok_ty, &self.handles)?;
                 let mut ok_branch = String::new();
+                if crate::foreign::is_handle(ok_ty, &self.handles) {
+                    let h_inst = c_instance_name(ok_ty);
+                    self.ctype(ok_ty)?;
+                    ok_branch.push_str(&format!(
+                        "        if (_out == NULL) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.handle\"); }}\n\
+                         \x20       _res = make_{res_inst}_Ok(make_{h_inst}(_out));\n"
+                    ));
+                }
                 match ok_ty.as_str() {
+                    _ if !ok_branch.is_empty() => {}
                     "BOOL" => {
                         ok_branch.push_str(&format!(
                             "        if (_out > 1) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.range\"); }}\n\
@@ -1874,6 +1993,15 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
                     code.push_str(&format!(
                         "    gardel_bytes _raw = {call_expr};\n\
                          \x20   GardelBytes _res = {{ (const uint8_t*)_raw.data, (uint64_t)_raw.len, _raw.owner }};\n"
+                    ));
+                }
+                p if crate::foreign::is_handle(p, &self.handles) => {
+                    let payload_ct = self.ctype(&payload_ty)?;
+                    let h_inst = c_instance_name(&payload_ty);
+                    code.push_str(&format!(
+                        "    void* _raw = {call_expr};\n\
+                         \x20   if (_raw == NULL) {{ gardel_ffi_violation(\"{mod_disp}.{rname}.handle\"); }}\n\
+                         \x20   {payload_ct} _res = make_{h_inst}(_raw);\n"
                     ));
                 }
                 _ => {
@@ -4001,6 +4129,13 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
              static inline void gardel_env_dup(struct gardel_env* e) {\n    if (e) atomic_fetch_add_explicit(&e->rc, 1, memory_order_relaxed);\n}\n\
              static inline void gardel_env_drop(struct gardel_env* e) {\n    if (e && gardel_rc_release(&e->rc)) e->drop(e);\n}\n\n",
         );
+        if !self.handle_protos.is_empty() {
+            out.push_str(GARDEL_HANDLE_RUNTIME);
+            for s in &self.handle_protos {
+                out.push_str(s);
+            }
+            out.push('\n');
+        }
         for s in &self.struct_fwd {
             out.push_str(s);
         }
@@ -4100,12 +4235,14 @@ static struct SEQ_STRING* gardel_main_args(int argc, char** argv) {
                  }\n",
             );
             if self.has_foreign {
-                out.push_str(
-                    "static void gardel_ffi_violation(const char *what) {\n\
+                let abandon = if self.handle_protos.is_empty() { "" } else { "    gardel_handles_abandoned = true;\n" };
+                out.push_str(&format!(
+                    "static void gardel_ffi_violation(const char *what) {{\n\
                      \x20   fprintf(stderr, \"error: foreign contract violated: %s\\n\", what);\n\
+                     {abandon}\
                      \x20   exit(70);\n\
-                     }\n",
-                );
+                     }}\n",
+                ));
             }
             out.push('\n');
             for s in &self.foreign_protos {

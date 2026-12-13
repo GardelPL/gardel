@@ -4,7 +4,7 @@
 
 //! Static checks for `foreign "C" "<symbol>"` routines (Phase G, §11.7).
 //!
-//! Enforces `E0501` through `E0508`:
+//! Enforces `E0501` through `E0510`:
 //! - `E0501: foreign_type_not_crossable`
 //! - `E0502: foreign_with_do`
 //! - `E0503: foreign_misplaced`
@@ -13,6 +13,8 @@
 //! - `E0506: trusted_outside_foreign`
 //! - `E0507: foreign_in_contract`
 //! - `E0508: foreign_symbol_invalid`
+//! - `E0509: foreign_handle_in_pure`
+//! - `E0510: foreign_handle_invalid`
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -29,6 +31,34 @@ pub(crate) const E0505: &str = "E0505: foreign_ensure_unchecked";
 pub(crate) const E0506: &str = "E0506: trusted_outside_foreign";
 pub(crate) const E0507: &str = "E0507: foreign_in_contract";
 pub(crate) const E0508: &str = "E0508: foreign_symbol_invalid";
+pub(crate) const E0509: &str = "E0509: foreign_handle_in_pure";
+pub(crate) const E0510: &str = "E0510: foreign_handle_invalid";
+
+/// Each C symbol of the build, for `E0504`: `(module, routine, (parameter types, result))`.
+type Symbols = BTreeMap<String, (String, String, (Vec<String>, String))>;
+
+/// The handle types of a build (§11.7, G.6): module name to release symbol.
+pub(crate) type Handles = HashMap<String, String>;
+
+/// The handle types among `modules`.
+pub(crate) fn handle_types<'m>(modules: impl IntoIterator<Item = &'m ModuleDecl>) -> Handles {
+    modules
+        .into_iter()
+        .filter_map(|m| m.foreign_handle.as_ref().map(|h| (m.name.clone(), h.symbol.clone())))
+        .collect()
+}
+
+/// Whether `ty` is one of `handles`.
+pub(crate) fn is_handle(ty: &str, handles: &Handles) -> bool {
+    handles.contains_key(strip_prelude_qual(ty))
+}
+
+/// Whether a parameter or the result value of `r` is a handle.
+fn mentions_handle(r: &RoutineDecl, handles: &Handles) -> bool {
+    let payload = unwrap_io_type(&r.ret_type).unwrap_or(&r.ret_type);
+    let value = unwrap_result_io_error(payload).unwrap_or(payload);
+    r.params.iter().any(|(_, t)| is_handle(t, handles)) || is_handle(value, handles)
+}
 
 /// Ghost (`specify`) routine information used to decide whether a foreign `ensure`
 /// clause can be compiled to a C runtime check (shared between G.1 and G.3).
@@ -213,31 +243,32 @@ fn split_two_type_args(inner: &str) -> Option<(&str, &str)> {
     Some((inner[..idx].trim(), inner[idx + 1..].trim()))
 }
 
-/// Whether `ty` is a crossable C-ABI parameter type (G-D4, N7).
-pub(crate) fn is_crossable_param_type(ty: &str) -> bool {
+/// Whether `ty` is a crossable C-ABI parameter type (G-D4, N7); a handle crosses too, which
+/// `E0509` confines to effectful routines.
+pub(crate) fn is_crossable_param_type(ty: &str, handles: &Handles) -> bool {
     matches!(
         strip_prelude_qual(ty),
         "NAT" | "U64" | "I64" | "F64" | "BOOL" | "CHAR" | "BYTES" | "STRING"
-    )
+    ) || is_handle(ty, handles)
 }
 
 /// A result's value type: the parameter types but `STRING` (N7), plus `UNIT`, which
 /// crosses as a C `void` result, or as a status alone in `RESULT[IO_ERROR, UNIT]`.
-fn is_crossable_value_result(ty: &str) -> bool {
+fn is_crossable_value_result(ty: &str, handles: &Handles) -> bool {
     matches!(
         strip_prelude_qual(ty),
         "NAT" | "U64" | "I64" | "F64" | "BOOL" | "CHAR" | "BYTES" | "UNIT"
-    )
+    ) || is_handle(ty, handles)
 }
 
 /// Whether `ty` is a crossable C-ABI return type (G-D4, N6, N7), allowing an outer `IO[...]`.
-pub(crate) fn is_crossable_result_type(ty: &str) -> bool {
+pub(crate) fn is_crossable_result_type(ty: &str, handles: &Handles) -> bool {
     let payload = unwrap_io_type(ty).unwrap_or(ty);
-    if is_crossable_value_result(payload) {
+    if is_crossable_value_result(payload, handles) {
         return true;
     }
     if let Some(ok_ty) = unwrap_result_io_error(payload) {
-        return is_crossable_value_result(ok_ty);
+        return is_crossable_value_result(ok_ty, handles);
     }
     false
 }
@@ -417,14 +448,20 @@ pub(crate) fn project_ffi_prototypes<'m>(
     services: &[(String, String)],
 ) -> Vec<String> {
     let mut seen = BTreeMap::new();
-    for m in modules {
+    let modules: Vec<&ModuleDecl> = modules.collect();
+    let handles = handle_types(modules.iter().copied());
+    for m in &modules {
         for (_, r) in m.feature_routines.iter() {
             if let Some(f) = &r.foreign {
-                if let Ok(p) = crate::c11_typed::foreign_c_prototype(r, &f.symbol) {
+                if let Ok(p) = crate::c11_typed::foreign_c_prototype(r, &f.symbol, &handles) {
                     seen.entry(f.symbol.clone()).or_insert(p);
                 }
             }
         }
+    }
+    // A handle's release symbol (§11.7, Handles).
+    for sym in handles.values() {
+        seen.entry(sym.clone()).or_insert_with(|| format!("void {sym}(void*)"));
     }
     for (_, sym) in services {
         seen.entry(sym.clone())
@@ -439,14 +476,18 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
     let specify_info = collect_specify_info(units, prelude_mode);
 
     // Track symbol -> (module, routine, canonical_sig) for E0504.
-    let mut symbols: BTreeMap<String, (String, String, (Vec<String>, String))> = BTreeMap::new();
+    let mut symbols: Symbols = BTreeMap::new();
     // Track all foreign routines (module_name, routine_name) for E0507.
     let mut foreign_routines: HashSet<(String, String)> = HashSet::new();
     // The effectful (`IO[A]`) ones among them, for the §11.1 call check.
     let mut effectful_foreign: HashSet<(String, String)> = HashSet::new();
+    let handles = handle_types(units.iter().flat_map(|u| &u.ast.modules));
 
     for u in units {
         for m in &u.ast.modules {
+            if let Some(h) = &m.foreign_handle {
+                check_handle_decl(u, m, h, &mut symbols, &mut diags);
+            }
             let sections: [(&str, &[(crate::Visibility, RoutineDecl)]); 3] = [
                 ("create", &m.create_routines),
                 ("feature", &m.feature_routines),
@@ -559,9 +600,25 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
                         ));
                     }
 
+                    // E0509: a handle crosses only in an effectful routine.
+                    if unwrap_io_type(&r.ret_type).is_none() && mentions_handle(r, &handles) {
+                        diags.push(make_diag(
+                            E0509,
+                            &m.name,
+                            &r.name,
+                            "foreign_handle_in_pure",
+                            format!(
+                                "{E0509}: pure foreign routine `{}.{}` takes or gives a handle; a call through a handle is never deterministic, so the routine must return `IO[...]` (§11.7, Handles)",
+                                m.name, r.name
+                            ),
+                            u,
+                            Some(fd.span),
+                        ));
+                    }
+
                     // E0501: parameter and return types must be crossable.
                     for (pname, pty) in &r.params {
-                        if !is_crossable_param_type(pty) {
+                        if !is_crossable_param_type(pty, &handles) {
                             diags.push(make_diag(
                                 E0501,
                                 &m.name,
@@ -576,7 +633,7 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
                             ));
                         }
                     }
-                    if !is_crossable_result_type(&r.ret_type) {
+                    if !is_crossable_result_type(&r.ret_type, &handles) {
                         diags.push(make_diag(
                             E0501,
                             &m.name,
@@ -663,6 +720,75 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
     }
 
     diags
+}
+
+/// `E0510`, `E0508` and `E0504` for a `foreign handle` declaration (§11.7, Handles).
+fn check_handle_decl(
+    u: &SourceUnit,
+    m: &ModuleDecl,
+    h: &crate::ForeignDecl,
+    symbols: &mut Symbols,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let has_fields = match &m.repr {
+        crate::ReprKind::Product(fs) => !fs.is_empty(),
+        crate::ReprKind::Sum(_) => true,
+    };
+    let problem = if m.repr_vis != crate::Visibility::None {
+        Some("its representation must be `{NONE}`")
+    } else if has_fields {
+        Some("the module may have no fields or variants")
+    } else if m.satisfies.is_some() {
+        Some("a handle satisfies no concept: two handles cannot be compared")
+    } else if !m.type_params.is_empty() {
+        Some("a handle type has no type parameters")
+    } else {
+        None
+    };
+    if let Some(why) = problem {
+        diags.push(make_diag(
+            E0510,
+            &m.name,
+            &m.name,
+            "foreign_handle_invalid",
+            format!("{E0510}: `foreign handle` in `{}`: {why} (§11.7, Handles)", m.name),
+            u,
+            Some(h.span),
+        ));
+    }
+    if !is_valid_c_symbol(&h.symbol) {
+        let detail = reserved_c_name(&h.symbol).unwrap_or("is not a valid C identifier `[A-Za-z_][A-Za-z0-9_]*`");
+        diags.push(make_diag(
+            E0508,
+            &m.name,
+            &m.name,
+            "foreign_symbol_invalid",
+            format!("{E0508}: release symbol {:?} of handle `{}` {detail} (§11.7)", h.symbol, m.name),
+            u,
+            Some(h.span),
+        ));
+        return;
+    }
+    // A release symbol is `void sym(void *)`: two handles may share one, nothing else may.
+    let sig = (vec!["void*".to_string()], "release".to_string());
+    match symbols.get(&h.symbol) {
+        Some((prev_mod, prev_r, prev_sig)) if *prev_sig != sig => diags.push(make_diag(
+            E0504,
+            &m.name,
+            &m.name,
+            "foreign_symbol_clash",
+            format!(
+                "{E0504}: release symbol {:?} of handle `{}` clashes with `{prev_mod}.{prev_r}` (different signatures) (§11.7)",
+                h.symbol, m.name
+            ),
+            u,
+            Some(h.span),
+        )),
+        Some(_) => {}
+        None => {
+            symbols.insert(h.symbol.clone(), (m.name.clone(), "release".to_string(), sig));
+        }
+    }
 }
 
 pub(crate) const IO_BOUNDARY: &str = "Phase 4 (IO Boundary Violation)";
