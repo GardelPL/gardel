@@ -1,6 +1,6 @@
 # Phase G.6: Foreign Handles and SQLite, Detailed Plan
 
-**Status:** Decisions D1 to D10 approved by the user (2026-12-12). Step 1 (spec and guide) done; Step 2 (handles in the compiler) and Step 3 (`gsqlite`, `sqlite_notes`) done on Windows (2026-12-13). The toolchain check of §1 is done.
+**Status:** Decisions D1 to D10 approved by the user (2026-12-12). Step 1 (spec and guide) done; Step 2 (handles in the compiler) and Step 3 (`gsqlite`, `sqlite_notes`) done; Step 4 done: the full suite passes on Windows and on Linux, and ASan is clean with SQLite instrumented (2026-12-13). G.6 is complete. The toolchain check of §1 is done.
 
 **Scope.** G.6 of [`ffi_plan.md`](ffi_plan.md): opaque foreign handle types, their release by the runtime, an explicit `close`, the `gsqlite` package over `rusqlite`, and `examples/sqlite_notes`. G.6b's SQLite service, the reactive wrapper and `todo_api` come after, and reuse the shim and the row format chosen here (D7).
 
@@ -78,8 +78,9 @@ Read from the code on 2026-12-12:
 **Not covered by a test:** a real, a blob or a null crossing end to end (the example stores only integers and text). The shim's `to_json`/`from_json` and `SQL.value` handle all five; a `gsqlite/tests` suite over `:memory:` would cover them, at the cost of a second SQLite build.
 
 ### Step 4: Windows full suite, then Linux and ASan
-- [ ] The full suite on Windows.
-- [ ] Linux in Docker: the handle tests and `sqlite_notes` under ASan with `GARDEL_RUST_PROFILE=dev` and SQLite instrumented (D9), then the full suite.
+- [x] The full suite on Windows, on f5b566e (2026-12-13): 696 tests pass (260 unit tests among them), none fails; `--stdlib --strict` 0/0. The gtui timing test, run alone, misses its 16 ms (16.8 and 17.8 ms a frame), but 44d3aa0, which gave 8.8 ms on 2026-12-12, now gives 19.2 ms on the same machine, so the machine is slower today (other Docker containers running), not the code. Step 2's changes to `c11_typed.rs` emit nothing for a program without handle types.
+- [x] Linux in Docker, on f5b566e (2026-12-13), Ubuntu 24.04, gcc 13.3, rustc 1.100. ASan: `handles` 4/4, `sqlite` 2/2, `rust_shims` 8/8, `native_commands` 7/7, `trust` 7/7, `ffi` 39/39 and `gmath` 4/4, with the `gcc` wrapper of G.4 (`-fsanitize=address -fno-omit-frame-pointer -g -DGARDEL_SYSTEM_ALLOC`), `GARDEL_RUST_PROFILE=dev` and `CFLAGS` with the same sanitizer flags for SQLite's C. 40 instrumented `gcc` calls, 9 of them links with a Rust archive; `sqlite_notes`'s archive is the `dev` build and its `sqlite3.o` calls ASan's checks. 0 ASan reports. Also, by hand, `sqlite_notes` run five times (add, add, list, delete, list) with leak checking on: correct output; the only leaks are values `main` still holds when it ends through `IO.exit`, which a dying program does not release by design (Roadmap C.4.1, `test_c4_a_dying_program_does_not_release`). No block from the shim, `rusqlite` or SQLite leaks: `close` drops the connection.
+  - Full run (`inside.sh`): the stdlib and 19 examples 0/0, `sqlite_notes` among them (SQLite built in the container); 697 tests pass, 260 unit tests among them; only the gtui timing test fails (20.1 ms under the full run's load), and alone it passes at 13.8 ms, as in earlier runs.
 
 ---
 

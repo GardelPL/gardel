@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 planned in [`sqlite_plan.md`](sqlite_plan.md), decisions under review. Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
+Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -286,10 +286,10 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: changing a parameter type in the `.gdl` file without updating the shim fails the build with a Rust type error.
 
 #### G.6 Effectful routines and handles: SQLite
-- [ ] Opaque handle types: `foreign handle DB release "gsqlite_close"` declares a module with `representation {NONE}` (like `CONN_ID`), crossing as `void *`. The runtime calls the release symbol when the last reference goes, and at exit.
-- [ ] An explicit `close(db): IO[UNIT]`. Using a handle after `close` returns `Error(Closed)` from the shim, not undefined behavior: the shim keeps a closed flag.
-- [ ] `native/sqlite`: a Rust shim over `rusqlite` with SQLite bundled, so no system library. Gardel module `SQLITE` with `open`, `exec`, `query` (rows returned as `BYTES` and decoded in Gardel) and `close`.
-- [ ] `examples/sqlite_notes`: a command-line notes program that adds, lists and deletes rows. Row decoding goes through a `RESULT`-returning gateway.
+- [x] Opaque handle types (as built: `foreign handle "gsqlite_release"` in the module, `sqlite_plan.md` D1): `foreign handle DB release "gsqlite_close"` declares a module with `representation {NONE}` (like `CONN_ID`), crossing as `void *`. The runtime calls the release symbol when the last reference goes, and at exit.
+- [x] An explicit `close(db): IO[UNIT]` (as built: a closed handle gives `OsError(71)`, D6). Using a handle after `close` returns `Error(Closed)` from the shim, not undefined behavior: the shim keeps a closed flag.
+- [x] `native/sqlite`: a Rust shim over `rusqlite` with SQLite bundled, so no system library. Gardel module `SQLITE` with `open`, `exec`, `query` (rows returned as `BYTES` and decoded in Gardel) and `close`.
+- [x] `examples/sqlite_notes`: a command-line notes program that adds, lists and deletes rows. Row decoding goes through a `RESULT`-returning gateway.
 - Acceptance: the example verifies 0/0 and runs on both platforms. AddressSanitizer clean on Linux with the shim built in debug mode.
 
 #### G.6b Native commands: SQLite for reactive programs (§1.6, G-D7)
