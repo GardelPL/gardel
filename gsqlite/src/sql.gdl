@@ -1,0 +1,176 @@
+-- The row format of `SQLITE`: statement parameters to JSON, and JSON rows back to values.
+--
+-- A value is tagged, so no type is guessed: `null`, `{"i":"42"}`, `{"r":"1.5"}`,
+-- `{"t":"text"}`, `{"b":"68656c"}` (hexadecimal). Integers and reals travel as text, so
+-- no precision is lost in JSON numbers. Parameters are an array of values, and rows an
+-- array of arrays of values.
+functions SQL
+
+feature {ANY}
+
+  -- `ps` as the parameters of `SQLITE.exec` or `SQLITE.query`, bound to `?1`, `?2`, ...
+  params(ps: LIST[SQL_VALUE]): BYTES
+    do
+      SQL.cat(LIST.empty.prepend("]").prepend(SQL.cat(SQL.values_json(ps), ",")).prepend("["), "").to_utf8
+    end
+
+  -- The rows `SQLITE.query` gave, or `Error(OsError(70))` if they are not in the row format,
+  -- which only a broken shim gives.
+  rows(b: BYTES): RESULT[IO_ERROR, LIST[LIST[SQL_VALUE]]]
+    do
+      match JSON.parse(b)
+        case Ok(j) then
+          if j.is_array then
+            match SQL.row_list(j, j.count, LIST.empty)
+              case Some(rs) then Ok(rs)
+              case None then Error(OsError(70))
+            end
+          else
+            Error(OsError(70))
+          end
+        case Error(_) then Error(OsError(70))
+      end
+    end
+
+  -- UTF-8 bytes as text, as `SQLITE.message` gives them ("" if they are not UTF-8).
+  text(b: BYTES): STRING
+    do
+      match STRING.from_utf8(b)
+        case Ok(s) then s
+        case Error(_) then ""
+      end
+    end
+
+  -- One value in the row format.
+  value_json(v: SQL_VALUE): STRING
+    do
+      match v
+        case SqlNull then "null"
+        case SqlInt(i) then SQL.tagged_json("i", JSON.string(NUMBER_TEXT.i64_to_text(i)))
+        case SqlReal(t) then SQL.tagged_json("r", JSON.string(t))
+        case SqlText(t) then SQL.tagged_json("t", JSON.string(t))
+        case SqlBlob(b) then
+          if b.length <= 9223372036854775807 then
+            SQL.tagged_json("b", JSON.string(HEX.encode(b)))
+          else
+            "null"
+          end
+      end
+    end
+
+feature {NONE}
+
+  -- `{"tag":s}`.
+  tagged_json(tag: STRING, s: JSON): STRING
+    do
+      SQL.cat(LIST.empty.prepend("}").prepend(s.to_text).prepend("\":").prepend(tag).prepend("{\""), "")
+    end
+
+  -- `parts` with `sep` between each two. Text longer than memory cannot exist, so the
+  -- test that it fits always holds when the program runs.
+  cat(parts: LIST[STRING], sep: STRING): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, sep) then TEXT_FORMAT.join(parts, sep) else "" end
+    end
+
+  -- Each value of `ps` in the row format.
+  values_json(ps: LIST[SQL_VALUE]): LIST[STRING]
+    variant
+      ps.length
+    do
+      if ps.length > 0 then
+        SQL.values_json(ps.tail).prepend(SQL.value_json(ps.head))
+      else
+        LIST.empty
+      end
+    end
+
+  -- The first `i` items of the array `j`, each a row, before `acc`.
+  row_list(j: JSON, i: NAT, acc: LIST[LIST[SQL_VALUE]]): OPTION[LIST[LIST[SQL_VALUE]]]
+    variant
+      i
+    do
+      if i = 0 then
+        Some(acc)
+      else
+        match j.item(i - 1)
+          case Some(r) then
+            if r.is_array then
+              match SQL.row(r, r.count, LIST.empty)
+                case Some(vs) then SQL.row_list(j, i - 1, acc.prepend(vs))
+                case None then None
+              end
+            else
+              None
+            end
+          case None then None
+        end
+      end
+    end
+
+  -- The first `i` values of the row `r`, before `acc`.
+  row(r: JSON, i: NAT, acc: LIST[SQL_VALUE]): OPTION[LIST[SQL_VALUE]]
+    variant
+      i
+    do
+      if i = 0 then
+        Some(acc)
+      else
+        match r.item(i - 1)
+          case Some(v) then
+            match SQL.value(v)
+              case Some(x) then SQL.row(r, i - 1, acc.prepend(x))
+              case None then None
+            end
+          case None then None
+        end
+      end
+    end
+
+  -- One value in the row format.
+  value(j: JSON): OPTION[SQL_VALUE]
+    do
+      if j.is_null then
+        Some(SqlNull)
+      else
+        match SQL.tagged(j, "i")
+          case Some(s) then
+            match JSON.number(s)
+              case Some(n) then
+                match n.as_int
+                  case Some(i) then Some(SqlInt(i))
+                  case None then None
+                end
+              case None then None
+            end
+          case None then
+            match SQL.tagged(j, "t")
+              case Some(s) then Some(SqlText(s))
+              case None then
+                match SQL.tagged(j, "r")
+                  case Some(s) then Some(SqlReal(s))
+                  case None then
+                    match SQL.tagged(j, "b")
+                      case Some(s) then
+                        match HEX.decode(s)
+                          case Ok(bs) then Some(SqlBlob(bs))
+                          case Error(_) then None
+                        end
+                      case None then None
+                    end
+                end
+            end
+        end
+      end
+    end
+
+  -- The string under `key` in the object `j`, if it has one.
+  tagged(j: JSON, key: STRING): OPTION[STRING]
+    do
+      match j.field(key)
+        case Some(x) then x.as_string
+        case None then None
+      end
+    end
+
+end

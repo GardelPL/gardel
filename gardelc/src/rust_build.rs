@@ -290,10 +290,18 @@ pub(crate) fn bindings(name: &str, module: &crate::ModuleDecl, handles: &crate::
          // in the crate's `lib.rs` as `mod {};`.\n",
         bindings_file_stem(name)
     );
+    // Types as the module's own package writes them, whichever project builds it: a client
+    // build names `DB` of `gsqlite` internally as `PK7_GSQLITE_DB`.
+    let shown_module = crate::resolve::readable(&module.name);
+    let own = shown_module.rsplit_once("::").map(|(p, _)| format!("{p}::"));
+    let shown = |t: &str| {
+        let t = crate::resolve::readable(t);
+        own.as_ref().map_or(t.clone(), |p| t.replace(p.as_str(), ""))
+    };
     for (_, r) in &module.feature_routines {
         let Some(f) = &r.foreign else { continue };
-        let params: Vec<String> = r.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
-        s.push_str(&format!("\n/// `{name}.{}({}): {}`\n", r.name, params.join(", "), r.ret_type));
+        let params: Vec<String> = r.params.iter().map(|(n, t)| format!("{n}: {}", shown(t))).collect();
+        s.push_str(&format!("\n/// `{name}.{}({}): {}`\n", r.name, params.join(", "), shown(&r.ret_type)));
         match foreign_rust_fn_type(r, handles) {
             Ok(ty) => s.push_str(&format!("const _: {ty} = crate::{};\n", f.symbol)),
             Err(e) => s.push_str(&format!("// not checked: {e}\n")),
@@ -320,7 +328,7 @@ pub(crate) fn bindings(name: &str, module: &crate::ModuleDecl, handles: &crate::
     for (handle, sym) in released {
         s.push_str(&format!(
             "\n/// The release of handle `{}`\nconst _: unsafe extern \"C\" fn(*mut ::std::ffi::c_void) = crate::{sym};\n",
-            crate::resolve::readable(&handle)
+            shown(&handle)
         ));
     }
     s

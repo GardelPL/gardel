@@ -1,0 +1,248 @@
+-- Notes in an SQLite database, through `gsqlite`:
+--
+--   sqlite_notes [--db PATH] add TEXT    adds a note and prints its id
+--   sqlite_notes [--db PATH] list        prints each note: its id, a tab, its text
+--   sqlite_notes [--db PATH] delete ID   deletes a note
+--
+-- The database is `notes.db` unless `--db` gives another file. The text of a note is bound
+-- as a parameter, never spliced into the SQL, so any text is stored as it is.
+program SQLITE_NOTES
+
+feature {ANY}
+
+  -- The `i`th of `xs`, or "" if it has fewer.
+  arg(xs: LIST[STRING], i: NAT): STRING
+    variant
+      i
+    do
+      if xs.length = 0 then
+        ""
+      else if i = 0 then
+        xs.head
+      else
+        arg(xs.tail, i - 1)
+      end end
+    end
+
+  -- Where the command starts: after `--db PATH` if it is given.
+  start(xs: LIST[STRING]): NAT
+    do
+      if arg(xs, 0).equals("--db") then 2 else 0 end
+    end
+
+  db_path(xs: LIST[STRING]): STRING
+    do
+      if arg(xs, 0).equals("--db") then arg(xs, 1) else "notes.db" end
+    end
+
+  usage: STRING
+    do
+      "usage: sqlite_notes [--db PATH] add TEXT | list | delete ID"
+    end
+
+  schema: STRING
+    do
+      "create table if not exists notes (id integer primary key, text text not null check (length(text) > 0))"
+    end
+
+  no_params: BYTES
+    do
+      SQL.params(LIST.empty)
+    end
+
+  one(v: SQL_VALUE): BYTES
+    do
+      SQL.params(LIST.empty.prepend(v))
+    end
+
+  -- The id `s` gives, if it is an integer.
+  id_of(s: STRING): OPTION[I64]
+    do
+      match JSON.number(s)
+        case Some(n) then n.as_int
+        case None then None
+      end
+    end
+
+  -- A value as text: an integer in decimal, text as it is.
+  shown(v: SQL_VALUE): STRING
+    do
+      match v
+        case SqlNull then "null"
+        case SqlInt(i) then NUMBER_TEXT.i64_to_text(i)
+        case SqlReal(t) then t
+        case SqlText(t) then t
+        case SqlBlob(_) then "(blob)"
+      end
+    end
+
+  -- `parts` with `sep` between each two. Text longer than memory cannot exist, so the
+  -- test that it fits always holds when the program runs.
+  cat(parts: LIST[STRING], sep: STRING): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, sep) then TEXT_FORMAT.join(parts, sep) else "" end
+    end
+
+  two(a: STRING, b: STRING): STRING
+    do
+      cat(LIST.empty.prepend(b).prepend(a), "")
+    end
+
+  -- Each value of a row as text.
+  shown_all(row: LIST[SQL_VALUE]): LIST[STRING]
+    variant
+      row.length
+    do
+      if row.length > 0 then shown_all(row.tail).prepend(shown(row.head)) else LIST.empty end
+    end
+
+  -- Each row as a line, its values separated by tabs.
+  row_lines(rows: LIST[LIST[SQL_VALUE]]): LIST[STRING]
+    variant
+      rows.length
+    do
+      if rows.length > 0 then row_lines(rows.tail).prepend(cat(shown_all(rows.head), "\t")) else LIST.empty end
+    end
+
+  -- The first value of the first row, as text.
+  first_value(rows: LIST[LIST[SQL_VALUE]]): STRING
+    do
+      if rows.length > 0 and rows.head.length > 0 then shown(rows.head.head) else "" end
+    end
+
+  -- How an error through `db` is told: SQLite's code and its text.
+  complaint(e: IO_ERROR, message: BYTES): STRING
+    do
+      match e
+        case OsError(c) then cat(LIST.empty.prepend(SQL.text(message)).prepend(": ").prepend(NUMBER_TEXT.i64_to_text(c)).prepend("sqlite_notes: error "), "")
+        case _ then "sqlite_notes: error"
+      end
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      let xs = args.to_list
+      let k = start(xs)
+      let cmd = arg(xs, k)
+      let x = arg(xs, k + 1)
+      with IO
+        db_res <- SQLITE.open(db_path(xs))
+        match db_res
+          case Error(_) then
+            with IO
+              IO.print_line(two("sqlite_notes: cannot open ", db_path(xs)))
+              IO.exit(1)
+            end
+          case Ok(db) then
+            with IO
+              made <- SQLITE.exec(db, schema, no_params)
+              m <- SQLITE.message(db)
+              match made
+                case Error(e) then
+                  with IO
+                    IO.print_line(complaint(e, m))
+                    IO.exit(1)
+                  end
+                case Ok(_) then
+                  if cmd.equals("add") then
+                    with IO
+                      added <- SQLITE.query(db, "insert into notes (text) values (?1) returning id", one(SqlText(x)))
+                      m2 <- SQLITE.message(db)
+                      SQLITE.close(db)
+                      match added
+                        case Ok(b) then
+                          match SQL.rows(b)
+                            case Ok(rows) then
+                              with IO
+                                IO.print_line(two("added ", first_value(rows)))
+                                IO.exit(0)
+                              end
+                            case Error(e) then
+                              with IO
+                                IO.print_line(complaint(e, m2))
+                                IO.exit(1)
+                              end
+                          end
+                        case Error(e) then
+                          with IO
+                            IO.print_line(complaint(e, m2))
+                            IO.exit(1)
+                          end
+                      end
+                    end
+                  else if cmd.equals("list") then
+                    with IO
+                      listed <- SQLITE.query(db, "select id, text from notes order by id", no_params)
+                      m2 <- SQLITE.message(db)
+                      SQLITE.close(db)
+                      match listed
+                        case Ok(b) then
+                          match SQL.rows(b)
+                            case Ok(rows) then
+                              if rows.length > 0 then
+                                with IO
+                                  IO.print_line(cat(row_lines(rows), "\n"))
+                                  IO.exit(0)
+                                end
+                              else
+                                IO.exit(0)
+                              end
+                            case Error(e) then
+                              with IO
+                                IO.print_line(complaint(e, m2))
+                                IO.exit(1)
+                              end
+                          end
+                        case Error(e) then
+                          with IO
+                            IO.print_line(complaint(e, m2))
+                            IO.exit(1)
+                          end
+                      end
+                    end
+                  else if cmd.equals("delete") then
+                    match id_of(x)
+                      case Some(id) then
+                        with IO
+                          gone <- SQLITE.exec(db, "delete from notes where id = ?1", one(SqlInt(id)))
+                          m2 <- SQLITE.message(db)
+                          SQLITE.close(db)
+                          match gone
+                            case Ok(n) then
+                              if n = 0 then
+                                with IO
+                                  IO.print_line(two("sqlite_notes: no note ", x))
+                                  IO.exit(1)
+                                end
+                              else
+                                with IO
+                                  IO.print_line(two("deleted ", x))
+                                  IO.exit(0)
+                                end
+                              end
+                            case Error(e) then
+                              with IO
+                                IO.print_line(complaint(e, m2))
+                                IO.exit(1)
+                              end
+                          end
+                        end
+                      case None then
+                        with IO
+                          IO.print_line(two("sqlite_notes: not a note id: ", x))
+                          IO.exit(2)
+                        end
+                    end
+                  else
+                    with IO
+                      IO.print_line(usage)
+                      IO.exit(2)
+                    end
+                  end end end
+              end
+            end
+        end
+      end
+    end
+
+end

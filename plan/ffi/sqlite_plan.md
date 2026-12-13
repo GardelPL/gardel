@@ -1,6 +1,6 @@
 # Phase G.6: Foreign Handles and SQLite, Detailed Plan
 
-**Status:** Decisions D1 to D10 approved by the user (2026-12-12). Step 1 (spec and guide) done; Step 2 (handles in the compiler) done on Windows (2026-12-13). The toolchain check of §1 is done.
+**Status:** Decisions D1 to D10 approved by the user (2026-12-12). Step 1 (spec and guide) done; Step 2 (handles in the compiler) and Step 3 (`gsqlite`, `sqlite_notes`) done on Windows (2026-12-13). The toolchain check of §1 is done.
 
 **Scope.** G.6 of [`ffi_plan.md`](ffi_plan.md): opaque foreign handle types, their release by the runtime, an explicit `close`, the `gsqlite` package over `rusqlite`, and `examples/sqlite_notes`. G.6b's SQLite service, the reactive wrapper and `todo_api` come after, and reuse the shim and the row format chosen here (D7).
 
@@ -61,11 +61,21 @@ Read from the code on 2026-12-12:
 - In a `program`, `s <- R(x)` where `R` is the program's own routine returning `IO[A]` gives `s` the type `IO[A]` in the verifier (E0199); calling `R(x)` as an action without binding works. And a routine `IO[UNIT]` ending in `IO.print_line` fails the verifier's translation ("cannot assign IO int to IO Unit").
 
 ### Step 3: `gsqlite` and `sqlite_notes`
-- [ ] `gsqlite/native/sqlite` over `rusqlite` (bundled), with `Handle<Connection>`, bound parameters and the JSON row format (D7).
-- [ ] `gsqlite/src`: `SQLITE`, `DB`, `SQL_VALUE`, the row gateway; verifies 0/0 under `--strict`.
-- [ ] `examples/sqlite_notes`: verifies 0/0; adds, lists and deletes notes; the notes survive a restart.
-- [ ] Tests: the example end to end; a SQL error gives `Error(OsError(1))` and `message` gives SQLite's text; a parameter holding `'; drop table notes; --` is stored as text.
-- [ ] Trust report for `sqlite_notes`: exactly the `SQLITE` symbols and `DB`'s release symbol, with `rusqlite` and `libsqlite3-sys` among the crates (this also meets G.7's original acceptance).
+- [x] `gsqlite/native/sqlite` over `rusqlite` (bundled), with `Handle<Connection>`, bound parameters and the JSON row format (D7). The handle holds `Db { conn, message }`, the connection and the text of its last error; `serde_json` reads parameters and writes rows; a parameter not in the row format is 21 (`SQLITE_MISUSE`), an open that fails is 14.
+- [x] `gsqlite/src`: `SQLITE`, `DB`, `SQL_VALUE`, the row gateway; verifies 0/0 under `--strict`. Each in a file of its own (Step 2's finding). The encoder joins with `TEXT_FORMAT.join` behind `join_fits`, since `concat` needs a length bound the verifier cannot otherwise see.
+- [x] `examples/sqlite_notes`: verifies 0/0; adds, lists and deletes notes; the notes survive a restart. `add` uses `insert ... returning id`; the table has `check (length(text) > 0)`.
+- [x] Tests: the example end to end; a SQL error gives `Error(OsError(c))` and `message` gives SQLite's text; a parameter holding `'; drop table notes; --` is stored as text. `tests/sqlite.rs` (2 tests): `gsqlite` under `--strict`, and the example built in place (51 s warm). The errors come from real cases: an empty note breaks the `check` (19, "CHECK constraint failed: length(text) > 0"), and a file that is not a database gives 26 ("file is not a database"); a syntax error (1) takes the same path but the example has no way to send bad SQL.
+- [x] Trust report for `sqlite_notes`: exactly the `SQLITE` symbols and `DB`'s release symbol, with `rusqlite` and `libsqlite3-sys` among the crates (this also meets G.7's original acceptance).
+
+**Changed from D7/D8 while building:**
+- `exec` and `query` take `params: BYTES`, written by `SQL.params(LIST[SQL_VALUE])`, and `query` gives `BYTES`, read by `SQL.rows`; `message` gives `BYTES`, read by `SQL.text`. A `LIST` cannot cross and `STRING` is not a foreign result. Wrapping them in `IO` routines written in Gardel was not tried: Step 2 found that binding the result of a program's own `IO` routine fails in the verifier.
+- The constructors are `SqlNull | SqlInt | SqlReal | SqlText | SqlBlob`, so they cannot clash with other packages' constructors (`Null`, `Text`).
+- Rows that are not in the row format give `Error(OsError(70))`: only a broken shim sends them.
+- `args` of `main` holds the arguments without the program's name (the example first read it as `argv`).
+
+**Fixed in Step 2's code:** the bindings file of a library's module, rewritten by a client's build, named the library's own types by their internal names (`db: PK7_GSQLITE_DB`), so the file changed with the project that built it. The comments now give the types as the library writes them; `tests/sqlite.rs` checks it.
+
+**Not covered by a test:** a real, a blob or a null crossing end to end (the example stores only integers and text). The shim's `to_json`/`from_json` and `SQL.value` handle all five; a `gsqlite/tests` suite over `:memory:` would cover them, at the cost of a second SQLite build.
 
 ### Step 4: Windows full suite, then Linux and ASan
 - [ ] The full suite on Windows.
