@@ -1,0 +1,13 @@
+[project]
+name = "gsqlite-service"
+version = "0.1.0"
+
+[dependencies]
+gsqlite = { path = "../gsqlite" }
+gjson = { path = "../gjson" }
+
+[native]
+rust = ["native/service"]
+
+[native.services]
+sqlite = "gsqlite_service"

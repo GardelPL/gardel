@@ -1,0 +1,27 @@
+-- One statement of a `SQLITE_SERVICE.batch`: its SQL and the parameters bound to `?1`, `?2`, ...
+module SQL_STEP
+
+representation {NONE}
+  text: STRING
+  values: LIST[SQL_VALUE]
+
+create {ANY}
+
+  make(sql: STRING, ps: LIST[SQL_VALUE]): SQL_STEP
+    do
+      { text = sql, values = ps }
+    end
+
+feature {ANY}
+
+  sql: STRING
+    do
+      Current.text
+    end
+
+  params: LIST[SQL_VALUE]
+    do
+      Current.values
+    end
+
+end

@@ -11,7 +11,13 @@ feature {ANY}
   -- `ps` as the parameters of `SQLITE.exec` or `SQLITE.query`, bound to `?1`, `?2`, ...
   params(ps: LIST[SQL_VALUE]): BYTES
     do
-      SQL.cat(LIST.empty.prepend("]").prepend(SQL.cat(SQL.values_json(ps), ",")).prepend("["), "").to_utf8
+      SQL.params_json(ps).to_utf8
+    end
+
+  -- `ps` as the JSON array `params` gives as bytes, for a request that holds it.
+  params_json(ps: LIST[SQL_VALUE]): STRING
+    do
+      SQL.cat(LIST.empty.prepend("]").prepend(SQL.cat(SQL.values_json(ps), ",")).prepend("["), "")
     end
 
   -- The rows `SQLITE.query` gave, or `Error(OsError(70))` if they are not in the row format,

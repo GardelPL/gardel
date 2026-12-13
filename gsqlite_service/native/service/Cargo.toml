@@ -1,0 +1,9 @@
+[package]
+name = "gsqlite_service_shim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gardel-ffi = { path = "../../../tools/gardel-ffi" }
+gsqlite_shim = { path = "../../../gsqlite/native/sqlite" }

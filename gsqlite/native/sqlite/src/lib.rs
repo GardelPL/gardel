@@ -3,6 +3,9 @@
 //! A `DB` is a [`Handle`] of [`Db`]: the connection and the text of its last error.
 //! Parameters and rows cross as JSON in the row format of `SQL` (src/sql.gdl): `null`,
 //! `{"i":"42"}`, `{"r":"1.5"}`, `{"t":"text"}`, `{"b":"68656c"}`.
+//!
+//! `gsqlite_service` (the SQLite service of reactive programs) reuses the row format, the
+//! error codes and the reading of rows from here, and the same `rusqlite` and `serde_json`.
 
 use gardel_ffi::{gardel_bytes, guard, BytesIn, BytesOut, Handle, Status};
 use rusqlite::types::{Value, ValueRef};
@@ -11,14 +14,42 @@ use serde_json::{json, Map, Value as Json};
 use std::ffi::c_void;
 use std::fmt::Write;
 
+pub use rusqlite;
+pub use serde_json;
+
 /// Checks, written by `gardelc ffi-bindings SQLITE`, that each function below has the
 /// signature its Gardel declaration gives.
 mod gardel_sqlite;
 
 /// SQLite's primary result codes the shim gives itself.
-const SQLITE_ERROR: Status = 1;
-const SQLITE_CANTOPEN: Status = 14;
-const SQLITE_MISUSE: Status = 21;
+pub const SQLITE_ERROR: Status = 1;
+pub const SQLITE_CANTOPEN: Status = 14;
+pub const SQLITE_MISUSE: Status = 21;
+
+/// The primary result code of a `rusqlite` error: SQLite's own, else `SQLITE_ERROR`.
+#[must_use]
+pub fn code(e: &rusqlite::Error) -> Status {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) => f.extended_code & 0xff,
+        _ => SQLITE_ERROR,
+    }
+}
+
+/// The rows `sql` gives with `values` bound, each an array of values in the row format.
+///
+/// # Errors
+/// What `rusqlite` gives for a statement that does not prepare or run.
+pub fn query_rows(conn: &Connection, sql: &str, values: Vec<Value>) -> rusqlite::Result<Vec<Json>> {
+    let mut stmt = conn.prepare(sql)?;
+    let columns = stmt.column_count();
+    let mut rows = stmt.query(params_from_iter(values))?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next()? {
+        let cells = (0..columns).map(|i| row.get_ref(i).map(to_json)).collect::<rusqlite::Result<Vec<_>>>()?;
+        all.push(Json::Array(cells));
+    }
+    Ok(all)
+}
 
 /// An open database and the text of the last error through it.
 pub struct Db {
@@ -35,11 +66,7 @@ impl Db {
 
     /// Records a `rusqlite` error and gives its primary result code.
     fn sqlite_error(&mut self, e: &rusqlite::Error) -> Status {
-        let code = match e {
-            rusqlite::Error::SqliteFailure(f, _) => f.extended_code & 0xff,
-            _ => SQLITE_ERROR,
-        };
-        self.fail(code, e.to_string())
+        self.fail(code(e), e.to_string())
     }
 
     /// The statement parameters in `params`, a JSON array of values.
@@ -51,7 +78,10 @@ impl Db {
 }
 
 /// A parameter in the row format, as a value to bind.
-fn from_json(v: &Json) -> Result<Value, String> {
+///
+/// # Errors
+/// A text saying why `v` is not a value in the row format.
+pub fn from_json(v: &Json) -> Result<Value, String> {
     let tagged = |key: &str| v.get(key).and_then(Json::as_str);
     if v.is_null() {
         Ok(Value::Null)
@@ -69,7 +99,8 @@ fn from_json(v: &Json) -> Result<Value, String> {
 }
 
 /// A column value in the row format.
-fn to_json(v: ValueRef<'_>) -> Json {
+#[must_use]
+pub fn to_json(v: ValueRef<'_>) -> Json {
     let tagged = |key: &str, s: String| Json::Object(Map::from_iter([(key.to_string(), Json::String(s))]));
     match v {
         ValueRef::Null => Json::Null,
@@ -173,18 +204,7 @@ pub unsafe extern "C" fn gsqlite_query(
         let rows = unsafe {
             Handle::<Db>::with(db, |d| {
                 let values = d.params(params.as_slice())?;
-                let read = || -> rusqlite::Result<Vec<Json>> {
-                    let mut stmt = d.conn.prepare(sql)?;
-                    let columns = stmt.column_count();
-                    let mut rows = stmt.query(params_from_iter(values))?;
-                    let mut all = Vec::new();
-                    while let Some(row) = rows.next()? {
-                        let cells = (0..columns).map(|i| row.get_ref(i).map(to_json)).collect::<rusqlite::Result<Vec<_>>>()?;
-                        all.push(Json::Array(cells));
-                    }
-                    Ok(all)
-                };
-                let all = read();
+                let all = query_rows(&d.conn, sql, values);
                 all.map_err(|e| d.sqlite_error(&e))
             })
         }?;

@@ -1,0 +1,155 @@
+-- Drives every request of the SQLite service once, for `gardelc/tests/sqlite_service.rs`,
+-- and prints what each reply reads as. The database file is the first argument. The state
+-- is the database's number, 0 before it is open.
+--
+--   1 open; 2 a batch: a table and three rows, every kind of value; 3 the rows;
+--   4 an insert into a table that is not there (error 1); 5 close; 6 a query after it (71).
+reactive program SERVICE_CHECK
+
+feature {ANY}
+
+  -- The `i`th of `xs`, or "" past its end.
+  arg(xs: LIST[STRING], i: NAT): STRING
+    variant
+      i
+    do
+      if xs.length = 0 then
+        ""
+      else if i = 0 then
+        xs.head
+      else
+        arg(xs.tail, i - 1)
+      end end
+    end
+
+  -- A value as a line shows it.
+  shown(v: SQL_VALUE): STRING
+    do
+      match v
+        case SqlNull then "null"
+        case SqlInt(i) then NUMBER_TEXT.i64_to_text(i)
+        case SqlReal(t) then t
+        case SqlText(t) then t
+        case SqlBlob(b) then
+          if b.length <= 9223372036854775807 then HEX.encode(b) else "?" end
+      end
+    end
+
+  cat(parts: LIST[STRING], sep: STRING): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, sep) then TEXT_FORMAT.join(parts, sep) else "" end
+    end
+
+  -- A failure as a line shows it.
+  failed(e: IO_ERROR): STRING
+    do
+      match e
+        case OsError(c) then cat(LIST.empty.prepend(NUMBER_TEXT.i64_to_text(c)).prepend("error"), " ")
+        case _ then "error"
+      end
+    end
+
+  insert(a: SQL_VALUE, b: SQL_VALUE): SQL_STEP
+    do
+      SQL_STEP.make("insert into t values (?1, ?2)", LIST.empty.prepend(b).prepend(a))
+    end
+
+  -- 1: the database is open; the batch.
+  on_open(res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      match SQLITE_REPLY.opened(res)
+        case Ok(n) then
+          let steps = LIST.empty
+            .prepend(insert(SqlNull, SqlText("zürich")))
+            .prepend(insert(SqlText("it's"), SqlBlob("hi".to_utf8)))
+            .prepend(insert(SqlInt(-7), SqlReal("1.5")))
+            .prepend(SQL_STEP.make("create table if not exists t (a, b)", LIST.empty))
+          Continue(n, LIST.empty.prepend(SQLITE_SERVICE.batch(2, n, steps)).prepend(Print("opened")))
+        case Error(x) then Stop(1, LIST.empty.prepend(Print(failed(x))))
+      end
+    end
+
+  -- 2: the batch ran; the rows, all but those whose `a` is the text "none".
+  on_batch(db: NAT, res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      match SQLITE_REPLY.changes(res)
+        case Ok(ns) then
+          let line = cat(LIST_OPS.map(ns, fn(n: NAT): STRING do NUMBER_TEXT.nat_to_text(n) end), " ")
+          let q = SQLITE_SERVICE.query(3, db, "select a, b from t where a is null or a <> ?1 order by rowid", LIST.empty.prepend(SqlText("none")))
+          Continue(db, LIST.empty.prepend(q).prepend(Print(cat(LIST.empty.prepend(line).prepend("changed"), " "))))
+        case Error(x) then Stop(1, LIST.empty.prepend(Print(failed(x))))
+      end
+    end
+
+  -- 3: the rows, one line each; an insert that fails.
+  on_rows(db: NAT, res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      match SQLITE_REPLY.rows(res)
+        case Ok(rs) then
+          let lines = LIST_OPS.map(rs, fn(r: LIST[SQL_VALUE]): STRING do cat(LIST_OPS.map(r, fn(v: SQL_VALUE): STRING do shown(v) end), " ") end)
+          let bad = SQLITE_SERVICE.exec(4, db, "insert into nope values (1)", LIST.empty)
+          Continue(db, LIST.empty.prepend(bad).prepend(Print(cat(lines, "\n"))))
+        case Error(x) then Stop(1, LIST.empty.prepend(Print(failed(x))))
+      end
+    end
+
+  -- 4: the insert's outcome; close.
+  on_insert(db: NAT, res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      let line = match SQLITE_REPLY.changed(res)
+        case Ok(n) then NUMBER_TEXT.nat_to_text(n)
+        case Error(x) then failed(x)
+      end
+      Continue(db, LIST.empty.prepend(SQLITE_SERVICE.close(5, db)).prepend(Print(line)))
+    end
+
+  -- 5: closed; a query after it.
+  on_close(db: NAT, res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      let line = if res.is_ok then "closed" else "close failed" end
+      Continue(db, LIST.empty.prepend(SQLITE_SERVICE.query(6, db, "select 1", LIST.empty)).prepend(Print(line)))
+    end
+
+  -- 6: the query after close; the end.
+  on_after(res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      let line = match SQLITE_REPLY.rows(res)
+        case Ok(_) then "rows after close"
+        case Error(x) then failed(x)
+      end
+      Stop(0, LIST.empty.prepend(Print(line)))
+    end
+
+  init(args: SEQ[STRING]): STEP[NAT]
+    do
+      let path = arg(args.to_list, 0)
+      if path.byte_length = 0 then
+        Stop(2, LIST.empty.prepend(Print("usage: service_check <database>")))
+      else
+        Continue(0, LIST.empty.prepend(SQLITE_SERVICE.open(1, path)))
+      end
+    end
+
+  step(db: NAT, e: EVENT): STEP[NAT]
+    do
+      match e
+        case NativeReply(t, res) then
+          if t = 1 then
+            on_open(res)
+          else if t = 2 then
+            on_batch(db, res)
+          else if t = 3 then
+            on_rows(db, res)
+          else if t = 4 then
+            on_insert(db, res)
+          else if t = 5 then
+            on_close(db, res)
+          else
+            on_after(res)
+          end end end end end
+        case Shutdown then Stop(0, LIST.empty)
+        case _ then Continue(db, LIST.empty)
+      end
+    end
+
+end

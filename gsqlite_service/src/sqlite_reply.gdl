@@ -1,0 +1,114 @@
+-- The replies of the SQLite service, read into values. A reply is untrusted bytes: each
+-- routine gives the service's failure as it came, `Error(OsError(c))` with SQLite's primary
+-- result code (14 for an open that fails, 21 for a request out of format or an unknown
+-- database, 71 for a closed one), and `Error(OsError(70))` for a reply not in the format,
+-- which only a broken service gives. A request the host refuses gives 2 (no service
+-- `sqlite` in the build) or 125 (sent while the program stops).
+functions SQLITE_REPLY
+
+feature {ANY}
+
+  -- The database `SQLITE_SERVICE.open` opened.
+  opened(res: RESULT[IO_ERROR, BYTES]): RESULT[IO_ERROR, NAT]
+    do
+      match res
+        case Error(e) then Error(e)
+        case Ok(b) then SQLITE_REPLY.number_in(b, "db")
+      end
+    end
+
+  -- The rows `SQLITE_SERVICE.exec` changed.
+  changed(res: RESULT[IO_ERROR, BYTES]): RESULT[IO_ERROR, NAT]
+    do
+      match res
+        case Error(e) then Error(e)
+        case Ok(b) then SQLITE_REPLY.number_in(b, "changed")
+      end
+    end
+
+  -- The rows each step of `SQLITE_SERVICE.batch` changed, in order.
+  changes(res: RESULT[IO_ERROR, BYTES]): RESULT[IO_ERROR, LIST[NAT]]
+    do
+      match res
+        case Error(e) then Error(e)
+        case Ok(b) then
+          match JSON.parse(b)
+            case Ok(j) then
+              match j.field("changed")
+                case Some(a) then
+                  if a.is_array then
+                    match SQLITE_REPLY.numbers(a, a.count, LIST.empty)
+                      case Some(ns) then Ok(ns)
+                      case None then Error(OsError(70))
+                    end
+                  else
+                    Error(OsError(70))
+                  end
+                case None then Error(OsError(70))
+              end
+            case Error(_) then Error(OsError(70))
+          end
+      end
+    end
+
+  -- The rows `SQLITE_SERVICE.query` gave.
+  rows(res: RESULT[IO_ERROR, BYTES]): RESULT[IO_ERROR, LIST[LIST[SQL_VALUE]]]
+    do
+      match res
+        case Error(e) then Error(e)
+        case Ok(b) then SQL.rows(b)
+      end
+    end
+
+feature {NONE}
+
+  -- The number under `key` in the JSON object `b`.
+  number_in(b: BYTES, key: STRING): RESULT[IO_ERROR, NAT]
+    do
+      match JSON.parse(b)
+        case Ok(j) then
+          match j.field(key)
+            case Some(x) then
+              match SQLITE_REPLY.number(x)
+                case Some(n) then Ok(n)
+                case None then Error(OsError(70))
+              end
+            case None then Error(OsError(70))
+          end
+        case Error(_) then Error(OsError(70))
+      end
+    end
+
+  -- `j` as a number with no sign and no fraction.
+  number(j: JSON): OPTION[NAT]
+    do
+      match j.number_text
+        case Some(s) then
+          match NUMBER_TEXT.parse_nat(s)
+            case Ok(n) then Some(n)
+            case Error(_) then None
+          end
+        case None then None
+      end
+    end
+
+  -- The first `i` items of the array `a`, each a number, before `acc`.
+  numbers(a: JSON, i: NAT, acc: LIST[NAT]): OPTION[LIST[NAT]]
+    variant
+      i
+    do
+      if i = 0 then
+        Some(acc)
+      else
+        match a.item(i - 1)
+          case Some(x) then
+            match SQLITE_REPLY.number(x)
+              case Some(n) then SQLITE_REPLY.numbers(a, i - 1, acc.prepend(n))
+              case None then None
+            end
+          case None then None
+        end
+      end
+    end
+
+end

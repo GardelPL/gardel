@@ -293,7 +293,7 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the example verifies 0/0 and runs on both platforms. AddressSanitizer clean on Linux with the shim built in debug mode.
 
 #### G.6b Native commands: SQLite for reactive programs (§1.6, G-D7)
-Core machinery and C echo service detailed in [`native_commands_plan.md`](native_commands_plan.md) (complete on Windows 2026-12-06, on Linux under ASan 2026-12-07; SQLite and `todo_api` wiring wait on G.6):
+Core machinery and C echo service detailed in [`native_commands_plan.md`](native_commands_plan.md) (complete on Windows 2026-12-06, on Linux under ASan 2026-12-07). The SQLite service, `gsqlite_service` and `todo_api` on SQLite are detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md) (decisions approved 2026-12-13):
 - [x] Prelude: `Native(tag, service, request)` in `COMMAND` and `NativeReply(tag, res)` in `EVENT`, each at the end. Checked for name clashes (none).
 - [x] `[native.services]` in `Gardel.toml`. `gardelc` emits a table of service names and symbols into the program's C file, with an `extern` prototype for each (checked via `-include build/gardel_ffi.h`), and rejects duplicate service names or C symbols.
 - [x] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.
