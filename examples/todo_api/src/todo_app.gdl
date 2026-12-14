@@ -1,8 +1,15 @@
--- The state of `TODO_API`: waiting for the port from the environment, or serving (Task H.2).
+-- The state of `TODO_API`: reading the port, then the database's path, from the environment
+-- when the command line gives none; opening the database, making its tables, reading the next
+-- id, loading the todos; then serving (Task H.2, G.6b).
 module TODO_APP
 
 representation {ANY}
-  | Starting
-  | Serving(server: REST_SERVER[TODO_STORE])
+  | Starting(path: OPTION[STRING])
+  | Naming(port: NAT)
+  | Opening(port: NAT)
+  | Preparing(port: NAT, db: NAT)
+  | Counting(port: NAT, db: NAT)
+  | Loading(port: NAT, db: NAT, store: TODO_STORE)
+  | Serving(server: REST_SERVER[TODO_STATE])
 
 end

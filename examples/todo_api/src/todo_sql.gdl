@@ -1,0 +1,54 @@
+-- The SQL of `TODO_API`: the two tables, and each statement it runs on them.
+functions TODO_SQL
+
+feature {ANY}
+
+  todos_table: STRING
+    do
+      "create table if not exists todos (id integer primary key, title text not null, done integer not null)"
+    end
+
+  meta_table: STRING
+    do
+      "create table if not exists meta (next integer not null)"
+    end
+
+  -- The one row of `meta`, with 1, in a new database.
+  first_next: STRING
+    do
+      "insert into meta (next) select 1 where not exists (select 1 from meta)"
+    end
+
+  next_get: STRING
+    do
+      "select next from meta"
+    end
+
+  select_all: STRING
+    do
+      "select id, title, done from todos order by id"
+    end
+
+  -- `?1` the next id.
+  next_set: STRING
+    do
+      "update meta set next = ?1"
+    end
+
+  -- `?1` the id, `?2` the title, `?3` done, as 0 or 1.
+  insert: STRING
+    do
+      "insert into todos (id, title, done) values (?1, ?2, ?3)"
+    end
+
+  update: STRING
+    do
+      "update todos set title = ?2, done = ?3 where id = ?1"
+    end
+
+  delete: STRING
+    do
+      "delete from todos where id = ?1"
+    end
+
+end

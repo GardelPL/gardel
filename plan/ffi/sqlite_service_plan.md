@@ -1,6 +1,6 @@
 # Phase G.6b, part 2: SQLite for Reactive Programs, Detailed Plan
 
-**Status:** Decisions E1 to E9 approved by the user (2026-12-13). Steps 1 and 2 done on Windows (2026-12-13).
+**Status:** Decisions E1 to E9 approved by the user (2026-12-13). Steps 1 and 2 done on Windows (2026-12-13). Step 3 done, its proof time (about 5 minutes for `TODO_API`) accepted by the user. Step 4 done on Windows (2026-12-13).
 
 **Scope.** The rest of G.6b in [`ffi_plan.md`](ffi_plan.md): the SQLite service, the Gardel package that speaks to it, `examples/todo_api` keeping its todos in SQLite, and the replay test. The core of G.6b (`Native`/`NativeReply`, `[native.services]`, helper threads, logging and replay) is done ([`native_commands_plan.md`](native_commands_plan.md), 2026-12-06/07), and so is G.6 (handles, `gsqlite`, `sqlite_notes`, [`sqlite_plan.md`](sqlite_plan.md), 2026-12-13).
 
@@ -53,17 +53,19 @@ Each step ends with the fast suites green, `--stdlib --strict` 0/0, `cargo clipp
 - [x] `tests/sqlite_service.rs` (2 tests): `gsqlite_service` under `--strict`; and `gsqlite_service/tests` (`SERVICE_CHECK`, built in place, 1 min 38 s cold) sends every request once: a live run, recorded; a second run finds the first run's rows on disk; the recorded session replays with the database deleted and makes none; a script (`GARDEL_EVENTS`) gives the same output and opens nothing, with each request traced on standard error; the trust report. 68 s warm. Beyond the plan: the replay part of Step 4 is covered here for the service; `todo_api`'s own replay remains for Step 4.
 
 ### Step 3: `todo_api` on SQLite
-- [ ] `TODO_STORE`: `starting_at` and `restored` (E7); the invariant clauses unchanged, and the existing store tests still pass.
-- [ ] The app state (E5, E8): the store, and the responses waiting by tag; `create`, `update` and `delete` become `on_await` routes that send their write; `wake` answers on `NativeReply`, and stops on a failure (E6).
-- [ ] Start-up (E7): `Opening`, `Loading`, then `Serving`; the database path.
-- [ ] `todo_api` verifies 0/0 under `--strict`. If its proof time grows past a few minutes, stop and record it here before going on.
-- [ ] README: the database, the start-up, what a `500` means.
+- [x] `TODO_STORE`: `starting_at` and `restored` (E7); the invariant clauses unchanged. The store tests pass (Step 4), and a client proves both through their contracts.
+- [x] The app state (E5, E8): `TODO_STATE` (the store, the database's number, the waiting writes as `TODO_WRITE`s by tag, at most 32, and the code of a failed write). `create`, `update` and `delete` are `on_await` routes that send their write (a `batch` for create, an `exec` else) and wait 10 sweeps; 32 waiting writes give `503` with nothing changed. `wake` answers on `NativeReply`; a failure answers `500` and is noted, and `serving` then stops with exit status 1 and a `Severe` log line naming the code, after the `500` (the commands of a `Stop` run first). The SQL is in `TODO_SQL`.
+  - **Deviation from E6:** a write answered `503` after its sweeps does not stop the server. Memory already holds its change, and the service runs writes in order, so the write commits (memory and disk agree) or fails (and its reply stops the server, before any later write is answered). Stopping would add a timer per write or a comparison with the server's waits, for no gain in consistency.
+- [x] Start-up (E7): `Starting` (port from `TODO_API_PORT`), `Naming` (path from `TODO_API_DB`, an empty value is `todos.db`), `Opening`, `Preparing` (the tables), `Counting` (the next id), `Loading`, then `Serving`: two more states than E7 named, one per reply waited for. A port that is not one stops with exit status 2 before the database is opened, as before. The database is the second positional argument, so `todo_api 8000 extra` now opens `extra` (Step 4 changes that test).
+- [x] `todo_api` verifies 0/0 under `--strict`. **Proof time:** about 300 s for `TODO_API` and `TODO_SQL` (407 s with the build, 108 s for the build alone; cold dependencies, 121 modules, took 35 min once). The first version timed out in `create_todo` and `update_todo` (nested matches with the SQL literals inline) and could not prove the `concat` of an unbounded message; splitting each handler into small routines (`created`/`adding`, `updated`/`replacing`, `insert_write`, `update_write`, `delete_write`), moving the SQL into `TODO_SQL` and joining messages with `join_fits` fixed both. Which routines take the 300 s is not yet measured.
+- [x] README: the database, the start-up, `500` and `503`, the database argument and `TODO_API_DB`, replay with no database, and that a `GET` may show a change whose write has not committed.
 
 ### Step 4: Tests
-- [ ] `tests/todo_api.rs`: CRUD over sockets as now (with a database in a temp dir); the todos and the next id survive a restart (a deleted id is not given again); a database that is not one (26) stops it before it listens.
-- [ ] A recorded session replays exactly with the database file deleted (the item left open in `ffi_plan.md`).
-- [ ] A write failure stops the server with exit status 1 after answering `500`: a script (`GARDEL_EVENTS`) gives `NativeFailed` for a write.
-- [ ] Trust report of `todo_api`: the `sqlite` service and its symbol, the two crates, and `gsqlite`'s five `SQLITE` routines and `DB` handle, which are linked in with `gsqlite_shim` though `todo_api` calls none (seen in Step 2's check program; the plan first said "no foreign routine").
+- [x] `tests/todo_api.rs`: CRUD over sockets as before, with the database in the test's temp dir (second argument); started again on it, `GET /todos` gives the same todos and a new todo gets id 4 (neither the deleted 2 nor the 3 again); a file that is not a database stops it with exit status 1 and `could not be prepared (code 26)` before it listens. The client of `TODO_STORE` also proves `starting_at` and `restored` through their contracts. The command-line test gives three arguments for `unexpected argument` (two are now port and database), and the usage is `[<port>] [<database>]`.
+- [x] A recorded session (port from `TODO_API_PORT`, database from `TODO_API_DB`) replays to the same log lines with the database file deleted, and makes none; `grest`'s trace properties hold over it as before.
+- [x] A write failure: a script gives the four start-up replies, a `POST`, and `NativeFailed:0:13` for its write; the run sends `500`, logs `severe: todo_api: a write to the database failed with code 13; stopping`, stops with exit status 1, and makes no database.
+- [x] Trust report of `todo_api`: the `sqlite` service and its symbol, the two crates, and `gsqlite`'s `DB` handle and five routines, linked in with `gsqlite_shim` though `todo_api` calls none (the plan first said "no foreign routine").
+- [x] Windows: `todo_api` 3/3 (1641 s, its build check proving the dependencies in a cold cache, as before), `gtoml` 14/14. The guide gained the reactive SQLite example (Step 1 deferred it), after the `gsqlite` section.
 
 ### Step 5: Windows full suite, then Linux and ASan
 - [ ] The full suite on Windows.

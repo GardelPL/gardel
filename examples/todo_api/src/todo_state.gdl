@@ -1,0 +1,146 @@
+-- The state of the serving `TODO_API`: the todos, in memory, the database they are written
+-- to, the writes sent and not yet answered, at most 32, as many as requests wait in a `grest`
+-- server, and the code of a write that failed, after which the service stops.
+module TODO_STATE
+
+representation {NONE}
+  todos: TODO_STORE
+  base: NAT
+  writes: LIST[TODO_WRITE]
+  fault: OPTION[I64]
+
+invariant
+  bounded: writes.length <= 32
+
+create {ANY}
+
+  -- The todos `s`, kept in the database numbered `db`, and no write yet.
+  make(s: TODO_STORE, db: NAT): TODO_STATE
+    do
+      { todos = s, base = db, writes = LIST.empty, fault = None }
+    ensure
+      store_set: Result.store.next_id = s.next_id
+      none: Result.count = 0
+      sound: Result.failure.is_none
+    end
+
+create {NONE}
+
+  -- The first write of `ws` tagged `t`.
+  find_tag(ws: LIST[TODO_WRITE], t: NAT): OPTION[TODO_WRITE]
+    variant
+      ws.length
+    do
+      if ws.length = 0 then
+        None
+      else if ws.head.tag = t then
+        Some(ws.head)
+      else
+        find_tag(ws.tail, t)
+      end end
+    ensure
+      tagged: Result.is_some implies Result.get.tag = t
+    end
+
+  -- `ws` with no write tagged `t`.
+  without_tag(ws: LIST[TODO_WRITE], t: NAT): LIST[TODO_WRITE]
+    variant
+      ws.length
+    do
+      if ws.length = 0 then
+        LIST.empty
+      else
+        let rest = without_tag(ws.tail, t)
+        if ws.head.tag = t then rest else rest.prepend(ws.head) end
+      end
+    ensure
+      not_longer: Result.length <= ws.length
+      gone: find_tag(Result, t).is_none
+    end
+
+feature {ANY}
+
+  store: TODO_STORE
+    do
+      Current.todos
+    end
+
+  -- The database's number, as the service gave it.
+  db: NAT
+    do
+      Current.base
+    end
+
+  -- How many writes are not yet answered.
+  count: NAT
+    do
+      Current.writes.length
+    ensure
+      bounded: Result <= 32
+    end
+
+  -- Whether one more write may wait.
+  has_room: BOOL
+    do
+      Current.writes.length < 32
+    ensure
+      def: Result = (Current.count < 32)
+    end
+
+  -- The write tagged `t`, if it is not yet answered.
+  write(t: NAT): OPTION[TODO_WRITE]
+    do
+      find_tag(Current.writes, t)
+    ensure
+      tagged: Result.is_some implies Result.get.tag = t
+    end
+
+  -- The code of a write that failed, once one has.
+  failure: OPTION[I64]
+    do
+      Current.fault
+    end
+
+  -- With the todos `s`.
+  with_store(s: TODO_STORE): TODO_STATE
+    do
+      { Current with todos = s }
+    ensure
+      store_set: Result.store.next_id = s.next_id
+      same_count: Result.count = Current.count
+      same_db: Result.db = Current.db
+    end
+
+  -- With `w` waiting, in place of any write with its tag.
+  awaiting(w: TODO_WRITE): TODO_STATE
+    require
+      room: Current.has_room
+    do
+      { Current with writes = without_tag(Current.writes, w.tag).prepend(w) }
+    ensure
+      held: Result.write(w.tag).is_some
+      same_next: Result.store.next_id = Current.store.next_id
+      not_more: Result.count <= Current.count + 1
+    end
+
+  -- Without the write tagged `t`, once it is answered.
+  ending(t: NAT): TODO_STATE
+    do
+      { Current with writes = without_tag(Current.writes, t) }
+    ensure
+      gone: Result.write(t).is_none
+      same_next: Result.store.next_id = Current.store.next_id
+      not_more: Result.count <= Current.count
+    end
+
+  -- With the write that failed with `code` noted.
+  failing(code: I64): TODO_STATE
+    do
+      { Current with fault = Some(code) }
+    ensure
+      failed: Result.failure.is_some
+      same_next: Result.store.next_id = Current.store.next_id
+      same_count: Result.count = Current.count
+    end
+
+end

@@ -23,6 +23,16 @@ create {ANY}
       first: Result.next_id = 1
     end
 
+  -- No todos, and `n` the id the next one gets: a store loaded from a database starts so.
+  starting_at(n: NAT): TODO_STORE
+    require
+      fits: n >= 1 and n <= 1000001
+    do
+      { items = MAP.empty, next = n }
+    ensure
+      next_set: Result.next_id = n
+    end
+
 feature {ANY}
 
   -- The id the next todo gets.
@@ -72,6 +82,19 @@ feature {ANY}
       added: Result.find(t.todo_id).is_some
       added_done: (Result.find(t.todo_id).get.is_done = t.is_done)
       others_kept: forall k: NAT. k != t.todo_id implies (Result.find(k).is_some = Current.find(k).is_some)
+    end
+
+  -- The store with `t`, a todo loaded from a database, added: its id is below `next_id` and
+  -- not taken, so `next_id` stays.
+  restored(t: TODO): TODO_STORE
+    require
+      below: t.todo_id < Current.next_id
+      free: Current.find(t.todo_id).is_none
+    do
+      { Current with items = Current.items.put(t.todo_id, t) }
+    ensure
+      same_next: Result.next_id = Current.next_id
+      added: Result.find(t.todo_id).is_some
     end
 
   -- The store with `t` in place of the todo with its id, which it has.

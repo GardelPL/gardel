@@ -1797,6 +1797,25 @@ pub unsafe extern "C" fn gsqlite_release(db: *mut c_void) {
 
 A routine that uses the connection goes through `Handle::<rusqlite::Connection>::with(db, |conn| ...)`, which gives `CLOSED` (71) when the handle is closed. The release symbol may run on any thread, since the last reference can go inside parallel code, so a C shim's release must not use thread-local state. `gsqlite` is this library in full, and `examples/sqlite_notes` uses it.
 
+A reactive program cannot call `SQLITE`: its `step` is pure, and `open`, `exec` and `query` are `IO`. It uses the `sqlite` service of `gsqlite_service` instead, a `Native` command (below) answered by a `NativeReply`. `SQLITE_SERVICE` builds the commands and `SQLITE_REPLY` reads the replies; a database is a number `open`'s reply gives, and `batch` runs several statements in one transaction:
+
+```eiffel
+  -- 1: the database is open; the table, and a first row, in one transaction.
+  on_open(res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      match SQLITE_REPLY.opened(res)
+        case Ok(db) then
+          let steps = LIST.empty
+            .prepend(SQL_STEP.make("insert into notes (text) values (?1)", LIST.empty.prepend(SqlText("first"))))
+            .prepend(SQL_STEP.make("create table if not exists notes (text text not null)", LIST.empty))
+          Continue(db, LIST.empty.prepend(SQLITE_SERVICE.batch(2, db, steps)))
+        case Error(x) then Stop(1, LIST.empty.prepend(Print("cannot open the database")))
+      end
+    end
+```
+
+A failure is `Error(OsError(c))` with SQLite's primary code. Since the service is a `Native` command, a recorded run replays with no database, and a script gives its replies. `examples/todo_api` keeps its todos so: a request that changes them waits (`on_await`) for its write to commit before it is answered.
+
 #### Runtime Checks, `trusted` Clauses, and Exit Code 70
 
 Because the verifier cannot see inside C code, every `ensure` clause on a foreign routine that can be compiled to C is checked immediately after each call, along with implicit `range` checks that a returned `CHAR` is a valid Unicode scalar value and a returned `BOOL` is `0` or `1`.
