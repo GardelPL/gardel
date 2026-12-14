@@ -1,0 +1,10 @@
+[package]
+name = "gsqlite_shim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gardel-ffi = { path = "../../../tools/gardel-ffi" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"

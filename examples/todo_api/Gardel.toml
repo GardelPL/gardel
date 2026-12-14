@@ -1,9 +1,11 @@
 [project]
 name = "todo-api"
-version = "0.1.1"
+version = "0.2.0"
 
 [dependencies]
 grest = { path = "../../grest" }
 ghttp = { path = "../../ghttp" }
 gjson = { path = "../../gjson" }
 gcli = { path = "../../gcli" }
+gsqlite = { path = "../../gsqlite" }
+gsqlite-service = { path = "../../gsqlite_service" }

@@ -1,0 +1,30 @@
+-- A write to the database that a request waits for: the tag the server gave the request, which
+-- tags the write's `Native` command, and the response the request gets once it commits.
+module TODO_WRITE
+
+representation {NONE}
+  id: NAT
+  answer: HTTP_RESPONSE
+
+create {ANY}
+
+  make(t: NAT, resp: HTTP_RESPONSE): TODO_WRITE
+    do
+      { id = t, answer = resp }
+    ensure
+      tag_set: Result.tag = t
+    end
+
+feature {ANY}
+
+  tag: NAT
+    do
+      Current.id
+    end
+
+  response: HTTP_RESPONSE
+    do
+      Current.answer
+    end
+
+end

@@ -1,0 +1,22 @@
+-- Test-only `F64` text conversion for `gmath/tests` until H.8 adds `F64` text to `NUMBER_TEXT`.
+functions F64_TEST
+
+feature {ANY}
+
+  parse(s: STRING): F64
+    foreign "C" "gmath_test_parse_f64"
+    end
+
+  format_bytes(x: F64): BYTES
+    foreign "C" "gmath_test_format_f64"
+    end
+
+  format(x: F64): STRING
+    do
+      match STRING.from_utf8(F64_TEST.format_bytes(x))
+        case Ok(s) then s
+        case Error(_) then "utf8-error"
+      end
+    end
+
+end

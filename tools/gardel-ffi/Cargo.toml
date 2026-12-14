@@ -1,0 +1,9 @@
+[package]
+name = "gardel-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Types for Gardel shims written in Rust (spec §11.7, task G.5)"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]

@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+    branches: [main, libraries]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # DEFAULT_Z3_RLIMIT was calibrated against these tools. Moving either one can change
+  # verdicts, so measure before changing them (see plan/libraries/verified_libraries.md).
+  # Boogie 3.1.6 hangs at shutdown, and 3.5.8 fails SEQ.filter in some runs.
+  BOOGIE_VERSION: "3.4.3"
+  Z3_VERSION: "4.12.1"
+  Z3_SHA256: "ce2d658d007c4f5873d2279bd031d4e72500b388e1ef2d716bd5f86af19b20d2"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Build, verify and test
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # A cache here would answer from an earlier run, and CI must prove everything itself.
+      GARDEL_CACHE_DIR: ${{ runner.temp }}\gardel-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gardelc
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Install Boogie
+        run: |
+          dotnet tool install --global Boogie --version $env:BOOGIE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BOOGIE_EXE=$env:USERPROFILE\.dotnet\tools\boogie.exe" >> $env:GITHUB_ENV
+
+      - name: Install Z3
+        run: |
+          $name = "z3-$env:Z3_VERSION-x64-win"
+          $zip = "$env:RUNNER_TEMP\z3.zip"
+          $url = "https://github.com/Z3Prover/z3/releases/download/z3-$env:Z3_VERSION/$name.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:Z3_SHA256) {
+            throw "z3.zip does not match Z3_SHA256"
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          "Z3_EXE=$env:RUNNER_TEMP\$name\bin\z3.exe" >> $env:GITHUB_ENV
+
+      - name: Show tool versions
+        run: |
+          rustc --version
+          gcc --version | Select-Object -First 1
+          & $env:BOOGIE_EXE /version
+          & $env:Z3_EXE --version
+
+      - name: Build gardelc
+        working-directory: gardelc
+        run: cargo build --locked
+
+      - name: Verify the stdlib and examples
+        run: |
+          $gardelc = "gardelc\target\debug\gardelc.exe"
+          $targets = @("--stdlib") +
+            (Get-ChildItem examples -Filter *.gdl | ForEach-Object { "examples/$($_.Name)" }) +
+            (Get-ChildItem examples -Directory | ForEach-Object { "examples/$($_.Name)" })
+          $failed = @()
+          foreach ($target in $targets) {
+            Write-Host "::group::$target"
+            & $gardelc $target --strict
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) {
+              Write-Host "::error::$target failed with exit code $code"
+              $failed += $target
+            }
+          }
+          if ($failed.Count -gt 0) { exit 1 }
+
+      - name: Run the test suite
+        working-directory: gardelc
+        run: cargo test --locked --no-fail-fast
+
+  # P8: the POSIX host, the C backend and the verifier on Linux, with the same pinned tools.
+  # scripts/linux/test.sh runs the same steps in Docker on a developer's machine.
+  verify-linux:
+    name: Build, verify and test (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GARDEL_CACHE_DIR: ${{ runner.temp }}/gardel-cache
+      Z3_SHA256_LINUX: "c5360fd157b0f861ec8780ba3e51e2197e9486798dc93cd878df69a4b0c2b7c5"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gardelc
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Install Boogie
+        run: |
+          dotnet tool install --global Boogie --version "$BOOGIE_VERSION"
+          echo "BOOGIE_EXE=$HOME/.dotnet/tools/boogie" >> "$GITHUB_ENV"
+
+      - name: Install Z3
+        run: |
+          name="z3-$Z3_VERSION-x64-glibc-2.35"
+          curl -sSL -o "$RUNNER_TEMP/z3.zip" "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/$name.zip"
+          echo "$Z3_SHA256_LINUX  $RUNNER_TEMP/z3.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/z3.zip" -d "$RUNNER_TEMP"
+          echo "Z3_EXE=$RUNNER_TEMP/$name/bin/z3" >> "$GITHUB_ENV"
+
+      - name: Show tool versions
+        run: |
+          rustc --version
+          gcc --version | head -1
+          "$BOOGIE_EXE" /version
+          "$Z3_EXE" --version
+
+      - name: Build gardelc
+        working-directory: gardelc
+        run: cargo build --locked
+
+      - name: Verify the stdlib and examples
+        run: |
+          failed=0
+          targets=(--stdlib)
+          for f in examples/*.gdl; do targets+=("$f"); done
+          for d in examples/*/; do targets+=("${d%/}"); done
+          for t in "${targets[@]}"; do
+            echo "::group::$t"
+            gardelc/target/debug/gardelc "$t" --strict || { echo "::error::$t failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      - name: Run the test suite
+        working-directory: gardelc
+        run: cargo test --locked --no-fail-fast

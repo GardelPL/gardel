@@ -1,0 +1,12 @@
+-- A value in an SQLite column or statement parameter, one per storage class. A real keeps
+-- its decimal text (as SQLite writes it), since Gardel has no `F64` parser yet.
+module SQL_VALUE
+
+representation {ANY}
+  | SqlNull
+  | SqlInt(value: I64)
+  | SqlReal(digits: STRING)
+  | SqlText(text: STRING)
+  | SqlBlob(data: BYTES)
+
+end

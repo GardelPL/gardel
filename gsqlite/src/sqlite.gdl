@@ -1,0 +1,39 @@
+-- SQLite, through the Rust shim `native/sqlite` over `rusqlite` with SQLite built in.
+--
+-- Parameters and rows cross as JSON in `BYTES` (`SQL.params`, `SQL.rows`), each value
+-- tagged with its storage class, and parameters are always bound to `?1`, `?2`, ..., never
+-- spliced into the SQL. A failure is `Error(OsError(code))` with SQLite's primary result
+-- code (1 to 28: 1 for an error in the SQL, 14 for a file that cannot be opened, 19 for a
+-- broken constraint), 70 if the shim panicked, and 71 once the database is closed;
+-- `message` gives the text of the last error.
+functions SQLITE
+
+feature {ANY}
+
+  -- The database in the file `path`, made if it does not exist; ":memory:" is a new
+  -- database in memory.
+  open(path: STRING): IO[RESULT[IO_ERROR, DB]]
+    foreign "C" "gsqlite_open"
+    end
+
+  -- Runs one statement with `params` (`SQL.params`) and gives how many rows it changed.
+  exec(db: DB, sql: STRING, params: BYTES): IO[RESULT[IO_ERROR, NAT]]
+    foreign "C" "gsqlite_exec"
+    end
+
+  -- Runs one statement with `params` and gives its rows, to read with `SQL.rows`.
+  query(db: DB, sql: STRING, params: BYTES): IO[RESULT[IO_ERROR, BYTES]]
+    foreign "C" "gsqlite_query"
+    end
+
+  -- The text of the last error through `db`, in UTF-8 (`SQL.text`), or "" if there was none.
+  message(db: DB): IO[BYTES]
+    foreign "C" "gsqlite_message"
+    end
+
+  -- Closes the database now. Closing it again does nothing.
+  close(db: DB): IO[UNIT]
+    foreign "C" "gsqlite_close"
+    end
+
+end

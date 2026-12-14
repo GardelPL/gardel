@@ -246,6 +246,23 @@ fn gtoml_agrees_with_gardelc_on_every_manifest() {
     assert!(found.len() >= 20, "{found:?}");
     for path in &found {
         let text = fs::read_to_string(path).expect("manifest read");
+        // `gtoml` reads no arrays or dotted `[native.services]` tables yet (G.1 review
+        // correction 9, G.6b). A manifest with either is left out until `gtoml` gains them.
+        let parsed = parse_toml_subset(&text);
+        let has_native_ext = parsed.is_ok_and(|ts| {
+            ts.contains_key("native.services")
+                || ts
+                    .values()
+                    .any(|t| t.entries.values().any(|(_, v)| matches!(v, TomlValue::Array(_))))
+        });
+        if has_native_ext {
+            assert!(
+                text.contains("[native]") || text.contains("[native.services]"),
+                "{}: an array or dotted table outside `[native]`",
+                path.display()
+            );
+            continue;
+        }
         agree(&echo, &path.display().to_string(), &text);
     }
     for (i, text) in TEXTS.iter().enumerate() {

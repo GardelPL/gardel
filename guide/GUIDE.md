@@ -77,6 +77,7 @@ This guide is written for two audiences:
   - [The Time and Random Bytes: `IO.now`, `IO.random`](#the-time-and-random-bytes-ionow-iorandom)
   - [Logging and the Environment: `IO.log`, `IO.env`](#logging-and-the-environment-iolog-ioenv)
   - [Boundary Ingestion: Untrusted Data to Verified ADTs](#boundary-ingestion-untrusted-data-to-verified-adts)
+  - [Calling C: Foreign Routines](#calling-c-foreign-routines)
 - [14. Reactive Programs](#14-reactive-programs)
   - [Two Total Routines](#two-total-routines)
   - [The State Proves Itself](#the-state-proves-itself)
@@ -1606,6 +1607,260 @@ parse_port(raw_string: STRING): OPTION[PORT_NUMBER]
 
 Once inside `Some(port)`, all downstream code relies on the static guarantees of `PORT_NUMBER` with zero runtime validation overhead!
 
+### Calling C: Foreign Routines
+
+When a program needs a native library or kernel that is not written in Gardel, a `functions` module can declare a `foreign` routine over the C ABI. The `.gdl` file names the C symbol and its contract; linking is declared in `Gardel.toml`:
+
+```toml
+[native]
+c    = ["native/hash_shim.c"]
+link = ["m"]
+```
+
+A foreign routine has no `do` block and no `variant`. Its kind depends on its return type:
+- **Pure** (any crossable return type other than `IO[A]`): callable from any executable Gardel code, including `reactive program`s and parallel code. The verifier models it as an uninterpreted function whose `ensure` clauses are assumed after each call.
+- **Effectful** (`IO[A]`): may be declared in a `functions` module (the one exception to keeping `IO` inside `program` modules) and called only from a `program`'s `with IO` or another `IO` routine. Each call returns a fresh value, so the verifier never assumes two calls with the same arguments are equal.
+
+**If in doubt, make it `IO`.** A pure foreign routine must be deterministic, total (always returns), stateless, and thread-safe (OpenMP may call it from multiple threads at once). If a shim reads global state, a clock, or a file while declared pure, the verifier's proofs become unsound with no static check to catch it. When unsure, type it `IO[A]`.
+
+#### A Pure Foreign Routine and Its C Shim
+
+```eiffel
+functions HASH
+
+feature {ANY}
+
+  fnv1a(data: BYTES): U64
+    foreign "C" "ghash_fnv1a"
+    end
+
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1048576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+    end
+
+end
+```
+
+Its C shim includes `"gardel_ffi.h"` (emitted into `build/` beside the generated C file, or printed by `gardelc ffi-header`). The emitted header also declares every foreign routine of the project, and the build includes it in each C file, so a shim whose parameters do not match the Gardel declaration does not compile:
+
+```c
+#include "gardel_ffi.h"
+#include <stdint.h>
+
+uint64_t ghash_fnv1a(const uint8_t *ptr, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)ptr[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+gardel_bytes ghash_sha256(const uint8_t *ptr, size_t len) {
+    gardel_bytes out = gardel_ffi_bytes_new(32);
+    /* fill out.data[0..32] from ptr[0..len] */
+    return out;
+}
+```
+
+Arguments of type `BYTES` or `STRING` cross as borrowed `const uint8_t *ptr, size_t len` valid only during the call; the shim must never keep the pointer after returning. A `BYTES` result must be allocated with `gardel_ffi_bytes_new(len)` so Gardel's runtime owns and frees it. `STRING` is not a valid foreign return type: return `BYTES` and decode with `STRING.from_utf8`. A `BOOL` crosses as `uint8_t` (0 or 1), not as C's `bool`.
+
+#### An Effectful Foreign Routine
+
+An effectful routine returns `IO[A]`. Expected failures cross as `RESULT[IO_ERROR, A]`, where the C function returns an `int32_t` status (`0` = `GARDEL_FFI_OK` for `Ok(a)`, any non-zero `s` for `Error(OsError(s))`) and writes `A` through a trailing out pointer, which the program reads only when the status is `0` (on an error, leave it unset and allocate nothing). `IO[A]` crosses as `A`, so an `IO[UNIT]` routine is a C function returning `void`. Like any `IO` action, it may be called only inside `with IO` in a `program`, as `r <- COUNTER.next`; a call from a pure routine, or nested inside an expression, is an `IO` boundary error:
+
+```eiffel
+functions COUNTER
+
+feature {ANY}
+
+  next: IO[RESULT[IO_ERROR, U64]]
+    foreign "C" "gcounter_next"
+    end
+
+end
+```
+
+```c
+#include "gardel_ffi.h"
+#include <stdint.h>
+
+static uint64_t counter = 0;
+
+int32_t gcounter_next(uint64_t *out) {
+    counter += 1;
+    *out = counter;
+    return GARDEL_FFI_OK;
+}
+```
+
+#### A Shim in Rust
+
+A shim can be a Rust crate instead of a C file. The crate lives in the package and is named in `Gardel.toml`; `gardelc` builds it with Cargo and links it:
+
+```toml
+[native]
+rust = ["native/hash"]
+```
+
+```toml
+# native/hash/Cargo.toml
+[package]
+name = "hash_shim"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gardel-ffi = { path = "../../../tools/gardel-ffi" }
+sha2 = "0.10"
+```
+
+`gardelc ffi-bindings HASH` writes `src/gardel_hash.rs`, the module's foreign routines as Rust declarations with a check of each signature, so a shim that does not match `HASH` fails `cargo build`. The shim uses `gardel-ffi`'s types: `BytesOut` allocates through `gardel_ffi_bytes_new`, as a `BYTES` result must:
+
+```rust
+use gardel_ffi::BytesOut;
+use sha2::{Digest, Sha256};
+
+mod gardel_hash;
+
+#[no_mangle]
+pub unsafe extern "C" fn ghash_sha256(ptr: *const u8, len: usize) -> gardel_ffi::gardel_bytes {
+    let data = unsafe { std::slice::from_raw_parts(ptr, len) };
+    BytesOut::from_slice(&Sha256::digest(data)).into_raw()
+}
+```
+
+On Windows the crate is built for `x86_64-pc-windows-gnu`, to link with MinGW `gcc`; if that target is missing, the build says to run `rustup target add x86_64-pc-windows-gnu`. Every Rust crate of a build, dependencies included, goes into one generated library in `build/rust/`, so a program holds one copy of Rust's standard library. A panic never unwinds into C: `guard` turns one into `Error(OsError(70))` where the routine returns a `RESULT` (or in a native service), and a panic that reaches the boundary anywhere else aborts the program, as a crash in a C shim would. Each build rewrites the bindings file from `HASH`'s declarations, so changing a parameter type in the `.gdl` makes Cargo refuse the old shim. `gardelc --trust-report` lists the crate and, after a build, the crates.io crates it depends on; `examples/ffi_hash` is this module in full.
+
+#### A Handle
+
+A database connection lives across calls, so it cannot be a `BYTES` value: it is a **handle**, a module whose representation is a foreign pointer, with the symbol that releases it.
+
+```eiffel
+module DB
+
+representation {NONE}
+  foreign handle "gsqlite_release"
+
+end
+```
+
+Put the handle in a file of its own: the verifier does not yet see a type declared in the same file as the `functions` module that uses it. Only effectful foreign routines take or give a handle (a pure one is `E0509`):
+
+```eiffel
+functions SQLITE
+
+feature {ANY}
+
+  open(path: STRING): IO[RESULT[IO_ERROR, DB]]
+    foreign "C" "gsqlite_open"
+    end
+
+  close(db: DB): IO[UNIT]
+    foreign "C" "gsqlite_close"
+    end
+
+end
+```
+
+A program keeps a `DB` like any value, in a local or a record, but cannot make one or compare two. The runtime counts its references and calls `gsqlite_release` once, when the last one goes, or at the end of the program for one still alive. `close` is for when the program wants the file closed now. After it, every call through that `DB` gives `Error(OsError(71))`, so a use after `close` is an error the program sees, not a crash. In Rust, `gardel-ffi`'s `Handle<T>` keeps the closed flag:
+
+```rust
+use gardel_ffi::{guard, BytesIn, Handle, Status};
+use std::ffi::c_void;
+
+#[no_mangle]
+pub unsafe extern "C" fn gsqlite_open(ptr: *const u8, len: usize, out: *mut *mut c_void) -> Status {
+    guard(|| {
+        let path = unsafe { BytesIn::new(ptr, len) };
+        let path = path.as_str().ok_or(21)?; // SQLITE_MISUSE: not UTF-8
+        let conn = rusqlite::Connection::open(path).map_err(|_| 14)?; // SQLITE_CANTOPEN
+        unsafe { *out = Handle::new(conn) };
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gsqlite_close(db: *mut c_void) {
+    unsafe { Handle::<rusqlite::Connection>::close(db) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gsqlite_release(db: *mut c_void) {
+    unsafe { Handle::<rusqlite::Connection>::release(db) }
+}
+```
+
+A routine that uses the connection goes through `Handle::<rusqlite::Connection>::with(db, |conn| ...)`, which gives `CLOSED` (71) when the handle is closed. The release symbol may run on any thread, since the last reference can go inside parallel code, so a C shim's release must not use thread-local state. `gsqlite` is this library in full, and `examples/sqlite_notes` uses it.
+
+A reactive program cannot call `SQLITE`: its `step` is pure, and `open`, `exec` and `query` are `IO`. It uses the `sqlite` service of `gsqlite_service` instead, a `Native` command (below) answered by a `NativeReply`. `SQLITE_SERVICE` builds the commands and `SQLITE_REPLY` reads the replies; a database is a number `open`'s reply gives, and `batch` runs several statements in one transaction:
+
+```eiffel
+  -- 1: the database is open; the table, and a first row, in one transaction.
+  on_open(res: RESULT[IO_ERROR, BYTES]): STEP[NAT]
+    do
+      match SQLITE_REPLY.opened(res)
+        case Ok(db) then
+          let steps = LIST.empty
+            .prepend(SQL_STEP.make("insert into notes (text) values (?1)", LIST.empty.prepend(SqlText("first"))))
+            .prepend(SQL_STEP.make("create table if not exists notes (text text not null)", LIST.empty))
+          Continue(db, LIST.empty.prepend(SQLITE_SERVICE.batch(2, db, steps)))
+        case Error(x) then Stop(1, LIST.empty.prepend(Print("cannot open the database")))
+      end
+    end
+```
+
+A failure is `Error(OsError(c))` with SQLite's primary code. Since the service is a `Native` command, a recorded run replays with no database, and a script gives its replies. `examples/todo_api` keeps its todos so: a request that changes them waits (`on_await`) for its write to commit before it is answered.
+
+#### Runtime Checks, `trusted` Clauses, and Exit Code 70
+
+Because the verifier cannot see inside C code, every `ensure` clause on a foreign routine that can be compiled to C is checked immediately after each call, along with implicit `range` checks that a returned `CHAR` is a valid Unicode scalar value and a returned `BOOL` is `0` or `1`.
+
+If a compiled `ensure` or `range` check fails at run time, the program prints:
+
+```text
+error: foreign contract violated: HASH.sha256.digest_length
+```
+
+to standard error and exits with code **70** (`EX_SOFTWARE`). Exit code 70 means a native shim broke its contract—a bug in the shim, not an expected external condition—so the runtime stops before a false value can reach verified Gardel code.
+
+When a postcondition mentions ghost concepts (such as `model`, `specify`, or a quantifier) that cannot be evaluated in C, the compiler rejects it (`E0505`) unless you explicitly mark the clause `trusted`. The same holds for arithmetic: a contract computes `+`, `-`, `*`, `/`, `%`, the shifts and negation over unbounded numbers, and a 64-bit C check could wrap and reach a different answer, so a clause such as `Result > x + 1` must be `trusted` (the wrapping operators `+%`, `-%`, `*%` and the bitwise `&`, `|`, `^` are exact in C and are checked):
+
+```eiffel
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1048576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+      trusted deterministic_model: Result.model.length = 32
+    end
+```
+
+`trusted` is allowed only in the `ensure` block of a `foreign` routine (`E0506`), keeping every unchecked assumption visible in the source. Foreign routines also cannot be called inside contracts or ghost code (`E0507`), so no proof depends on a foreign value that never crossed a runtime check.
+
+#### What a Package Takes on Trust
+
+`gardelc --trust-report DIR` lists the code the proofs of the package in `DIR`, and of its dependencies, cannot see: the `[native]` C files, libraries, and `[native.services]` entries, each foreign routine with its kind and C symbol, and each `trusted` clause. It reads the sources and proves nothing, so it is quick to run before depending on a package:
+
+```text
+$ gardelc --trust-report gmath
+Trust report for gmath 0.1.0: the code its proofs take on trust (§11.7).
+
+gmath 0.1.0
+  C files: native/libm.c
+  MATH.sin(x: F64): F64  pure  "gmath_sin"  src/math.gdl:10
+  ...
+
+5 foreign routines (5 pure, 0 effectful), 0 native services, 0 trusted clauses, 1 C file, 0 libraries, in 1 of 1 package.
+```
+
+A pure routine is trusted to be a deterministic, total function; an effectful one only to return. Add `--json-diagnostics` for the same report as JSON. `gardelc doc` writes it on the package's front page, and each routine's page shows its `foreign` line and which clauses are `trusted`.
+
 ---
 
 ## 14. Reactive Programs
@@ -1640,8 +1895,8 @@ The runtime calls `init`, performs the commands it returns, waits for an event, 
 | Prelude type | Contents |
 | :--- | :--- |
 | `STEP[S]` | `Continue(next, cmds)` or `Stop(code, cmds)` |
-| `COMMAND` | `Print`, `Write`, `TerminalSize`, `SetTimer`, `CancelTimer`, `ReadLine`, `ReadKey`, `Listen`, `Connect`, `Send`, `Close`, `ReadFile`, `ListDir`, `RunProcess`, `WriteProcess`, `CloseInput`, `StopProcess`, `RunAttached`, `WriteFile`, `ReadClock`, `Random`, `Log`, `ReadEnv` |
-| `EVENT` | `Tick`, `Line`, `Key`, `Resized`, `Accepted`, `ListenFailed`, `Connected`, `ConnectFailed`, `Received`, `SendFailed`, `Closed`, `FileRead`, `DirListed`, `ProcessStarted`, `ProcessFailed`, `ProcessOutput`, `ProcessErrorOutput`, `ProcessExited`, `AttachedEnded`, `FileWritten`, `Pasted`, `Clock`, `RandomBytes`, `EnvRead`, `Shutdown` |
+| `COMMAND` | `Print`, `Write`, `TerminalSize`, `SetTimer`, `CancelTimer`, `ReadLine`, `ReadKey`, `Listen`, `Connect`, `ConnectWithin`, `Send`, `Close`, `ReadFile`, `ListDir`, `RunProcess`, `WriteProcess`, `CloseInput`, `StopProcess`, `RunAttached`, `WriteFile`, `ReadClock`, `Random`, `Log`, `ReadEnv`, `Native` |
+| `EVENT` | `Tick`, `Line`, `Key`, `Resized`, `Accepted`, `ListenFailed`, `Connected`, `ConnectFailed`, `Received`, `SendFailed`, `Closed`, `FileRead`, `DirListed`, `ProcessStarted`, `ProcessFailed`, `ProcessOutput`, `ProcessErrorOutput`, `ProcessExited`, `AttachedEnded`, `FileWritten`, `Pasted`, `Clock`, `RandomBytes`, `EnvRead`, `NativeReply`, `Shutdown` |
 | `KEY` | `Char(c)`, arrows, `Enter`, `Escape`, `Backspace`, `Tab`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Insert`, `Function(n)`, `Ctrl(c)`, `Mod(key, shift, alt, ctrl)`, `Other`, `KeysEnded` |
 | `CONN_ID`, `PROC_ID` | Opaque connection and process handles: they can be compared and stored, never forged |
 | `DIR_ENTRY` | An entry of a listing: `name` and `is_dir` |
@@ -1661,6 +1916,7 @@ Rules worth knowing:
 - `Random(tag, count)` answers with `RandomBytes(tag, res)`: `count` bytes from the system's generator, at most 1024, for keys, tokens and ids that must not be guessed. The bytes are written to a recording, since a replay needs them, so **a recording of a program that makes secrets is itself a secret**: keep it as you keep the keys. An `Ok` holds `count` bytes, but the event does not say what you asked for, so check the length where you take them in (`if bs.length = 16 then ...`).
 - `Log(level, text)` writes one line on standard error, as `IO.log` does (above), at once and in order with what the step printed before it. It is logged and compared on a replay like `Print`, so a replay writes the same lines.
 - `ReadEnv(tag, name)` answers with `EnvRead(tag, value)`, the variable's value as an `OPTION[STRING]`, in the next step. A server reads its port this way, in `init`, and listens once the answer comes: see `examples/todo_api`.
+- `Native(tag, service, request)` calls an in-process service, written in C or in a Rust crate of `[native]`, declared under `[native.services]` in `Gardel.toml` (`echo = "gecho_service"`) and answers with `NativeReply(tag, res)`. Each service maps to its own C symbol and runs on its own helper thread in FIFO order, never blocking timers or sockets, and replies are untrusted `BYTES` decoded through a `RESULT`-returning gateway. On a non-zero status, a service must leave `*reply` unset without calling `gardel_ffi_bytes_new`, and should avoid status codes `2` (unknown service) and `125` (stopping) if callers distinguish host errors from service errors. A scripted run or replay reads `NativeReply`/`NativeFailed` from the script or log without calling the service.
 - `RunProcess(tag, program, args, dir)` starts a program, with no shell: each argument reaches it as you wrote it. It answers with `ProcessStarted(tag, proc)` or `ProcessFailed(tag, err)`. Then `ProcessOutput(proc, data)` and `ProcessErrorOutput(proc, data)` bring what it writes, and `ProcessExited(proc, code)` comes last. `WriteProcess(proc, data)` and `CloseInput(proc)` feed its input, and `StopProcess(proc)` kills it and whatever it started.
 - `RunAttached(tag, program, args, dir)` gives a program the terminal, say an editor or another full-screen program, and answers with `AttachedEnded(tag, res)` when it ends. Your keys go to it meanwhile. After it, `Resized` comes again, so a screen is drawn anew.
 - `Ctrl(c)` is Ctrl with a letter, given lowercase. Ctrl-H, Ctrl-I, Ctrl-J and Ctrl-M are `Backspace`, `Tab` and `Enter`, and Ctrl-C is always a `Shutdown`, so a program in raw mode can still be stopped and leaves the terminal as it found it.
@@ -2999,9 +3255,11 @@ SpecifySection::= "specify" VisList ( RoutineDecl | LawDecl )+
 
 RoutineDecl   ::= LowerIdent TypeParams? Params? ":" Type
                     RequireBlock? VariantBlock?
-                    "do" Block
+                    RoutineBody
                     EnsureBlock?
                   "end"
+RoutineBody   ::= "do" Block
+                | "foreign" String String
 
 LawDecl       ::= "law" LowerIdent Params
                     RequireBlock? TriggerBlock? VariantBlock?
@@ -3010,7 +3268,8 @@ LawDecl       ::= "law" LowerIdent Params
                   "end"
 
 RequireBlock  ::= "require" TaggedPred+
-EnsureBlock   ::= "ensure" TaggedPred+
+EnsureBlock   ::= "ensure" EnsureClause+
+EnsureClause  ::= "trusted"? LowerIdent ":" Expr
 InvariantBlock::= "invariant" TaggedPred+
 VariantBlock  ::= "variant" Expr ( "," Expr )*
 TaggedPred    ::= LowerIdent ":" Expr

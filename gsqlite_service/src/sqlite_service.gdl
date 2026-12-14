@@ -1,0 +1,94 @@
+-- The commands of a reactive program to the SQLite service, `sqlite` (`[native.services]`).
+-- Each is a `Native` command under the tag `t`, answered by one `NativeReply(t, ...)`, which
+-- `SQLITE_REPLY` reads. A database is a number `open`'s reply gives; requests to the service
+-- are served one at a time, in the order sent. Parameters are bound, never spliced into the
+-- SQL, in the row format of `SQL`.
+functions SQLITE_SERVICE
+
+feature {ANY}
+
+  -- Opens the database file at `path` (made if it is missing), or `:memory:`.
+  open(t: NAT, path: STRING): COMMAND
+    do
+      SQLITE_SERVICE.sent(t, SQLITE_SERVICE.object(LIST.empty.prepend(SQLITE_SERVICE.pair("path", JSON.string(path).to_text)).prepend(SQLITE_SERVICE.pair("op", "\"open\""))))
+    end
+
+  -- Runs the statement `sql` with `ps` bound, in the database `db`.
+  exec(t: NAT, db: NAT, sql: STRING, ps: LIST[SQL_VALUE]): COMMAND
+    do
+      SQLITE_SERVICE.sent(t, SQLITE_SERVICE.statement("exec", db, sql, ps))
+    end
+
+  -- The rows the query `sql` gives with `ps` bound, in the database `db`.
+  query(t: NAT, db: NAT, sql: STRING, ps: LIST[SQL_VALUE]): COMMAND
+    do
+      SQLITE_SERVICE.sent(t, SQLITE_SERVICE.statement("query", db, sql, ps))
+    end
+
+  -- Runs every step, in order, in one transaction of the database `db`: all or none.
+  batch(t: NAT, db: NAT, steps: LIST[SQL_STEP]): COMMAND
+    do
+      SQLITE_SERVICE.sent(t, SQLITE_SERVICE.object(LIST.empty
+        .prepend(SQLITE_SERVICE.pair("steps", SQLITE_SERVICE.cat(LIST.empty.prepend("]").prepend(SQLITE_SERVICE.cat(SQLITE_SERVICE.steps_json(steps), ",")).prepend("["), "")))
+        .prepend(SQLITE_SERVICE.pair("db", NUMBER_TEXT.nat_to_text(db)))
+        .prepend(SQLITE_SERVICE.pair("op", "\"batch\""))))
+    end
+
+  -- Closes the database `db`; it may be sent again.
+  close(t: NAT, db: NAT): COMMAND
+    do
+      SQLITE_SERVICE.sent(t, SQLITE_SERVICE.object(LIST.empty.prepend(SQLITE_SERVICE.pair("db", NUMBER_TEXT.nat_to_text(db))).prepend(SQLITE_SERVICE.pair("op", "\"close\""))))
+    end
+
+feature {NONE}
+
+  -- The request `json` to the service, under the tag `t`.
+  sent(t: NAT, json: STRING): COMMAND
+    do
+      Native(t, "sqlite", json.to_utf8)
+    end
+
+  -- A request with one statement: `exec` or `query`.
+  statement(op: STRING, db: NAT, sql: STRING, ps: LIST[SQL_VALUE]): STRING
+    do
+      SQLITE_SERVICE.object(LIST.empty
+        .prepend(SQLITE_SERVICE.pair("params", SQL.params_json(ps)))
+        .prepend(SQLITE_SERVICE.pair("sql", JSON.string(sql).to_text))
+        .prepend(SQLITE_SERVICE.pair("db", NUMBER_TEXT.nat_to_text(db)))
+        .prepend(SQLITE_SERVICE.pair("op", JSON.string(op).to_text)))
+    end
+
+  -- Each step as a JSON object.
+  steps_json(steps: LIST[SQL_STEP]): LIST[STRING]
+    variant
+      steps.length
+    do
+      if steps.length > 0 then
+        SQLITE_SERVICE.steps_json(steps.tail).prepend(SQLITE_SERVICE.object(LIST.empty
+          .prepend(SQLITE_SERVICE.pair("params", SQL.params_json(steps.head.params)))
+          .prepend(SQLITE_SERVICE.pair("sql", JSON.string(steps.head.sql).to_text))))
+      else
+        LIST.empty
+      end
+    end
+
+  -- `"key":json`.
+  pair(key: STRING, json: STRING): STRING
+    do
+      SQLITE_SERVICE.cat(LIST.empty.prepend(json).prepend("\":").prepend(key).prepend("\""), "")
+    end
+
+  -- The pairs as a JSON object.
+  object(pairs: LIST[STRING]): STRING
+    do
+      SQLITE_SERVICE.cat(LIST.empty.prepend("}").prepend(SQLITE_SERVICE.cat(pairs, ",")).prepend("{"), "")
+    end
+
+  -- `parts` with `sep` between each two. Text longer than memory cannot exist, so the
+  -- test that it fits always holds when the program runs.
+  cat(parts: LIST[STRING], sep: STRING): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, sep) then TEXT_FORMAT.join(parts, sep) else "" end
+    end
+
+end

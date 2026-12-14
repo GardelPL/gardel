@@ -1,0 +1,7 @@
+[project]
+name = "gsqlite-service-tests"
+version = "0.1.0"
+
+[dependencies]
+gsqlite-service = { path = ".." }
+gsqlite = { path = "../../gsqlite" }

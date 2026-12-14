@@ -25,5 +25,6 @@ representation {ANY}
   | Log(level: LOG_LEVEL, text: STRING)
   | ReadEnv(tag: NAT, name: STRING)
   | ConnectWithin(tag: NAT, host: STRING, port: NAT, millis: U64)
+  | Native(tag: NAT, service: STRING, request: BYTES)
 
 end

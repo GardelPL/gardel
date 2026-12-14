@@ -1,7 +1,9 @@
--- A REST service with a state: todos, created, read, replaced and deleted over JSON.
+-- A REST service with a state kept in SQLite: todos, created, read, replaced and deleted over
+-- JSON.
 --
 --   gardelc examples/todo_api --strict
---   build/todo_api_bin [port]          (else TODO_API_PORT, else 8091)
+--   build/todo_api_bin [port] [database]
+--                    (else TODO_API_PORT and TODO_API_DB, else 8091 and todos.db)
 --
 --   GET    /todos       every todo, in ascending order of id
 --   POST   /todos       {"title":"...","done":false} -> 201 and the todo, with its id
@@ -9,8 +11,17 @@
 --   PUT    /todos/:id   {"title":"...","done":true}  -> the todo, or 404
 --   DELETE /todos/:id   204, or 404
 --
--- The state is a `TODO_STORE`, whose invariant holds after every request: each todo is kept
--- under its own id, and a new todo never takes the id of another, even one deleted.
+-- The state is a `TODO_STORE` in memory, whose invariant holds after every request: each todo
+-- is kept under its own id, and a new todo never takes the id of another, even one deleted.
+-- The database is where it is kept, through the `sqlite` service of `gsqlite_service`. At
+-- start the service opens it, makes its two tables if they are missing, and loads the next id
+-- and the todos; a database it cannot read stops it with exit status 1 before it listens. A
+-- request that changes the store changes it at once and sends its write, and is answered when
+-- the write has committed, so a `201` means the todo is on disk. A write that fails answers
+-- `500` and stops the service with exit status 1, as memory and disk now differ; on restart the
+-- store is loaded from the disk. A write that takes more than 10 s is answered `503`, and the
+-- service goes on: the store already holds the change, and the write commits or fails later.
+--
 -- `REST_SERVER` proves that each request is answered once and its connection closed. Each
 -- request is logged at `Info` on standard error, as `info: GET /todos`.
 reactive program TODO_API
@@ -33,98 +44,435 @@ feature {ANY}
       REST_RESPONSE.bad_request("a todo is an object with a title of 1 to 200 bytes and a boolean done")
     end
 
-  list_todos(s: TODO_STORE, r: REST_REQUEST): HTTP_RESPONSE
+  -- The answer when the write of a request fails: the service stops after it.
+  write_failed: HTTP_RESPONSE
     do
-      match JSON_ARRAY.of(LIST_OPS.map(s.all, fn(t: TODO): JSON do t.to_json end))
+      REST_RESPONSE.error(HTTP_STATUS.internal_server_error, "the todos could not be written")
+    end
+
+  -- The answer when a write takes too long: it may still commit.
+  write_late: HTTP_RESPONSE
+    do
+      REST_RESPONSE.error(HTTP_STATUS.make(503), "the todos were not written in time")
+    end
+
+  -- The answer when 32 writes already wait.
+  busy: HTTP_RESPONSE
+    do
+      REST_RESPONSE.error(HTTP_STATUS.make(503), "too many writes wait")
+    end
+
+  -- A boolean as SQLite keeps it.
+  flag(b: BOOL): SQL_VALUE
+    do
+      if b then SqlInt(1) else SqlInt(0) end
+    end
+
+  -- An id as SQLite keeps it.
+  number(n: NAT): SQL_VALUE
+    require
+      fits: n <= 1000001
+    do
+      SqlInt(I64.from_nat(n))
+    end
+
+  list_todos(s: TODO_STATE, r: REST_REQUEST): HTTP_RESPONSE
+    do
+      match JSON_ARRAY.of(LIST_OPS.map(s.store.all, fn(t: TODO): JSON do t.to_json end))
         case None then REST_RESPONSE.error(HTTP_STATUS.internal_server_error, "a todo nests too deep")
         case Some(v) then REST_RESPONSE.ok_json(v)
       end
     end
 
-  get_todo(s: TODO_STORE, r: REST_REQUEST): HTTP_RESPONSE
+  get_todo(s: TODO_STATE, r: REST_REQUEST): HTTP_RESPONSE
     do
-      match named(s, r)
+      match named(s.store, r)
         case None then REST_RESPONSE.not_found
         case Some(t) then REST_RESPONSE.ok_json(t.to_json)
       end
     end
 
-  create_todo(s: TODO_STORE, r: REST_REQUEST, body: JSON): REST_OUTCOME[TODO_STORE]
+  -- The store `next` and the request tagged `tag` waiting for the write `cmd`, which answers it
+  -- with `resp` once it commits.
+  writing(s: TODO_STATE, next: TODO_STORE, tag: NAT, cmd: COMMAND, resp: HTTP_RESPONSE): REST_OUTCOME[TODO_STATE]
+    require
+      room: s.has_room
     do
-      if not s.has_room then
-        REST_OUTCOME.make(s, REST_RESPONSE.error(HTTP_STATUS.make(507), "no ids are left"))
-      else
-        match TODO.from_json(s.next_id, body)
-          case None then REST_OUTCOME.make(s, not_a_todo)
-          case Some(t) then REST_OUTCOME.make(s.add(t), REST_RESPONSE.created_json(t.to_json))
-        end
-      end
+      REST_OUTCOME.waiting(s.with_store(next).awaiting(TODO_WRITE.make(tag, resp)), tag, LIST.empty.prepend(cmd), 10, write_late)
     ensure
-      grows_by_one: Result.state.next_id = s.next_id or Result.state.next_id = s.next_id + 1
+      store_set: Result.state.store.next_id = next.next_id
+      waits: Result.waits and Result.wait_tag = tag
     end
 
-  update_todo(s: TODO_STORE, r: REST_REQUEST, body: JSON): REST_OUTCOME[TODO_STORE]
+  -- The write of the todo `t`, new, under the tag `tag`: its row and the next id, in one
+  -- transaction.
+  insert_write(tag: NAT, db: NAT, t: TODO): COMMAND
     do
-      match named(s, r)
-        case None then REST_OUTCOME.make(s, REST_RESPONSE.not_found)
-        case Some(old) then
-          match TODO.from_json(old.todo_id, body)
-            case None then REST_OUTCOME.make(s, not_a_todo)
-            case Some(t) then REST_OUTCOME.make(s.replace(t), REST_RESPONSE.ok_json(t.to_json))
+      let row = LIST.empty.prepend(flag(t.is_done)).prepend(SqlText(t.title)).prepend(number(t.todo_id))
+      let steps = LIST.empty
+        .prepend(SQL_STEP.make(TODO_SQL.next_set, LIST.empty.prepend(number(t.todo_id + 1))))
+        .prepend(SQL_STEP.make(TODO_SQL.insert, row))
+      SQLITE_SERVICE.batch(tag, db, steps)
+    end
+
+  -- The write of the todo `t`, changed, under the tag `tag`.
+  update_write(tag: NAT, db: NAT, t: TODO): COMMAND
+    do
+      let row = LIST.empty.prepend(flag(t.is_done)).prepend(SqlText(t.title)).prepend(number(t.todo_id))
+      SQLITE_SERVICE.exec(tag, db, TODO_SQL.update, row)
+    end
+
+  -- The write that deletes the todo numbered `id`, under the tag `tag`.
+  delete_write(tag: NAT, db: NAT, id: NAT): COMMAND
+    require
+      fits: id <= 1000000
+    do
+      SQLITE_SERVICE.exec(tag, db, TODO_SQL.delete, LIST.empty.prepend(number(id)))
+    end
+
+  -- The todo `t`, numbered `next_id`, added, and its write sent.
+  adding(s: TODO_STATE, t: TODO, tag: NAT): REST_OUTCOME[TODO_STATE]
+    require
+      room: s.has_room
+      ids_left: s.store.has_room
+      numbered: t.todo_id = s.store.next_id
+    do
+      writing(s, s.store.add(t), tag, insert_write(tag, s.db, t), REST_RESPONSE.created_json(t.to_json))
+    ensure
+      grows_by_one: Result.state.store.next_id = s.store.next_id + 1
+    end
+
+  -- The todo `body` describes, added.
+  created(s: TODO_STATE, body: JSON, tag: NAT): REST_OUTCOME[TODO_STATE]
+    do
+      if not s.store.has_room then
+        REST_OUTCOME.make(s, REST_RESPONSE.error(HTTP_STATUS.make(507), "no ids are left"))
+      else if not s.has_room then
+        REST_OUTCOME.make(s, busy)
+      else
+        match TODO.from_json(s.store.next_id, body)
+          case None then REST_OUTCOME.make(s, not_a_todo)
+          case Some(t) then adding(s, t, tag)
+        end
+      end end
+    ensure
+      grows_by_one: Result.state.store.next_id = s.store.next_id or Result.state.store.next_id = s.store.next_id + 1
+    end
+
+  -- `POST /todos`: the todo numbered `next_id`, added, and its row and the next id written in
+  -- one transaction.
+  create_todo(s: TODO_STATE, r: REST_REQUEST, tag: NAT): REST_OUTCOME[TODO_STATE]
+    do
+      match r.json_body
+        case Error(e) then REST_OUTCOME.make(s, REST_RESPONSE.bad_body(e))
+        case Ok(body) then created(s, body, tag)
+      end
+    ensure
+      grows_by_one: Result.state.store.next_id = s.store.next_id or Result.state.store.next_id = s.store.next_id + 1
+    end
+
+  -- The todo `t`, in place of the one with its id, and its write sent.
+  replacing(s: TODO_STATE, t: TODO, tag: NAT): REST_OUTCOME[TODO_STATE]
+    require
+      present: s.store.find(t.todo_id).is_some
+    do
+      if not s.has_room then
+        REST_OUTCOME.make(s, busy)
+      else
+        writing(s, s.store.replace(t), tag, update_write(tag, s.db, t), REST_RESPONSE.ok_json(t.to_json))
+      end
+    ensure
+      same_next: Result.state.store.next_id = s.store.next_id
+    end
+
+  -- The todo `old`, which is there, changed as `body` describes.
+  updated(s: TODO_STATE, old: TODO, body: JSON, tag: NAT): REST_OUTCOME[TODO_STATE]
+    require
+      present: s.store.find(old.todo_id).is_some
+    do
+      match TODO.from_json(old.todo_id, body)
+        case None then REST_OUTCOME.make(s, not_a_todo)
+        case Some(t) then replacing(s, t, tag)
+      end
+    ensure
+      same_next: Result.state.store.next_id = s.store.next_id
+    end
+
+  -- `PUT /todos/:id`: the todo replaced, and its row updated.
+  update_todo(s: TODO_STATE, r: REST_REQUEST, tag: NAT): REST_OUTCOME[TODO_STATE]
+    do
+      match r.json_body
+        case Error(e) then REST_OUTCOME.make(s, REST_RESPONSE.bad_body(e))
+        case Ok(body) then
+          match named(s.store, r)
+            case None then REST_OUTCOME.make(s, REST_RESPONSE.not_found)
+            case Some(old) then updated(s, old, body, tag)
           end
       end
     ensure
-      same_next: Result.state.next_id = s.next_id
+      same_next: Result.state.store.next_id = s.store.next_id
     end
 
-  delete_todo(s: TODO_STORE, r: REST_REQUEST): REST_OUTCOME[TODO_STORE]
+  -- `DELETE /todos/:id`: the todo removed, and its row deleted.
+  delete_todo(s: TODO_STATE, r: REST_REQUEST, tag: NAT): REST_OUTCOME[TODO_STATE]
     do
-      match named(s, r)
+      match named(s.store, r)
         case None then REST_OUTCOME.make(s, REST_RESPONSE.not_found)
-        case Some(t) then REST_OUTCOME.make(s.remove(t.todo_id), REST_RESPONSE.no_content)
+        case Some(t) then
+          if not s.has_room then
+            REST_OUTCOME.make(s, busy)
+          else
+            writing(s, s.store.remove(t.todo_id), tag, delete_write(tag, s.db, t.todo_id), REST_RESPONSE.no_content)
+          end
       end
     ensure
-      same_next: Result.state.next_id = s.next_id
+      same_next: Result.state.store.next_id = s.store.next_id
     end
 
-  routes: REST_ROUTER[TODO_STORE]
+  -- The code of a failure, as the log shows it.
+  code_of(x: IO_ERROR): I64
+    do
+      match x
+        case OsError(c) then c
+        case _ then 0
+      end
+    end
+
+  -- The reply to the write tagged `t`: its request is answered with the response it waits
+  -- for, or `500` when the write failed, which is noted so the service stops.
+  replied(s: TODO_STATE, t: NAT, res: RESULT[IO_ERROR, BYTES]): REST_WAKE[TODO_STATE]
+    do
+      match s.write(t)
+        case None then REST_WAKE.make(s, LIST.empty)
+        case Some(w) then
+          match res
+            case Ok(_) then REST_WAKE.answering(s.ending(t), LIST.empty, t, w.response)
+            case Error(x) then REST_WAKE.answering(s.ending(t).failing(code_of(x)), LIST.empty, t, write_failed)
+          end
+      end
+    ensure
+      same_next: Result.state.store.next_id = s.store.next_id
+      answers_a_write: Result.answer.is_some implies s.write(Result.answer_tag).is_some
+    end
+
+  -- Every event that is not the server's own: the database's replies.
+  wake(s: TODO_STATE, e: EVENT): REST_WAKE[TODO_STATE]
+    do
+      match e
+        case NativeReply(t, res) then replied(s, t, res)
+        case _ then REST_WAKE.unknown(s, e)
+      end
+    ensure
+      -- A reply leaves the next id alone.
+      same_next: Result.state.store.next_id = s.store.next_id
+    end
+
+  routes: REST_ROUTER[TODO_STATE]
     do
       REST_ROUTER.empty
         .on_view("/todos", list_todos)
-        .on_json(Post, "/todos", create_todo)
+        .on_await(Post, "/todos", create_todo)
         .on_view("/todos/:id", get_todo)
-        .on_json(Put, "/todos/:id", update_todo)
-        .on(Delete, "/todos/:id", delete_todo)
+        .on_await(Put, "/todos/:id", update_todo)
+        .on_await(Delete, "/todos/:id", delete_todo)
     ensure
       five: Result.route_count = 5
     end
 
-  -- The server's step, as the service's.
-  serving(st: STEP[REST_SERVER[TODO_STORE]]): STEP[TODO_APP]
+  -- The server's step, as the service's. A write that failed stops it with exit status 1,
+  -- once its `500` is sent.
+  serving(st: STEP[REST_SERVER[TODO_STATE]]): STEP[TODO_APP]
     do
       match st
-        case Continue(n, cmds) then Continue(Serving(n), cmds)
+        case Continue(n, cmds) then
+          match n.state.failure
+            case None then Continue(Serving(n), cmds)
+            case Some(c) then
+              let line = cat(LIST.empty.prepend("; stopping").prepend(NUMBER_TEXT.i64_to_text(c)).prepend("todo_api: a write to the database failed with code "))
+              Stop(1, cmds.prepend(Log(Severe, line)))
+          end
         case Stop(x, cmds) then Stop(x, cmds)
       end
     end
 
-  -- The command line: the port, which may be left out.
+  -- The command line: the port and the database, which may be left out.
   cli: CLI
     do
-      CLI.make("todo_api", "A to-do list served over HTTP, on /todos.")
+      CLI.make("todo_api", "A to-do list served over HTTP, on /todos, and kept in SQLite.")
         .positional("port", "the port to listen on; TODO_API_PORT, or 8091, when not given")
+        .positional("database", "the SQLite file the todos are kept in; TODO_API_DB, or todos.db, when not given")
     end
 
-  -- A port given as an argument is used at once; else the port is read from `TODO_API_PORT`.
-  -- A command line that does not fit prints the usage and stops with exit status 2.
+  -- `parts`, one after another, or "" when they are too long together.
+  cat(parts: LIST[STRING]): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, "") then TEXT_FORMAT.join(parts, "") else "" end
+    end
+
+  -- The program stops with exit status `code` and the line `why`.
+  failing(code: EXIT_CODE, why: STRING): STEP[TODO_APP]
+    do
+      Stop(code, LIST.empty.prepend(Print(cat(LIST.empty.prepend(why).prepend("todo_api: ")))))
+    end
+
+  -- The port text `a`, or 8091 when there is none, then the database's path.
+  ported(a: OPTION[STRING], path: OPTION[STRING]): STEP[TODO_APP]
+    do
+      match a
+        case None then pathed(8091, path)
+        case Some(t) then
+          match REST_COMMANDS.port_of(t)
+            case Some(p) then pathed(p, path)
+            case None then Stop(2, LIST.empty.prepend(Print(REST_COMMANDS.complaint("grest: not a port: ", t))))
+          end
+      end
+    end
+
+  -- On the port `p`: the database at `path`, else at the one `TODO_API_DB` names.
+  pathed(p: NAT, path: OPTION[STRING]): STEP[TODO_APP]
+    do
+      match path
+        case Some(d) then opening(p, d)
+        case None then Continue(Naming(p), LIST.empty.prepend(ReadEnv(2, "TODO_API_DB")))
+      end
+    end
+
+  -- The database at `d` is opened.
+  opening(p: NAT, d: STRING): STEP[TODO_APP]
+    do
+      Continue(Opening(p), LIST.empty.prepend(SQLITE_SERVICE.open(1, d)))
+    end
+
+  -- The tables, made if they are missing, and the next id, 1 in a new database.
+  schema: LIST[SQL_STEP]
+    do
+      LIST.empty
+        .prepend(SQL_STEP.make(TODO_SQL.first_next, LIST.empty))
+        .prepend(SQL_STEP.make(TODO_SQL.meta_table, LIST.empty))
+        .prepend(SQL_STEP.make(TODO_SQL.todos_table, LIST.empty))
+    end
+
+  -- The next id the one row of `meta` holds.
+  next_of(rows: LIST[LIST[SQL_VALUE]]): OPTION[NAT]
+    do
+      if rows.length = 1 and rows.head.length = 1 then
+        match rows.head.head
+          case SqlInt(n) then
+            if n >= 1 and n <= 1000001 then Some(NAT.from_i64(n)) else None end
+          case _ then None
+        end
+      else
+        None
+      end
+    ensure
+      fits: Result.is_some implies (Result.get >= 1 and Result.get <= 1000001)
+    end
+
+  -- The todo a row of `todos` holds: an id from 1 to 1000000, a title and 0 or 1.
+  todo_of(row: LIST[SQL_VALUE]): OPTION[TODO]
+    do
+      if row.length = 3 then
+        match row.head
+          case SqlInt(i) then
+            match row.tail.head
+              case SqlText(title) then
+                match row.tail.tail.head
+                  case SqlInt(d) then
+                    if i >= 1 and i <= 1000000 and TODO.fits_title(title) and (d = 0 or d = 1) then
+                      Some(TODO.make(NAT.from_i64(i), title, d = 1))
+                    else
+                      None
+                    end
+                  case _ then None
+                end
+              case _ then None
+            end
+          case _ then None
+        end
+      else
+        None
+      end
+    end
+
+  -- `s` with the todos of `rows` added, or `None` when a row is not a todo, or its id is taken
+  -- or at or past the next.
+  restore(s: TODO_STORE, rows: LIST[LIST[SQL_VALUE]]): OPTION[TODO_STORE]
+    variant
+      rows.length
+    do
+      if rows.length = 0 then
+        Some(s)
+      else
+        match todo_of(rows.head)
+          case None then None
+          case Some(t) then
+            if t.todo_id < s.next_id and s.find(t.todo_id).is_none then restore(s.restored(t), rows.tail) else None end
+        end
+      end
+    ensure
+      same_next: Result.is_some implies Result.get.next_id = s.next_id
+    end
+
+  -- A failure of the database at start, as a line shows it.
+  unreadable(what: STRING, x: IO_ERROR): STEP[TODO_APP]
+    do
+      failing(1, cat(LIST.empty.prepend(")").prepend(NUMBER_TEXT.i64_to_text(code_of(x))).prepend(" (code ").prepend(what).prepend("the database ")))
+    end
+
+  -- A reply of the database at start, in the state `s`.
+  starting(s: TODO_APP, t: NAT, res: RESULT[IO_ERROR, BYTES]): STEP[TODO_APP]
+    do
+      match s
+        case Opening(p) then
+          match SQLITE_REPLY.opened(res)
+            case Error(x) then unreadable("could not be opened", x)
+            case Ok(db) then Continue(Preparing(p, db), LIST.empty.prepend(SQLITE_SERVICE.batch(2, db, schema)))
+          end
+        case Preparing(p, db) then
+          match SQLITE_REPLY.changes(res)
+            case Error(x) then unreadable("could not be prepared", x)
+            case Ok(_) then Continue(Counting(p, db), LIST.empty.prepend(SQLITE_SERVICE.query(3, db, TODO_SQL.next_get, LIST.empty)))
+          end
+        case Counting(p, db) then
+          match SQLITE_REPLY.rows(res)
+            case Error(x) then unreadable("could not be read", x)
+            case Ok(rows) then
+              match next_of(rows)
+                case None then failing(1, "the database holds no next id from 1 to 1000001")
+                case Some(n) then
+                  let q = SQLITE_SERVICE.query(4, db, TODO_SQL.select_all, LIST.empty)
+                  Continue(Loading(p, db, TODO_STORE.starting_at(n)), LIST.empty.prepend(q))
+              end
+          end
+        case Loading(p, db, store) then
+          match SQLITE_REPLY.rows(res)
+            case Error(x) then unreadable("could not be read", x)
+            case Ok(rows) then
+              match restore(store, rows)
+                case None then failing(1, "the database holds a row that is not a todo, or one with an id taken or not below the next")
+                case Some(loaded) then
+                  if p >= 1 and p <= 65535 then
+                    serving(REST_SERVER.start_waking_from(None, p, routes, wake, TODO_STATE.make(loaded, db)))
+                  else
+                    failing(2, "not a port")
+                  end
+              end
+          end
+        case _ then Continue(s, LIST.empty)
+      end
+    end
+
+  -- A port given as an argument is used at once; else the port is read from `TODO_API_PORT`,
+  -- and likewise the database's path from `TODO_API_DB`. A command line that does not fit
+  -- prints the usage and stops with exit status 2.
   init(args: SEQ[STRING]): STEP[TODO_APP]
     do
       match cli.parse(args)
         case Error(e) then Stop(e.exit_code, LIST.empty.prepend(Print(cli.complaint(e))))
         case Ok(a) then
           match a.value("port")
-            case Some(p) then serving(REST_SERVER.start_from(Some(p), 8091, routes, TODO_STORE.empty))
-            case None then Continue(Starting, LIST.empty.prepend(ReadEnv(1, "TODO_API_PORT")))
+            case Some(p) then ported(Some(p), a.value("database"))
+            case None then Continue(Starting(a.value("database")), LIST.empty.prepend(ReadEnv(1, "TODO_API_PORT")))
           end
       end
     end
@@ -133,10 +481,20 @@ feature {ANY}
     do
       match s
         case Serving(server) then serving(server.serve(e))
-        case Starting then
+        case _ then
           match e
-            case EnvRead(_, port) then serving(REST_SERVER.start_from(port, 8091, routes, TODO_STORE.empty))
             case Shutdown then Stop(0, LIST.empty)
+            case EnvRead(_, v) then
+              match s
+                case Starting(path) then ported(v, path)
+                case Naming(p) then
+                  match v
+                    case Some(d) then opening(p, if d.byte_length = 0 then "todos.db" else d end)
+                    case None then opening(p, "todos.db")
+                  end
+                case _ then Continue(s, LIST.empty)
+              end
+            case NativeReply(t, res) then starting(s, t, res)
             case _ then Continue(s, LIST.empty)
           end
       end

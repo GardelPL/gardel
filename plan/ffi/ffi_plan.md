@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: proposal. How Gardel calls code written in other languages, and how other languages will later call Gardel.
+Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -134,7 +134,7 @@ feature {ANY}
 
   sha256(data: BYTES): BYTES
     require
-      bounded: data.length <= 1_048_576
+      bounded: data.length <= 1048576
     foreign "C" "ghash_sha256"
     ensure
       digest_length: Result.length = 32          -- checked after every call
@@ -168,10 +168,12 @@ Static linking only. A dependency's `[native]` section is linked into the projec
 
 | Gardel | C argument | C result |
 |---|---|---|
-| `U64`, `I64`, `F64`, `BOOL`, `CHAR` | the C type the backend already uses | same |
+| `NAT`, `U64`, `I64`, `F64`, `BOOL`, `CHAR` | the C type the backend already uses (`uint64_t`, `int64_t`, `double`, `uint8_t` for `BOOL`, `uint32_t`) | same (`CHAR` checked Unicode scalar, `BOOL` checked 0 or 1, as implicit clause `range`; `BOOL` is not C's `bool`, whose other values are undefined behaviour) |
 | `BYTES` | `const uint8_t *ptr, size_t len`, borrowed for the call | `gardel_bytes` built with `gardel_ffi_bytes_new(len)` from `gardel_ffi.h` |
-| `STRING` | UTF-8 `ptr, len`, borrowed | not allowed: return `BYTES` and decode with `STRING.from_utf8` |
-| `RESULT[E, A]` (result only, `A` crossable, `E` a prelude error) | — | `int32_t` status, `A` through an out pointer |
+| `STRING` | UTF-8 `const uint8_t *ptr, size_t len`, borrowed | not allowed: return `BYTES` and decode with `STRING.from_utf8` |
+| `RESULT[IO_ERROR, A]` (result only, `A` crossable and not a `RESULT`) | — | `int32_t` status (`0` = `Ok(a)`, non-zero `s` = `Error(OsError(s))`), `A` through a trailing out pointer, read only on status 0 |
+| `UNIT` (result only) | — | `void` |
+| `IO[A]` (result only) | — | as `A` |
 | opaque handle (G.6) | `void *` | `void *`, freed by a declared release symbol |
 
 Other ADTs, `SEQ`, `LIST` and closures do not cross. Encode them as `BYTES` (for example with `gjson`).
@@ -188,7 +190,7 @@ pub extern "C" fn ghash_sha256(ptr: *const u8, len: usize) -> gardel_ffi::BytesO
 }
 ```
 
-**G-D5. `ensure` on a foreign routine.** An `ensure` clause the C backend can compile is checked after each call. A failure stops the program with `foreign contract violated: <module>.<routine>.<label>` and exit code 70. A clause it cannot compile is error `E07xx foreign_ensure_unchecked` unless written `trusted label: expr`. `require` is checked statically at call sites, like any routine.
+**G-D5. `ensure` on a foreign routine.** An `ensure` clause the C backend can compile is checked after each call. A failure stops the program with `error: foreign contract violated: <MODULE>.<routine>.<label>` and exit code 70. A clause it cannot compile is error `E0505 foreign_ensure_unchecked` unless written `trusted label: expr`. `require` is checked statically at call sites, like any routine.
 
 This is the first contract that runs, so it changes two statements of the spec, and G.0 must amend both:
 
@@ -197,7 +199,7 @@ This is the first contract that runs, so it changes two statements of the spec, 
 
 The doctrine of §7.2 is kept: a failed foreign `ensure` is a bug in the shim, not a condition of the outside world, so it is not a `RESULT`. It cannot be rejected at compile time, so it stops the program at the boundary, before the false value reaches verified code. The table of obligations in spec §12 gains a row, "Foreign ensure: checked after each call, or marked `trusted`".
 
-**G-D6. Failures in the shim.** A panic or abort in a shim ends the process. Rust shims build with `panic = "abort"`, and `gardel_ffi::guard` turns a panic into an abort with a message. Errors the caller should handle go through `RESULT`, never through a crash.
+**G-D6. Failures in the shim.** A crash or abort in a shim ends the process. Errors the caller should handle go through `RESULT`, never through a crash. *Revised in G.4 (`rust_shims_plan.md`, R3):* Rust shims keep `panic = "unwind"`; `gardel_ffi::guard` catches a panic and returns the status `PANICKED` (70), and a panic that reaches an `extern "C"` boundary aborts.
 
 **G-D7. Native commands (§1.6).** A service is declared in `Gardel.toml`, beside the libraries that hold it:
 
@@ -225,19 +227,19 @@ The format of the request and reply bytes belongs to the service. `gjson` is the
 | 3 | A replay differed from its log | §11.6 |
 | 70 | A foreign contract was violated (`EX_SOFTWARE`) | G-D5, new |
 
-A program can return 2, 3 or 70 itself, so a code does not prove where it came from. The message on standard error does: each runtime exit prints one line that starts with `gardel:`.
+A program can return 2, 3 or 70 itself, so a code does not prove where it came from. The message on standard error does: each runtime exit prints a line that starts with `error:`.
 
 ### 2.2 Steps
 
-Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlier phases.
+Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlier phases. See [`ffi_core_plan.md`](ffi_core_plan.md) for the detailed breakdown of G.0 to G.3b.
 
 #### G.0 Specification
-- [ ] Spec §12 "Foreign routines": §1.4 requirements, G-D1 to G-D6, the type table, the shim obligations and the error codes.
-- [ ] Amend Principle 3 (§2) and §7.2.1 for run-time checks of foreign `ensure` clauses, and add the row to the obligations table, with the text of G-D5.
-- [ ] One table of runtime exit codes (G-D8), referred to from §11 and §11.6.
-- [ ] §11.6: `Native` and `NativeReply`, their rules (§1.6), and their scripted and log forms.
-- [ ] Guide section with the `HASH` example, a C shim and a Rust shim.
-- Acceptance: spec and this plan agree.
+- [x] Spec §11.7 "Foreign routines": §1.4 requirements, G-D1 to G-D6, N1–N8, the type table, the shim obligations and error codes `E0501`–`E0508`.
+- [x] Amend Principle 3 (§2) and §7.2.1 for run-time checks of foreign `ensure` clauses, add the row to §12's obligations table, and document foreign verification semantics in §12 and grammar in §15.
+- [x] One table of runtime exit codes (§11.8, G-D8), referred to from §11 and §11.6.
+- [x] §11.6: `Native` and `NativeReply`, their rules (§1.6), and their scripted and log forms (completed in G.6b, 2026-12-06).
+- [x] Guide section "Calling C: Foreign Routines" with pure and effectful C shims, `trusted`, exit 70, and "if in doubt, make it `IO`" (Rust shim example waits for G.4/G.5).
+- Acceptance: spec, guide, and both plans agree.
 
 #### G.1 Parser and checker
 - [ ] Parse `foreign "C" "<symbol>"` as a routine body. `<symbol>` must be a C identifier.
@@ -249,7 +251,7 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the `HASH` module type-checks.
 
 #### G.2 Verifier
-- [ ] Pure foreign: a Boogie function with no body, plus the `ensure` clauses as axioms guarded by `require`. Reuse the E.2 contract-only path (`linked_contract_interface`).
+- [ ] Pure foreign: a Boogie function with no body, its `ensure` clauses assumed after each call, never as a global axiom (a contract no value meets would make every module that sees it prove anything). Reuse the E.2 contract-only path (`linked_contract_interface`).
 - [ ] Effectful foreign: a procedure that returns a fresh value with the `ensure` clauses as postconditions.
 - [ ] Tests:
   - a client proves `sha256(x).length = 32` from the contract;
@@ -271,46 +273,47 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: tests pass on Windows (MinGW `gcc`) and Linux. AddressSanitizer clean, checked by hand as in Roadmap C.
 
 #### G.4 Rust shims in the build
-- [ ] `rust = [...]` in `[native]`: run `cargo build --release` in each crate, then link its static library.
-- [ ] Windows: the C backend uses MinGW `gcc`, so the Rust target must be `x86_64-pc-windows-gnu`. An MSVC static library does not link with MinGW. `gardelc` passes `--target` itself and, if the target is missing, stops with the `rustup target add` command to run.
-- [ ] Add the system libraries a Rust static library needs (`cargo rustc -- --print native-static-libs`: e.g. `ws2_32`, `userenv`, `bcrypt`, `ntdll` on Windows; `pthread`, `dl`, `m` on Linux).
-- [ ] Rebuilds are left to Cargo; `gardelc` only runs it.
+- [x] `rust = [...]` in `[native]`: run `cargo build --release` in each crate, then link its static library.
+- [x] Windows: the C backend uses MinGW `gcc`, so the Rust target must be `x86_64-pc-windows-gnu`. An MSVC static library does not link with MinGW. `gardelc` passes `--target` itself and, if the target is missing, stops with the `rustup target add` command to run.
+- [x] Add the system libraries a Rust static library needs (`cargo rustc -- --print native-static-libs`: e.g. `ws2_32`, `userenv`, `bcrypt`, `ntdll` on Windows; `pthread`, `dl`, `m` on Linux).
+- [x] Rebuilds are left to Cargo; `gardelc` only runs it.
 - Acceptance: a test crate with no dependencies (FNV-1a in Rust) links and gives the same values as the C shim from G.3, on both platforms. Skipped with a message when `cargo` is absent.
 
 #### G.5 The `gardel-ffi` crate and generated bindings
-- [ ] `tools/gardel-ffi`: a small Rust crate with no dependencies. Types `BytesIn<'a>` (borrowed slice), `BytesOut` (built through `gardel_ffi_bytes_new`), `Status`, and `guard`.
-- [ ] `gardelc ffi-bindings <module>` writes `gardel_<module>.h` and `gardel_<module>.rs`. The `.rs` file has the exact `extern "C"` signatures and a compile-time check, such as `const _: unsafe extern "C" fn(*const u8, usize) -> u64 = ghash_fnv1a;`, so a shim with the wrong signature fails `cargo build`, not at run time.
-- [ ] `examples/ffi_hash`: the `HASH` module, a Rust shim using the `sha2` crate, and a program that hashes a file. Verifies 0/0.
+- [x] `tools/gardel-ffi`: a small Rust crate with no dependencies. Types `BytesIn<'a>` (borrowed slice), `BytesOut` (built through `gardel_ffi_bytes_new`), `Status`, and `guard`.
+- [x] `gardelc ffi-bindings <module>` writes `gardel_<module>.h` and `gardel_<module>.rs`. The `.rs` file has the exact `extern "C"` signatures and a compile-time check, such as `const _: unsafe extern "C" fn(*const u8, usize) -> u64 = ghash_fnv1a;`, so a shim with the wrong signature fails `cargo build`, not at run time.
+- [x] `examples/ffi_hash`: the `HASH` module, a Rust shim using the `sha2` crate, and a program that hashes a file. Verifies 0/0.
 - Acceptance: changing a parameter type in the `.gdl` file without updating the shim fails the build with a Rust type error.
 
 #### G.6 Effectful routines and handles: SQLite
-- [ ] Opaque handle types: `foreign handle DB release "gsqlite_close"` declares a module with `representation {NONE}` (like `CONN_ID`), crossing as `void *`. The runtime calls the release symbol when the last reference goes, and at exit.
-- [ ] An explicit `close(db): IO[UNIT]`. Using a handle after `close` returns `Error(Closed)` from the shim, not undefined behavior: the shim keeps a closed flag.
-- [ ] `native/sqlite`: a Rust shim over `rusqlite` with SQLite bundled, so no system library. Gardel module `SQLITE` with `open`, `exec`, `query` (rows returned as `BYTES` and decoded in Gardel) and `close`.
-- [ ] `examples/sqlite_notes`: a command-line notes program that adds, lists and deletes rows. Row decoding goes through a `RESULT`-returning gateway.
+- [x] Opaque handle types (as built: `foreign handle "gsqlite_release"` in the module, `sqlite_plan.md` D1): `foreign handle DB release "gsqlite_close"` declares a module with `representation {NONE}` (like `CONN_ID`), crossing as `void *`. The runtime calls the release symbol when the last reference goes, and at exit.
+- [x] An explicit `close(db): IO[UNIT]` (as built: a closed handle gives `OsError(71)`, D6). Using a handle after `close` returns `Error(Closed)` from the shim, not undefined behavior: the shim keeps a closed flag.
+- [x] `native/sqlite`: a Rust shim over `rusqlite` with SQLite bundled, so no system library. Gardel module `SQLITE` with `open`, `exec`, `query` (rows returned as `BYTES` and decoded in Gardel) and `close`.
+- [x] `examples/sqlite_notes`: a command-line notes program that adds, lists and deletes rows. Row decoding goes through a `RESULT`-returning gateway.
 - Acceptance: the example verifies 0/0 and runs on both platforms. AddressSanitizer clean on Linux with the shim built in debug mode.
 
 #### G.6b Native commands: SQLite for reactive programs (§1.6, G-D7)
-- [ ] Prelude: `Native(tag, service, request)` in `COMMAND` and `NativeReply(tag, res)` in `EVENT`, each at the end. Check for name clashes with existing programs, as F.7 did.
-- [ ] `[native.services]` in `Gardel.toml`. `gardelc` emits a table of service names and symbols into the program's C file, with an `extern` prototype for each.
-- [ ] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.
-- [ ] `gardel_ffi_bytes_new` is safe on a helper thread, with a test that allocates on the helper and frees on the main thread.
-- [ ] Scripted and log forms, as every new command needs (Phase D decision 3): events `NativeReply:<tag>:<text>` and `NativeFailed:<tag>:<code>`; command `Native:<tag>:<service>:<text>` in the log, and `native: <tag> <service> <text>` on standard error in a script. A replay calls no service.
-- [ ] `native/sqlite` gains `gsqlite_service`, over the same `rusqlite` code as G.6. Requests and replies are JSON: `open`, `exec`, `query` and `close`, with the database named by a number the service gives out.
-- [ ] A Gardel package `gsqlite_reactive` (or a module of the G.6 package): one routine per request that builds the `Native` command, and a gateway that decodes a reply into rows, returning `RESULT`.
-- [ ] `examples/todo_api` keeps its todos in SQLite, through an `on_await` route (F.8): the request waits under its tag, and `wake` answers it on `NativeReply`.
-- [ ] Tests:
-  - a C service that echoes its request, so CI needs `gcc` alone;
-  - a service that sleeps 2 seconds while a timer ticks every 100 ms: no tick is late;
-  - two requests to one service are answered in the order sent;
-  - an undeclared service and a non-zero status each give an `Error`;
-  - a recorded session of `todo_api` replays with the database file deleted.
+Core machinery and C echo service detailed in [`native_commands_plan.md`](native_commands_plan.md) (complete on Windows 2026-12-06, on Linux under ASan 2026-12-07). The SQLite service, `gsqlite_service` and `todo_api` on SQLite are detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md) (decisions approved 2026-12-13):
+- [x] Prelude: `Native(tag, service, request)` in `COMMAND` and `NativeReply(tag, res)` in `EVENT`, each at the end. Checked for name clashes (none).
+- [x] `[native.services]` in `Gardel.toml`. `gardelc` emits a table of service names and symbols into the program's C file, with an `extern` prototype for each (checked via `-include build/gardel_ffi.h`), and rejects duplicate service names or C symbols.
+- [x] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.
+- [x] `gardel_ffi_bytes_new` is safe on a helper thread, with a test that allocates on the helper and frees on the main thread.
+- [x] Scripted and log forms, as every new command needs (Phase D decision 3): events `NativeReply:<tag>:<text>` and `NativeFailed:<tag>:<code>`; command `Native:<tag>:<service>:<text>` in the log, and `native: <tag> <service> <text>` on standard error in a script. A replay calls no service.
+- [x] The `sqlite` service (`gsqlite_service/native/service`), over the same `rusqlite` code as G.6. Requests and replies are JSON: `open`, `exec`, `query`, `batch` (one transaction) and `close`, with the database named by a number the service gives out.
+- [x] The Gardel package `gsqlite_service`: `SQLITE_SERVICE`, one routine per request that builds the `Native` command, and `SQLITE_REPLY`, which decodes a reply into rows or a change count, returning `RESULT`.
+- [x] `examples/todo_api` keeps its todos in SQLite, through `on_await` routes (F.8): the request waits under its tag, and `wake` answers it on `NativeReply`.
+- [x] Tests:
+  - [x] a C service that echoes its request, so CI needs `gcc` alone;
+  - [x] a service that sleeps while a timer ticks: no tick is late;
+  - [x] requests to one service are answered in the order sent;
+  - [x] an undeclared service and a non-zero status each give an `Error`;
+  - [x] a recorded session of `todo_api` replays with the database file deleted, and creates none (2026-12-13).
 - Acceptance: `todo_api` verifies 0/0 under `--strict`, keeps its todos across a restart, and its recorded session replays exactly with no database. The proven invariants of `TODO_STORE` are unchanged.
 
 #### G.7 Trust report and packages
-- [ ] `gardelc --trust-report` (also in `--json` output): every foreign symbol, the package that declares it, its kind (pure or effectful), every `trusted` clause, and every native service with its symbol.
-- [ ] The report covers dependencies. Adding a dependency with `[native]` shows its entries.
-- Acceptance: the report for `examples/sqlite_notes` lists exactly the `SQLITE` symbols. A test adds a `trusted` clause and sees it in the report.
+- [x] `gardelc --trust-report` (also in `--json-diagnostics` output): every foreign symbol, the package that declares it, its kind (pure or effectful), every `trusted` clause. Native services do not exist before G.6b, which adds them to the report.
+- [x] The report covers dependencies. Adding a dependency with `[native]` shows its entries.
+- Acceptance: the report for `examples/sqlite_notes` lists exactly the `SQLITE` symbols. A test adds a `trusted` clause and sees it in the report. *Met with `gmath` in place of `sqlite_notes`, which G.6 brings (`ffi_core_plan.md`, G.7).*
 
 #### G.8 Worker processes through reactive commands (§1.5)
 - [ ] `Spawn`, `Spawned`, `SpawnFailed`, `Exited` in `COMMAND`/`EVENT`. The child's stdin and stdout carry the bytes. `Send`, `Received` and `Close` are reused.
@@ -332,9 +335,9 @@ G.0 → G.1 → G.2 → G.3 is the core and can ship alone: Gardel calls C. G.4 
 - **False confidence.** A foreign routine declared pure that is not deterministic makes proofs unsound in ways no check finds. The guide must say "if in doubt, make it `IO`", and the trust report makes every pure foreign routine visible.
 - **`gardelc` has no crate dependencies.** None of this adds any: `gardelc` runs `cargo` and `gcc` as programs. Only `tools/gardel-ffi` and the shims are Rust crates.
 
-### 2.5 Open questions
+### 2.5 Open questions (resolved in G.0)
 
-1. Should `trusted` clauses also be allowed outside foreign routines (for example on lemmas)? This plan says no.
-2. Should a pure foreign routine be usable in `ensure`/`specify` (ghost use)? This plan says no: the verifier would rely on code it cannot see, in a place with no run-time check.
-3. Exit code 70 (`EX_SOFTWARE`) for a broken foreign contract, or the code used today for other run-time faults? G-D8 proposes 70: codes 2 and 3 already mean something else, and no other run-time fault has a code today.
-4. Should a native service get its own helper thread (G-D7), or should all services share a pool? One thread each keeps a service free of locks. A pool would let one slow service delay another.
+1. Should `trusted` clauses also be allowed outside foreign routines (for example on lemmas)? **Resolved: No.** `trusted` is allowed only in the `ensure` of a foreign routine (`E0506`).
+2. Should a pure foreign routine be usable in `ensure`/`specify` (ghost use)? **Resolved: No.** A foreign routine may be called only from executable code (`E0507`), so no proof rests on a value no runtime check saw.
+3. Exit code 70 (`EX_SOFTWARE`) for a broken foreign contract, or the code used today for other run-time faults? **Resolved: 70 (`EX_SOFTWARE`)** (spec §11.8), with `error:` prefix on standard error.
+4. Should a native service get its own helper thread (G-D7), or should all services share a pool? **Resolved: One thread per service** (not needed before G.6b).

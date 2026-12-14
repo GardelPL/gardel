@@ -41,8 +41,8 @@ fn repo() -> PathBuf {
 #[test]
 fn the_repository_is_formatted() {
     let dirs = [
-        "stdlib", "examples", "benchmarks", "tools", "gcli", "ghash", "ghttp", "gjson", "glimit", "gparse", "grest",
-        "gtest", "gtime", "gtoml", "gtrace", "gtui",
+        "stdlib", "examples", "benchmarks", "tools", "gcli", "ghash", "ghttp", "gjson", "glimit", "gmath", "gparse",
+        "grest", "gtest", "gtime", "gtoml", "gtrace", "gtui",
     ];
     let mut args = vec!["fmt", "--check"];
     args.extend(dirs);

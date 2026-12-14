@@ -1,0 +1,10 @@
+-- An open SQLite database (spec §11.7, Handles): a connection that lives across calls,
+-- released by the runtime when the last reference goes or at the end of the program.
+-- `SQLITE.close` closes it sooner; every call through it after that gives
+-- `Error(OsError(71))`.
+module DB
+
+representation {NONE}
+  foreign handle "gsqlite_release"
+
+end

@@ -1,0 +1,20 @@
+-- Hashing in a Rust shim (spec §11.7, task G.5): `native/hash`, named in `Gardel.toml`.
+functions HASH
+
+feature {ANY}
+
+  -- The 64-bit FNV-1a hash of `data`.
+  fnv1a(data: BYTES): U64
+    foreign "C" "ghash_fnv1a"
+    end
+
+  -- The SHA-256 digest of `data`, checked after each call to be 32 bytes.
+  sha256(data: BYTES): BYTES
+    require
+      bounded: data.length <= 1048576
+    foreign "C" "ghash_sha256"
+    ensure
+      digest_length: Result.length = 32
+    end
+
+end

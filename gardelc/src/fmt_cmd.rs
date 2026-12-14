@@ -33,8 +33,8 @@ const IND: usize = 2;
 
 const KEYWORDS: &[&str] = &[
     "module", "functions", "program", "reactive", "concept", "group", "representation", "create",
-    "feature", "specify", "invariant", "require", "ensure", "variant", "trigger", "do", "end", "law",
-    "if", "then", "else", "match", "case", "let", "fn", "with", "check", "assume", "reveal",
+    "feature", "specify", "invariant", "require", "ensure", "variant", "trigger", "do", "end",
+    "law", "if", "then", "else", "match", "case", "let", "fn", "with", "check", "assume", "reveal",
     "forall", "exists", "and", "or", "not", "implies", "satisfies", "refines", "where",
 ];
 
@@ -45,7 +45,7 @@ const BINARY: &[&str] = &[
 ];
 
 const SECTIONS: &[&str] = &["representation", "create", "feature", "specify", "invariant"];
-const CLAUSES: &[&str] = &["require", "variant", "trigger", "do", "ensure"];
+const CLAUSES: &[&str] = &["require", "variant", "trigger", "do", "foreign", "ensure"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -92,6 +92,7 @@ enum Clause {
     Variant,
     Trigger,
     Do,
+    Foreign,
     Ensure,
 }
 
@@ -188,7 +189,8 @@ fn read(text: &str, spanned: &crate::SpannedTokens) -> (Vec<Tok>, Vec<Option<Str
                     // `x.with(...)` is a call; `forall k: NAT. forall j: NAT. ...` two quantifiers.
                     let after_dot = toks.last().is_some_and(|t| t.is(".")) && a > 0 && chars[a - 1] == '.';
                     let tag = chars.get(b) == Some(&':') && chars.get(b + 1) != Some(&':');
-                    if KEYWORDS.contains(&s.as_str()) && !after_dot && !tag { Kind::Keyword } else { Kind::Word }
+                    let foreign_kw = s == "foreign" && matches!(spanned.tokens.get(next + 1), Some(Token::Str(_)));
+                    if (foreign_kw || KEYWORDS.contains(&s.as_str())) && !after_dot && !tag { Kind::Keyword } else { Kind::Word }
                 }
                 Token::Int(_) | Token::Float(_) | Token::Char(_) | Token::Str(_) => Kind::Literal,
                 _ => Kind::Punct,
@@ -311,7 +313,8 @@ fn indent_of(stack: &[Frame], lt: &[Tok]) -> usize {
             _ => {}
         }
     }
-    let tagged = lt.len() > 1 && first.kind == Kind::Word && lt[1].is(":");
+    let tagged = (lt.len() > 1 && first.kind == Kind::Word && lt[1].is(":"))
+        || (lt.len() > 2 && first.text == "trusted" && lt[1].kind == Kind::Word && lt[2].is(":"));
     let leading = first.is_leading_operator() || first.kind == Kind::Punct && first.is(".");
     if f.holds_tags() {
         f.body + if tagged { 0 } else { IND }
@@ -356,6 +359,7 @@ fn step(stack: &mut Vec<Frame>, toks: &[Tok], at: usize, lt: &[Tok], indent: usi
                 "variant" => Clause::Variant,
                 "trigger" => Clause::Trigger,
                 "do" => Clause::Do,
+                "foreign" => Clause::Foreign,
                 _ => Clause::Ensure,
             };
             let top = stack.len() - 1;

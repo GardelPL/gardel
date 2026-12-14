@@ -1,0 +1,7 @@
+[project]
+name = "sqlite-notes"
+version = "0.1.0"
+
+[dependencies]
+gsqlite = { path = "../../gsqlite" }
+gjson = { path = "../../gjson" }
