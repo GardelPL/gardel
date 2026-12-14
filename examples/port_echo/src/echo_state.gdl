@@ -1,0 +1,75 @@
+-- What `port_echo` keeps between events: the port to its worker, the unfinished line of the
+-- worker's standard error, whether a line of standard input is being read, whether standard
+-- input has ended, and whether the worker has answered anything yet (if it never has, a
+-- failure hints that Python may be missing).
+module ECHO_STATE
+
+representation {NONE}
+  link: PORT
+  err_lines: LINES
+  pending_read: BOOL
+  input_done: BOOL
+  answered_once: BOOL
+
+create {ANY}
+
+  make(p: PORT): ECHO_STATE
+    do
+      { link = p, err_lines = LINES.make(4096), pending_read = False, input_done = False, answered_once = False }
+    end
+
+feature {ANY}
+
+  port: PORT
+    do
+      Current.link
+    end
+
+  -- The worker's standard error, cut into lines of up to 4 KiB.
+  errors: LINES
+    do
+      Current.err_lines
+    end
+
+  is_reading: BOOL
+    do
+      Current.pending_read
+    end
+
+  input_ended: BOOL
+    do
+      Current.input_done
+    end
+
+  has_heard: BOOL
+    do
+      Current.answered_once
+    end
+
+  with_port(p: PORT): ECHO_STATE
+    do
+      { Current with link = p }
+    end
+
+  with_errors(l: LINES): ECHO_STATE
+    do
+      { Current with err_lines = l }
+    end
+
+  reading(b: BOOL): ECHO_STATE
+    do
+      { Current with pending_read = b }
+    end
+
+  -- Standard input has ended: nothing more is read.
+  ended: ECHO_STATE
+    do
+      { Current with input_done = True, pending_read = False }
+    end
+
+  heard(b: BOOL): ECHO_STATE
+    do
+      { Current with answered_once = Current.answered_once or b }
+    end
+
+end

@@ -324,7 +324,7 @@ Core machinery and C echo service detailed in [`native_commands_plan.md`](native
 #### G.8 Worker processes through reactive commands (§1.5)
 Detailed in [`ports.md`](ports.md) (decisions approved 2026-12-14):
 - [x] No new commands: a worker is a `RunProcess` child (F.11a), whose standard input and output carry the bytes (P1).
-- [ ] `gport`: JSON lines (P2), `LINES` proven (P3), `PORT` with ids answered at most once (P4–P6, P8).
+- [x] `gport`: JSON lines (P2), `LINES` proven (P3), `PORT` with ids answered at most once (P4–P6, P8).
 - [ ] `examples/port_echo`: a reactive program that drives a Python worker (P7), live, recorded and replayed with no Python (P9).
 
 #### G.9 Export to C (§1.7)

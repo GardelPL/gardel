@@ -152,10 +152,11 @@ fn worker(chunks: &[&str], code: i64) -> Vec<String> {
 /// wait each fail every waiting request, and a broken port sends nothing more.
 #[test]
 fn a_port_reads_replies_and_fails_waiting_requests() {
-    let dir = root().join("gport/tests");
-    let build = Dir::new("check").gardelc(&dir);
-    assert_ok(&build);
-    let exe = dir.join("build").join(format!("port_check_bin{EXE}"));
+    // gardelc builds into `build` under its working directory, the temporary one.
+    let tmp = Dir::new("check");
+    assert_ok(&tmp.gardelc(&root().join("gport/tests")));
+    let exe = tmp.0.join("build").join(format!("port_check_bin{EXE}"));
+    assert!(exe.exists(), "no binary at {}", exe.display());
 
     let out = scripted(&exe, &worker(&[r#"{"id":2,"ok":"tw"#, "o\"}\r\n{\"id\":1,\"ok\":1}\n{\"id\":3,\"err", "or\":\"no\"}\n"], 0), &[]);
     assert_eq!((out.status.code(), stdout(&out)), (Some(0), "ok 2 \"two\"\nok 1 1\nerror 3 refused no\nexited 0\nthen: closed\n".to_string()), "{}", all(&out));

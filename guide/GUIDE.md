@@ -1924,6 +1924,28 @@ Rules worth knowing:
 - A program that turns on bracketed paste (`gtui` does) gets a paste as one `Pasted(text)`, in answer to a `ReadKey`, so ask for the next key after it. Its text has LF line ends and no control character but Tab.
 - The compiler adds `e.is_shutdown implies Result.is_stop` to every `step`, tagged `shutdown_must_stop`, and a clause you write cannot replace it.
 
+### Talking to a Worker Process
+
+A worker is a program that runs beside yours and answers requests: a Python script with a library Gardel has no binding for, say. It is a `RunProcess` child like any other. The package `gport` speaks to it in JSON lines: one JSON value per line, each way.
+
+- A request is `{"body":<json>,"id":n}`; the worker answers `{"id":n,"ok":<json>}` or `{"id":n,"error":"<text>"}`, in any order. A `\r` before the `\n` is dropped, so a worker on Windows may write text as Python does there.
+- Keep a `PORT` in your state. `PORTS.run(tag, program, args, dir)` gives the `RunProcess`; on `ProcessStarted`, `p.started(proc)`. `PORTS.ask(p, body)` gives `Asked(port, id, command)`, the `WriteProcess` to send, or `Unsendable(err)`: `Closed` when there is no worker or the port is broken, `Busy` when 64 requests wait already. `PORTS.output(p, data)` on each `ProcessOutput` gives the new port and the replies the bytes completed, each `PORT_REPLY` an id and a `RESULT[PORT_ERROR, JSON]`. `PORTS.exited(p, code)` on `ProcessExited` fails every request that still waits.
+- Proven: the lines `LINES` cuts, each with its line break, followed by what is left, are exactly the bytes that came, and no line holds a line break; an id waits from its `ask` until its reply, and leaves then, so no request is answered twice. A line that is not a reply, a reply to an id that does not wait, a line longer than 1 MiB (`PORT.limited(n)` sets another limit) or an exit while requests wait breaks the port: every waiting request fails with the reason, and `ask` refuses from then on. An `error` reply fails its request alone.
+- Run Python with `-u`, or flush after each reply: otherwise the replies wait in Python's buffer and so does your program.
+- A worker's standard error comes as `ProcessErrorOutput`, which `PORT` does not read: log it if you want it.
+
+`examples/port_echo` sends each line of its standard input to `worker.py` and prints each reply:
+
+```
+$ gardelc --project examples/port_echo     # builds into ./build
+$ cd examples/port_echo
+$ printf 'hello\nworld\n' | ../../build/port_echo_bin python3
+{"echo":"hello","length":5}
+{"echo":"world","length":5}
+```
+
+It reads a line only when a request has room, closes the worker's input at the end of its own, and stops with 0 once the worker has exited with 0 and nothing waits. Recorded with `GARDEL_RECORD`, a run replays with no Python installed: a replay starts no process.
+
 ### The State Proves Itself
 
 Put the state in an opaque module with an `invariant`. Only that module can build a value, so the invariant holds after `init` and after every step, however long the program runs, with no new kind of proof:
