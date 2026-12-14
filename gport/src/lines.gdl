@@ -1,0 +1,108 @@
+-- A stream of bytes cut into lines, as a worker's standard output arrives: in chunks cut
+-- wherever its pipe cut them. `LINES` keeps the unfinished line, at most `limit` bytes, and
+-- `feed` gives the lines each chunk completes (Task G.8, P3).
+module LINES
+
+representation {NONE}
+  pending: BYTES
+  cap: NAT
+
+invariant
+  plain: LINE_TEXT.plain(pending)
+  within: pending.length <= cap
+  cap_fits: cap <= 4194304
+
+create {ANY}
+
+  -- No bytes yet; an unfinished line may grow to `limit` bytes.
+  make(limit: NAT): LINES
+    require
+      fits: limit <= 4194304
+    do
+      { pending = BYTES.empty, cap = limit }
+    ensure
+      empty: Result.rest.length = 0
+      limit_set: Result.limit = limit
+    end
+
+create {NONE}
+
+  -- `buf` cut at each line break, after the lines `racc`, newest first.
+  cut(buf: BYTES, racc: LIST[BYTES]): LINE_CUT
+    variant
+      buf.length
+    do
+      let found = buf.index_of_byte(10, 0)
+      if found.is_some then
+        let i = found.get
+        let line = buf.slice(0, i)
+        let after = buf.slice(i + 1, buf.length)
+        check
+          split: LINE_TEXT.split_at(buf, i)
+          line_plain: LINE_TEXT.plain(line)
+          parts: line.model.append(after.model.prepend(10)) = buf.model
+        end
+        LINES.cut(after, racc.prepend(line))
+      else
+        LINE_CUT.make(racc, buf)
+      end
+    ensure
+      joined: LINE_TEXT.joined(Result.lines, Result.rest.model) = LINE_TEXT.joined(racc, buf.model)
+      plain_rest: LINE_TEXT.plain(Result.rest)
+      plain_lines: LINE_TEXT.all_plain(racc) implies LINE_TEXT.all_plain(Result.lines)
+      not_longer: Result.rest.length <= buf.length
+    end
+
+feature {ANY}
+
+  -- The unfinished line.
+  rest: BYTES
+    do
+      Current.pending
+    ensure
+      plain: LINE_TEXT.plain(Result)
+      within: Result.length <= Current.limit
+    end
+
+  limit: NAT
+    do
+      Current.cap
+    ensure
+      fits: Result <= 4194304
+    end
+
+  -- The lines `data` completes, newest first, and the new unfinished line; or `Overlong`
+  -- when that would pass the limit. The lines, oldest first, each with its line break, then
+  -- the new unfinished line, are the old one and then `data`.
+  feed(data: BYTES): LINES_STEP
+    do
+      if data.length > 18446744073709551615 - 4194304 then
+        Overlong
+      else
+        let c = LINES.cut(Current.pending.concat(data), LIST.empty)
+        if c.rest.length > Current.cap then Overlong else Fed(c.lines, c.rest) end
+      end
+    ensure
+      joined: (match Result
+        case Fed(ls, r) then LINE_TEXT.joined(ls, r.model) = Current.rest.model.append(data.model)
+        case Overlong then True
+      end)
+      plain: (match Result
+        case Fed(ls, r) then LINE_TEXT.all_plain(ls) and LINE_TEXT.plain(r) and r.length <= Current.limit
+        case Overlong then True
+      end)
+    end
+
+  -- With `r` as the unfinished line: what `feed` gave.
+  continued(r: BYTES): LINES
+    require
+      plain: LINE_TEXT.plain(r)
+      within: r.length <= Current.limit
+    do
+      { Current with pending = r }
+    ensure
+      rest_set: Result.rest.model = r.model
+      same_limit: Result.limit = Current.limit
+    end
+
+end

@@ -1,0 +1,9 @@
+-- What `PORTS.ask` gives: the port with the request waiting, its id, and the command that
+-- sends it; or why it cannot be sent.
+module PORT_ASK
+
+representation {ANY}
+  | Asked(port: PORT, id: NAT, command: COMMAND)
+  | Unsendable(err: PORT_ERROR)
+
+end

@@ -1,0 +1,78 @@
+-- What `LINES` proves its lines are: the bytes they came from, and free of line breaks.
+functions LINE_TEXT
+
+specify {ANY}
+
+  -- The lines `newest_first`, oldest first, each followed by a line break, then `rest`.
+  joined(newest_first: LIST[BYTES], rest: LIST[U64]): LIST[U64]
+    variant
+      newest_first.length
+    do
+      if newest_first.length = 0 then
+        rest
+      else
+        LINE_TEXT.joined(newest_first.tail, newest_first.head.model.append(rest.prepend(10)))
+      end
+    end
+
+  -- Whether `b` holds no line break (byte 10).
+  plain(b: BYTES): BOOL
+    do
+      forall k: NAT. k < b.length implies LIST_OPS.at(b.model, k) != 10
+    end
+
+  -- Whether no line of `ls` holds a line break.
+  all_plain(ls: LIST[BYTES]): BOOL
+    variant
+      ls.length
+    do
+      if ls.length = 0 then True else LINE_TEXT.plain(ls.head) and LINE_TEXT.all_plain(ls.tail) end
+    end
+
+  -- An item of the first `n` items is the item of the list (with its trigger, wherever one is
+  -- indexed).
+  law at_take(xs: LIST[U64], n: NAT, k: NAT)
+    require
+      inside: k < n
+      fits: n <= xs.length
+    trigger
+      LIST_OPS.at(LIST_OPS.take(xs, n), k)
+    do
+      LINE_TEXT.take_at(xs, n, k)
+    ensure
+      same: LIST_OPS.at(LIST_OPS.take(xs, n), k) = LIST_OPS.at(xs, k)
+    end
+
+  -- `buf` with a line break at `i`: the bytes before it, the break, and the bytes after it;
+  -- and the bytes before it hold no break when `i` is the first.
+  law split_at(buf: BYTES, i: NAT)
+    require
+      inside: i < buf.length
+      first: forall k: NAT. k < i implies LIST_OPS.at(buf.model, k) != 10
+      found: LIST_OPS.at(buf.model, i) = 10
+    do
+      LIST_OPS.take_drop(buf.model, i) and LIST_OPS.drop_step(buf.model, i) and
+      buf.slice(0, i).model = LIST_OPS.take(buf.model, i) and
+      buf.slice(i + 1, buf.length).model = LIST_OPS.drop(buf.model, i + 1)
+    ensure
+      parts: buf.slice(0, i).model.append(buf.slice(i + 1, buf.length).model.prepend(10)) = buf.model
+      line_plain: LINE_TEXT.plain(buf.slice(0, i))
+    end
+
+feature {NONE}
+
+  -- `at_take` by induction on `k`.
+  take_at(xs: LIST[U64], n: NAT, k: NAT): BOOL
+    require
+      inside: k < n
+      fits: n <= xs.length
+    variant
+      k
+    do
+      if k = 0 then True else LINE_TEXT.take_at(xs.tail, n - 1, k - 1) end
+    ensure
+      holds: Result
+      same: LIST_OPS.at(LIST_OPS.take(xs, n), k) = LIST_OPS.at(xs, k)
+    end
+
+end

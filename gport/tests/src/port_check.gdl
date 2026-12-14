@@ -1,0 +1,112 @@
+-- Drives a worker through `PORTS` and prints what happens (tests/gport.rs, Task G.8). Once the
+-- worker starts it asks three requests, 1, "two" and 3; it prints each answer as it comes,
+-- and at the worker's end its exit code and what one more request would get.
+--
+--   port_check [small]     with `small`, a line from the worker may hold 64 bytes, not 1 MiB
+reactive program PORT_CHECK
+
+feature {ANY}
+
+  init(args: SEQ[STRING]): STEP[PORT]
+    do
+      let p = if args.to_list.length > 0 then PORT.limited(64) else PORT.make end
+      Continue(p, LIST.empty.prepend(PORTS.run(1, "worker", LIST.empty, "")))
+    end
+
+  step(p: PORT, e: EVENT): STEP[PORT]
+    do
+      match e
+        case ProcessStarted(t, proc) then PORT_CHECK.asking(p.started(proc))
+        case ProcessOutput(proc, data) then
+          if p.owns(proc) then PORT_CHECK.shown(PORTS.output(p, data)) else Continue(p, LIST.empty) end
+        case ProcessExited(proc, code) then PORT_CHECK.ended(PORTS.exited(p, code), code)
+        case ProcessFailed(t, err) then Stop(3, LIST.empty.prepend(Print("failed")))
+        case Shutdown then Stop(0, LIST.empty)
+        case _ then Continue(p, LIST.empty)
+      end
+    end
+
+  -- The three requests.
+  asking(p: PORT): STEP[PORT]
+    do
+      let bodies = LIST.empty.prepend(JSON.int(I64.from_nat(3))).prepend(JSON.string("two")).prepend(JSON.int(I64.from_nat(1)))
+      PORT_CHECK.ask_all(p, bodies, LIST.empty)
+    end
+
+  ask_all(p: PORT, bodies: LIST[JSON], racc: LIST[COMMAND]): STEP[PORT]
+    variant
+      bodies.length
+    do
+      if bodies.length = 0 then
+        Continue(p, LIST_OPS.reverse(racc))
+      else
+        match PORTS.ask(p, bodies.head)
+          case Asked(q, id, c) then PORT_CHECK.ask_all(q, bodies.tail, racc.prepend(c))
+          case Unsendable(err) then PORT_CHECK.ask_all(p, bodies.tail, racc.prepend(Print(PORT_CHECK.cat2("unsendable ", PORT_CHECK.reason(err)))))
+        end
+      end
+    end
+
+  -- The answers `o` completed, printed, one a line.
+  shown(o: PORT_OUTPUT): STEP[PORT]
+    do
+      Continue(o.port, PORT_CHECK.printed(o.replies, LIST.empty))
+    end
+
+  -- The answers, then the exit code, then what a request gets now.
+  ended(o: PORT_OUTPUT, code: I64): STEP[PORT]
+    do
+      let after = match PORTS.ask(o.port, JSON.null)
+        case Asked(q, id, c) then "then: asked"
+        case Unsendable(err) then PORT_CHECK.cat2("then: ", PORT_CHECK.reason(err))
+      end
+      let lines = PORT_CHECK.printed(o.replies, LIST.empty)
+      Stop(0, lines.append(LIST.empty.prepend(Print(after)).prepend(Print(PORT_CHECK.cat2("exited ", NUMBER_TEXT.i64_to_text(code))))))
+    end
+
+  -- `rs` as `Print`s, oldest first, after `racc`'s, newest first.
+  printed(rs: LIST[PORT_REPLY], racc: LIST[COMMAND]): LIST[COMMAND]
+    variant
+      rs.length
+    do
+      if rs.length = 0 then
+        LIST_OPS.reverse(racc)
+      else
+        PORT_CHECK.printed(rs.tail, racc.prepend(Print(PORT_CHECK.answer(rs.head))))
+      end
+    end
+
+  answer(r: PORT_REPLY): STRING
+    do
+      let id = NUMBER_TEXT.nat_to_text(r.id)
+      match r.result
+        case Ok(j) then PORT_CHECK.cat(LIST.empty.prepend(j.to_text).prepend(" ").prepend(id).prepend("ok "))
+        case Error(e) then PORT_CHECK.cat(LIST.empty.prepend(PORT_CHECK.reason(e)).prepend(" ").prepend(id).prepend("error "))
+      end
+    end
+
+  reason(e: PORT_ERROR): STRING
+    do
+      match e
+        case Malformed then "malformed"
+        case Unknown(n) then PORT_CHECK.cat2("unknown ", NUMBER_TEXT.nat_to_text(n))
+        case TooLong then "too long"
+        case Exited(c) then PORT_CHECK.cat2("exited ", NUMBER_TEXT.i64_to_text(c))
+        case Refused(t) then PORT_CHECK.cat2("refused ", t)
+        case Closed then "closed"
+        case Busy then "busy"
+      end
+    end
+
+  cat2(a: STRING, b: STRING): STRING
+    do
+      PORT_CHECK.cat(LIST.empty.prepend(b).prepend(a))
+    end
+
+  -- `parts`, one after another, or "" when they are too long together.
+  cat(parts: LIST[STRING]): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, "") then TEXT_FORMAT.join(parts, "") else "" end
+    end
+
+end

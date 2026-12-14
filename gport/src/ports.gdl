@@ -1,0 +1,280 @@
+-- Speaking to a worker through a `PORT` (Task G.8, P2, P4 to P6). A request is one line,
+-- `{"id":n,"body":...}`; a reply is one line, `{"id":n,"ok":...}` or `{"id":n,"error":"..."}`,
+-- in any order. What the worker writes is untrusted: a line that is not such a reply, or one
+-- for an id that does not wait, breaks the port, and every request that waits gets an error.
+-- A request is answered only while its id waits (`answered` requires it), and its id then
+-- leaves the table, so it is answered at most once.
+functions PORTS
+
+feature {ANY}
+
+  -- The command that starts the worker `program` with `args`, in `dir` ("" for the program's
+  -- own); `ProcessStarted(tag, p)` then gives `p` to `PORT.started`.
+  run(tag: NAT, program: STRING, args: LIST[STRING], dir: STRING): COMMAND
+    do
+      RunProcess(tag, program, args, dir)
+    end
+
+  -- The request `body`, sent under the next id; or why it cannot be.
+  ask(p: PORT, body: JSON): PORT_ASK
+    do
+      if p.proc.is_none or p.is_broken then
+        Unsendable(Closed)
+      else
+        if not p.has_room or p.is_waiting(p.next_id) then
+          Unsendable(Busy)
+        else
+          PORTS.sending(p, p.proc.get, PORTS.request(p.next_id, body))
+        end
+      end
+    ensure
+      held: (match Result
+        case Asked(q, id, c) then q.is_waiting(id) and id = p.next_id
+        case Unsendable(e) then True
+      end)
+      not_more: (match Result
+        case Asked(q, id, c) then q.count <= p.count + 1
+        case Unsendable(e) then True
+      end)
+      closed: (p.is_broken or p.proc.is_none) implies (match Result
+        case Asked(q, id, c) then False
+        case Unsendable(e) then True
+      end)
+    end
+
+  -- What the worker wrote, `data`: the port after it, and the answers it completes.
+  output(p: PORT, data: BYTES): PORT_OUTPUT
+    do
+      if p.is_broken then
+        PORT_OUTPUT.make(p, LIST.empty)
+      else
+        PORTS.fed(p, data)
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  -- The worker exited with `code`: every request that waits fails, and the port has no worker.
+  exited(p: PORT, code: I64): PORT_OUTPUT
+    do
+      if p.count > 0 then PORTS.broken(p.ended, Exited(code)) else PORT_OUTPUT.make(p.ended, LIST.empty) end
+    ensure
+      none: Result.port.count = 0
+      idle: Result.port.proc.is_none
+    end
+
+feature {NONE}
+
+  -- `{"id":id,"body":body}` and a line break; or why it cannot be one line.
+  request(id: NAT, body: JSON): RESULT[PORT_ERROR, BYTES]
+    require
+      fits: id <= 1000000000
+    do
+      match JSON.empty_object.with_field("id", JSON.int(I64.from_nat(id)))
+        case None then Error(Malformed)
+        case Some(o) then PORTS.line_of(o.with_field("body", body))
+      end
+    end
+
+  -- The JSON `j` as one line.
+  line_of(j: OPTION[JSON]): RESULT[PORT_ERROR, BYTES]
+    do
+      match j
+        case None then Error(Malformed)
+        case Some(v) then
+          let b = v.to_bytes
+          if b.length > 1048575 then
+            Error(TooLong)
+          else
+            if b.index_of_byte(10, 0).is_some then Error(Malformed) else Ok(b.concat(PORTS.newline)) end
+          end
+      end
+    end
+
+  newline: BYTES
+    do
+      BYTES.from_list(LIST.empty.prepend(10))
+    ensure
+      len: Result.length = 1
+    end
+
+  sending(p: PORT, child: PROC_ID, r: RESULT[PORT_ERROR, BYTES]): PORT_ASK
+    require
+      room: p.has_room
+    do
+      match r
+        case Ok(b) then Asked(p.holding, p.next_id, WriteProcess(child, b))
+        case Error(e) then Unsendable(e)
+      end
+    ensure
+      held: (match Result
+        case Asked(q, id, c) then q.is_waiting(id) and id = p.next_id
+        case Unsendable(e) then True
+      end)
+      not_more: (match Result
+        case Asked(q, id, c) then q.count <= p.count + 1
+        case Unsendable(e) then True
+      end)
+    end
+
+  -- The lines `data` completes, read in order.
+  fed(p: PORT, data: BYTES): PORT_OUTPUT
+    do
+      match p.lines.feed(data)
+        case Overlong then PORTS.broken(p, TooLong)
+        case Fed(ls, r) then PORTS.answers(p.reading(p.lines.continued(r)), LIST_OPS.reverse(ls), LIST.empty)
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  -- The lines `ls`, oldest first, read in turn; `racc` holds the answers so far, newest first.
+  answers(p: PORT, ls: LIST[BYTES], racc: LIST[PORT_REPLY]): PORT_OUTPUT
+    variant
+      ls.length
+    do
+      if ls.length = 0 then
+        PORT_OUTPUT.make(p, LIST_OPS.reverse(racc))
+      else
+        let o = PORTS.answer(p, ls.head)
+        PORTS.answers(o.port, ls.tail, PORTS.onto(o.replies, racc))
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  -- `xs`, each in turn put before `acc`.
+  onto(xs: LIST[PORT_REPLY], acc: LIST[PORT_REPLY]): LIST[PORT_REPLY]
+    variant
+      xs.length
+    do
+      if xs.length = 0 then acc else PORTS.onto(xs.tail, acc.prepend(xs.head)) end
+    end
+
+  -- One line of the worker's.
+  answer(p: PORT, line: BYTES): PORT_OUTPUT
+    do
+      if p.is_broken then
+        PORT_OUTPUT.make(p, LIST.empty)
+      else
+        PORTS.reply(p, JSON.parse(PORTS.trimmed(line)))
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  -- `line` without a final carriage return (Python's text mode writes one on Windows).
+  trimmed(line: BYTES): BYTES
+    do
+      if line.length > 0 then
+        if line.at(line.length - 1) = 13 then line.slice(0, line.length - 1) else line end
+      else
+        line
+      end
+    end
+
+  reply(p: PORT, parsed: RESULT[JSON_ERROR, JSON]): PORT_OUTPUT
+    do
+      match parsed
+        case Error(e) then PORTS.broken(p, Malformed)
+        case Ok(j) then PORTS.reply_to(p, j, PORTS.id_of(j))
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  reply_to(p: PORT, j: JSON, id: OPTION[NAT]): PORT_OUTPUT
+    do
+      match id
+        case None then PORTS.broken(p, Malformed)
+        case Some(n) then
+          if p.is_waiting(n) then PORTS.reply_for(p, j, n) else PORTS.broken(p, Unknown(n)) end
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  -- The reply `j` to the request `id`, which waits.
+  reply_for(p: PORT, j: JSON, id: NAT): PORT_OUTPUT
+    require
+      waits: p.is_waiting(id)
+    do
+      match j.field("ok")
+        case Some(v) then PORTS.answered(p, id, Ok(v))
+        case None then PORTS.refused(p, id, PORTS.error_of(j))
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  refused(p: PORT, id: NAT, why: OPTION[STRING]): PORT_OUTPUT
+    require
+      waits: p.is_waiting(id)
+    do
+      match why
+        case Some(t) then PORTS.answered(p, id, Error(Refused(t)))
+        case None then PORTS.broken(p, Malformed)
+      end
+    ensure
+      not_more: Result.port.count <= p.count
+    end
+
+  -- The answer `res` to the request `id`, which waits, and leaves the table.
+  answered(p: PORT, id: NAT, res: RESULT[PORT_ERROR, JSON]): PORT_OUTPUT
+    require
+      waits: p.is_waiting(id)
+    do
+      PORT_OUTPUT.make(p.ending(id), LIST.empty.prepend(PORT_REPLY.make(id, res)))
+    ensure
+      gone: not Result.port.is_waiting(id)
+      not_more: Result.port.count <= p.count
+    end
+
+  -- The port broken by `err`, and an answer `Error(err)` for each request that waited.
+  broken(p: PORT, err: PORT_ERROR): PORT_OUTPUT
+    do
+      PORT_OUTPUT.make(p.breaking(err), PORTS.failures(p.waiting, err, LIST.empty))
+    ensure
+      none: Result.port.count = 0
+      idle: Result.port.proc.is_none = p.proc.is_none
+    end
+
+  -- An answer `Error(err)` for each id of `ids`, newest first, after `acc`.
+  failures(ids: LIST[NAT], err: PORT_ERROR, acc: LIST[PORT_REPLY]): LIST[PORT_REPLY]
+    variant
+      ids.length
+    do
+      if ids.length = 0 then
+        acc
+      else
+        PORTS.failures(ids.tail, err, acc.prepend(PORT_REPLY.make(ids.head, Error(err))))
+      end
+    end
+
+  -- The `id` of the reply `j`: a whole number from 1 to 1e9.
+  id_of(j: JSON): OPTION[NAT]
+    do
+      match j.field("id")
+        case None then None
+        case Some(x) then PORTS.whole(x.as_int)
+      end
+    end
+
+  whole(i: OPTION[I64]): OPTION[NAT]
+    do
+      match i
+        case None then None
+        case Some(n) then if n >= 1 and n <= 1000000000 then Some(NAT.from_i64(n)) else None end
+      end
+    end
+
+  -- The text of the reply `j`'s `error`.
+  error_of(j: JSON): OPTION[STRING]
+    do
+      match j.field("error")
+        case None then None
+        case Some(x) then x.as_string
+      end
+    end
+
+end

@@ -1,0 +1,9 @@
+-- What `LINES.feed` gives: the lines a chunk completed, newest first, and the unfinished line
+-- that follows them, for `LINES.continued`; or `Overlong`, when that would pass the limit.
+module LINES_STEP
+
+representation {ANY}
+  | Fed(newest_first: LIST[BYTES], rest: BYTES)
+  | Overlong
+
+end

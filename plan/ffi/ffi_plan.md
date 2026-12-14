@@ -57,18 +57,24 @@ These follow from §1.1 and shape the decisions in Part 2.
 
 ### 1.5 The isolated path: worker processes as reactive commands
 
-A `reactive program` already talks to the world by messages: it returns `COMMAND`s and receives `EVENT`s (spec §11.6). `CONN_ID` is an opaque handle, `Send`/`Received`/`Closed` move `BYTES`, and failures arrive as data. A worker process is one more kind of connection:
+A `reactive program` already talks to the world by messages: it returns `COMMAND`s and receives `EVENT`s (spec §11.6). `CONN_ID` is an opaque handle, `Send`/`Received`/`Closed` move `BYTES`, and failures arrive as data. A worker process is one more such conversation, and F.11a already gives it its commands:
 
 ```eiffel
 -- COMMAND
-| Spawn(tag: NAT, program: STRING, args: SEQ[STRING])   -- answered by Spawned / SpawnFailed
+| RunProcess(tag: NAT, program: STRING, args: LIST[STRING], dir: STRING)
+                                         -- answered by ProcessStarted / ProcessFailed
+| WriteProcess(proc: PROC_ID, data: BYTES)   -- to its standard input
+| CloseInput(proc: PROC_ID)
+| StopProcess(proc: PROC_ID)                 -- kills it and what it started
 -- EVENT
-| Spawned(tag: NAT, conn: CONN_ID)                      -- then Send / Received / Close as for TCP
-| SpawnFailed(tag: NAT, err: IO_ERROR)
-| Exited(conn: CONN_ID, code: I64)
+| ProcessStarted(tag: NAT, proc: PROC_ID)
+| ProcessFailed(tag: NAT, err: IO_ERROR)
+| ProcessOutput(proc: PROC_ID, data: BYTES)  -- its standard output, in chunks
+| ProcessErrorOutput(proc: PROC_ID, data: BYTES)
+| ProcessExited(proc: PROC_ID, code: I64)    -- last
 ```
 
-The worker's stdin and stdout carry the bytes, encoded with `gjson` or another format. The worker can be written in any language. A crash arrives as `Closed` and `Exited`. This needs no new syntax, no verifier rules and no trusted contracts: the bytes are untrusted input that goes through the Invariant Gateway. Isolation is a real process, not an annotation. Planned as G.8.
+The worker's stdin and stdout carry the bytes, as JSON lines (`gport`, G.8). The worker can be written in any language. A crash arrives as `ProcessExited`. This needs no new syntax, no verifier rules and no trusted contracts: the bytes are untrusted input that goes through the Invariant Gateway. Isolation is a real process, not an annotation. The first design gave these commands other names (`Spawn`, `Spawned`, `SpawnFailed`, `Exited`, over `CONN_ID`); G.8 uses F.11a's instead ([`ports.md`](ports.md), P1).
 
 ### 1.6 Native commands: foreign effects for reactive programs
 
@@ -316,9 +322,10 @@ Core machinery and C echo service detailed in [`native_commands_plan.md`](native
 - Acceptance: the report for `examples/sqlite_notes` lists exactly the `SQLITE` symbols. A test adds a `trusted` clause and sees it in the report. *Met with `gmath` in place of `sqlite_notes`, which G.6 brings (`ffi_core_plan.md`, G.7).*
 
 #### G.8 Worker processes through reactive commands (§1.5)
-- [ ] `Spawn`, `Spawned`, `SpawnFailed`, `Exited` in `COMMAND`/`EVENT`. The child's stdin and stdout carry the bytes. `Send`, `Received` and `Close` are reused.
-- [ ] `examples/port_echo`: a reactive program that drives a Python worker.
-- Write `plan/ffi/ports.md` before starting.
+Detailed in [`ports.md`](ports.md) (decisions approved 2026-12-14):
+- [x] No new commands: a worker is a `RunProcess` child (F.11a), whose standard input and output carry the bytes (P1).
+- [ ] `gport`: JSON lines (P2), `LINES` proven (P3), `PORT` with ids answered at most once (P4–P6, P8).
+- [ ] `examples/port_echo`: a reactive program that drives a Python worker (P7), live, recorded and replayed with no Python (P9).
 
 #### G.9 Export to C (§1.7)
 - [ ] `export "C"` on routines of a `functions` module with crossable types. Output: a static library and a header. The caller is unverified, so the routine's `require` clauses are checked at run time at the entry.

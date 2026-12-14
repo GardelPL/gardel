@@ -1,0 +1,18 @@
+-- Why a request to a worker got no answer (Task G.8, P5). `Refused` is the worker's own
+-- `error` reply, and fails one request; the others break the port and fail every request
+-- that waits: a line that is not a reply (`Malformed`), a reply to an id that does not wait
+-- (`Unknown`), a line past the limit (`TooLong`), the worker's end (`Exited`). `ask` gives
+-- `Closed` on a port with no worker, `Busy` when 64 requests wait, and `Malformed` or
+-- `TooLong` for a request it cannot send as one line.
+module PORT_ERROR
+
+representation {ANY}
+  | Malformed
+  | Unknown(id: NAT)
+  | TooLong
+  | Exited(code: I64)
+  | Refused(text: STRING)
+  | Closed
+  | Busy
+
+end
