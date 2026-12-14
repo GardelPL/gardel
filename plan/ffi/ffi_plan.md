@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
+Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -299,15 +299,15 @@ Core machinery and C echo service detailed in [`native_commands_plan.md`](native
 - [x] Host: one helper thread per declared service, started on its first request, with a queue of requests served in order. A reply wakes the event loop, as a console read does. `Stop` waits for a running call for at most 1 second, like the socket queues, and drops queued requests.
 - [x] `gardel_ffi_bytes_new` is safe on a helper thread, with a test that allocates on the helper and frees on the main thread.
 - [x] Scripted and log forms, as every new command needs (Phase D decision 3): events `NativeReply:<tag>:<text>` and `NativeFailed:<tag>:<code>`; command `Native:<tag>:<service>:<text>` in the log, and `native: <tag> <service> <text>` on standard error in a script. A replay calls no service.
-- [ ] `native/sqlite` gains `gsqlite_service`, over the same `rusqlite` code as G.6. Requests and replies are JSON: `open`, `exec`, `query` and `close`, with the database named by a number the service gives out.
-- [ ] A Gardel package `gsqlite_reactive` (or a module of the G.6 package): one routine per request that builds the `Native` command, and a gateway that decodes a reply into rows, returning `RESULT`.
-- [ ] `examples/todo_api` keeps its todos in SQLite, through an `on_await` route (F.8): the request waits under its tag, and `wake` answers it on `NativeReply`.
-- [ ] Tests:
+- [x] The `sqlite` service (`gsqlite_service/native/service`), over the same `rusqlite` code as G.6. Requests and replies are JSON: `open`, `exec`, `query`, `batch` (one transaction) and `close`, with the database named by a number the service gives out.
+- [x] The Gardel package `gsqlite_service`: `SQLITE_SERVICE`, one routine per request that builds the `Native` command, and `SQLITE_REPLY`, which decodes a reply into rows or a change count, returning `RESULT`.
+- [x] `examples/todo_api` keeps its todos in SQLite, through `on_await` routes (F.8): the request waits under its tag, and `wake` answers it on `NativeReply`.
+- [x] Tests:
   - [x] a C service that echoes its request, so CI needs `gcc` alone;
   - [x] a service that sleeps while a timer ticks: no tick is late;
   - [x] requests to one service are answered in the order sent;
   - [x] an undeclared service and a non-zero status each give an `Error`;
-  - [ ] a recorded session of `todo_api` replays with the database file deleted (covered for the C echo service; `todo_api` waits on G.6).
+  - [x] a recorded session of `todo_api` replays with the database file deleted, and creates none (2026-12-13).
 - Acceptance: `todo_api` verifies 0/0 under `--strict`, keeps its todos across a restart, and its recorded session replays exactly with no database. The proven invariants of `TODO_STORE` are unchanged.
 
 #### G.7 Trust report and packages

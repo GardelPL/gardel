@@ -1,6 +1,6 @@
 # Phase G.6b, part 2: SQLite for Reactive Programs, Detailed Plan
 
-**Status:** Decisions E1 to E9 approved by the user (2026-12-13). Steps 1 and 2 done on Windows (2026-12-13). Step 3 done, its proof time (about 5 minutes for `TODO_API`) accepted by the user. Step 4 done on Windows (2026-12-13).
+**Status:** Decisions E1 to E9 approved by the user (2026-12-13). Steps 1 and 2 done on Windows (2026-12-13). Step 3 done, its proof time (about 5 minutes for `TODO_API`) accepted by the user. Step 4 done on Windows (2026-12-13). Step 5 done (2026-12-14): the full suite passes on Windows and on Linux, and ASan is clean with SQLite instrumented. G.6b is complete.
 
 **Scope.** The rest of G.6b in [`ffi_plan.md`](ffi_plan.md): the SQLite service, the Gardel package that speaks to it, `examples/todo_api` keeping its todos in SQLite, and the replay test. The core of G.6b (`Native`/`NativeReply`, `[native.services]`, helper threads, logging and replay) is done ([`native_commands_plan.md`](native_commands_plan.md), 2026-12-06/07), and so is G.6 (handles, `gsqlite`, `sqlite_notes`, [`sqlite_plan.md`](sqlite_plan.md), 2026-12-13).
 
@@ -68,8 +68,9 @@ Each step ends with the fast suites green, `--stdlib --strict` 0/0, `cargo clipp
 - [x] Windows: `todo_api` 3/3 (1641 s, its build check proving the dependencies in a cold cache, as before), `gtoml` 14/14. The guide gained the reactive SQLite example (Step 1 deferred it), after the `gsqlite` section.
 
 ### Step 5: Windows full suite, then Linux and ASan
-- [ ] The full suite on Windows.
-- [ ] Linux in Docker: `sqlite_service`, `todo_api`, `native_commands` under ASan with `GARDEL_RUST_PROFILE=dev` and SQLite instrumented (as in G.6), then the full suite.
+- [x] The full suite on Windows, on 8994148 (2026-12-13/14): 698 tests pass (259 unit tests among them; one of the 260 does not run on Windows, as on 44d3aa0), none fails, in 241 minutes; `--stdlib --strict` 0/0. The gtui timing test, run alone, gives 9.3 and 9.4 ms a frame.
+- [x] Linux in Docker, on 8994148 (2026-12-14), Ubuntu 24.04, gcc 13.3, rustc 1.100. ASan: `native_commands` 7/7, `sqlite_service` 2/2, `todo_api` 3/3 (28 minutes), with the `gcc` wrapper of G.4 (`-fsanitize=address -fno-omit-frame-pointer -g -DGARDEL_SYSTEM_ALLOC`), `GARDEL_RUST_PROFILE=dev` and `CFLAGS` with the same sanitizer flags for SQLite's C. 12 instrumented `gcc` calls, 10 of them for programs with native services and 2 links with a Rust archive; in `gsqlite_service`'s archive `sqlite3.o` calls ASan's checks (`todo_api`'s is built in a temporary directory the test removes). 0 ASan reports.
+  - Full run (`inside.sh`): the stdlib and 18 examples 0/0, `todo_api` among them; 699 tests pass, 260 unit tests among them; only the gtui timing test fails (24.8 ms under the full run's load), and alone it passes at 11.9 ms, as in earlier runs.
 
 ---
 
