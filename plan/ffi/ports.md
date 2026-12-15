@@ -1,6 +1,6 @@
 # Phase G.8: Worker Processes (Ports), Detailed Plan
 
-**Status:** Decisions P1 to P9 approved by the user (2026-12-14). Steps 1 to 3 done on Windows (2026-12-14).
+**Status:** Decisions P1 to P9 approved by the user (2026-12-14). Done (2026-12-15): Steps 1 to 3 on Windows, Step 4 on Windows and Linux, with ASan.
 
 **Scope.** G.8 in [`ffi_plan.md`](ffi_plan.md) (§1.5): a reactive program drives a worker process written in any language, through its standard input and output, and the bytes it gets back enter through a gateway, as untrusted input. `examples/port_echo` drives a Python worker.
 
@@ -60,8 +60,8 @@ Each step ends with the fast suites green, `--stdlib --strict` 0/0, `cargo clipp
 - [x] `tests/port_echo.rs` (P9, second half), one test, 124 s: `--strict` and the build; 100 lines through a live Python (more than 64, with an empty line and `ñandú`), recorded; the log replayed with the interpreter's name changed in its `arg` and its `RunProcess` to one that does not exist, same output; a missing worker file (exit 1, Python's "can't open file" as a warning, and the hint); a missing interpreter (exit 1, "cannot start the worker" and the hint). The guide: "Talking to a Worker Process" in §14, before "The State Proves Itself", with `port_echo` as its example. CHANGELOG. Clippy clean; `files_procs` 6/6 with the host fix.
 
 ### Step 4: Windows full suite, then Linux and ASan
-- [ ] The full suite on Windows.
-- [ ] Linux in Docker: `gport`, `port_echo` and `files_procs` under ASan, then the full suite.
+- [x] The full suite on Windows, on `60b46ca`: 704 passed, 0 failed, in 222 min, the gtui timing test among them.
+- [x] Linux in Docker (gcc 13.3, Python 3.12.3), on `60b46ca`. Under ASan, with the system allocator: `files_procs` 6/6, `gport` 4/4, `port_echo` 1/1 (the live Python, the replay, a missing worker and a missing interpreter), 14 programs instrumented, no report, 223 s. The full suite: `--stdlib` and the 19 examples 0/0 under `--strict`, `port_echo` among them; 704 passed, and only gtui's frame timing failed (18.0 ms against 16, under the suite's load); alone it passes at 11.7 ms.
 
 ---
 
