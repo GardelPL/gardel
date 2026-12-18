@@ -1,0 +1,3 @@
+# Run by bash in a Linux container, which a CR at the end of a line breaks.
+scripts/linux/* text eol=lf
+*.sh text eol=lf

@@ -16,6 +16,7 @@ use proof_cache::ProofCache;
 mod boogie_params;
 mod boogie_reserved;
 mod c11_typed;
+mod c_export;
 mod host_files;
 mod host_native;
 mod compat;
@@ -18403,6 +18404,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("boogie_params.rs", include_str!("boogie_params.rs")),
     ("boogie_reserved.rs", include_str!("boogie_reserved.rs")),
     ("c11_typed.rs", include_str!("c11_typed.rs")),
+    ("c_export.rs", include_str!("c_export.rs")),
     ("check_log_cmd.rs", include_str!("check_log_cmd.rs")),
     ("compat.rs", include_str!("compat.rs")),
     ("doc_cmd.rs", include_str!("doc_cmd.rs")),
@@ -21718,10 +21720,11 @@ struct gardel_thread {
     size_t chunk_left;
 };
 
-#if defined(_WIN32) && defined(__x86_64__)
+#if defined(_WIN32) && defined(__x86_64__) && !defined(GARDEL_LIBRARY)
 /* gcc on Windows makes every _Thread_local access a function call, and that alone was 30%
    of seq_bench on one thread. A TLS slot is a word at a fixed offset in the thread's TEB,
-   which is what TlsGetValue reads too, and it holds only the first 64 indices. */
+   which is what TlsGetValue reads too, and it holds only the first 64 indices. A library
+   (G.9) does not take one: its host may have used them all. */
 __declspec(dllimport) unsigned long __stdcall TlsAlloc(void);
 __declspec(dllimport) int __stdcall TlsSetValue(unsigned long, void*);
 
@@ -25001,6 +25004,66 @@ fn compiler_main() {
     } else {
         false
     };
+
+    // A root with exports and no program is a C library (§11.7, Export; G.9): both kinds and
+    // a header. The exports of a dependency are ordinary routines of its client.
+    let exports: Vec<(&ModuleDecl, &RoutineDecl)> = if module.kind.is_entry_point() || stdlib_only {
+        Vec::new()
+    } else {
+        all_modules
+            .iter()
+            .filter(|m| !packages.contains_key(&m.name))
+            .flat_map(|m| {
+                m.feature_routines
+                    .iter()
+                    .filter(|(_, r)| r.export.is_some())
+                    .map(move |(_, r)| (*m, r))
+            })
+            .collect()
+    };
+    let mut library: Option<(c_export::LibraryPaths, bool)> = None;
+    if let Some(&(root, _)) = exports.first() {
+        let raw = package_list.last().map_or_else(
+            || {
+                std::path::Path::new(&first_path)
+                    .file_stem()
+                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+            },
+            |(m, _)| m.project.name.clone(),
+        );
+        let name = c_export::library_name(&raw);
+        let lp = c_export::paths(&name);
+        let others: Vec<&ModuleDecl> = all_modules.iter().filter(|o| o.name != root.name).copied().collect();
+        let (code, protos, errs) =
+            c11_typed::emit_c11_library(root, &others, &native_inputs.services, &exports, &name);
+        for (path, text) in [(&lp.c, code), (&lp.header, c_export::header(&name, &exports, &protos))] {
+            if let Err(e) = write_if_changed(path, &text) {
+                eprintln!("[ERROR] Failed to write '{path}': {e}");
+                std::process::exit(1);
+            }
+        }
+        if c_export::is_current(&lp, &native_inputs) {
+            library = Some((lp, true));
+        } else {
+            match c_export::build(&lp, &native_inputs) {
+                Ok(None) => library = Some((lp, false)),
+                Ok(Some(out)) => {
+                    build_diags.push(c_compile_failure(&root.name, &lp.c, &out, &errs, &native_inputs));
+                }
+                Err(e) => build_diags.push(
+                    Diagnostic::basic(
+                        "warning",
+                        "W0401: c_compiler_missing",
+                        "gcc".to_string(),
+                        "c_compiler_missing".to_string(),
+                        format!("W0401: c_compiler_missing: `gcc` or `ar` could not be started ({e}), so `{}` was not compiled and there is no library. The proofs stand", lp.c),
+                    )
+                    .with_module(&resolve::readable(&root.name))
+                    .with_ai_context(Span::unknown(&lp.c), Vec::new(), BTreeMap::new(), Vec::new()),
+                ),
+            }
+        }
+    }
     let build_failed = build_diags.iter().any(|d| d.level == "error");
 
     if project_mode {
@@ -25021,6 +25084,10 @@ fn compiler_main() {
         say(&format!("      Native executable up to date            -> {primary_exe}"));
     } else if gcc_compiled {
         say(&format!("      Compiled native executable              -> {primary_exe}"));
+    }
+    if let Some((lp, current)) = &library {
+        let what = if *current { "C libraries up to date                  " } else { "Built C libraries                       " };
+        say(&format!("      {what}-> {}, {}, {}", lp.shared, lp.archive, lp.header));
     }
 
     if json_mode {

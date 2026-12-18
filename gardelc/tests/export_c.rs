@@ -132,3 +132,136 @@ fn each_misuse_of_an_export_is_refused_where_it_is() {
         assert!(found, "{what}: no `{code}` at `{at}`\n{src}\n{text}");
     }
 }
+
+/// A package whose routines verify, with checked and `trusted` `require` clauses.
+const LIBRARY: &str = r#"functions TINY
+
+feature {ANY}
+
+  capped(a: NAT, b: NAT, cap: NAT): NAT
+    export "C" "tiny_capped"
+    require
+      small: a <= cap
+      trusted sane: a + b >= a
+    do
+      if b > cap - a then cap else a + b end
+    ensure
+      bounded: Result <= cap
+    end
+
+  twice(s: STRING): STRING
+    export "C" "tiny_twice"
+    require
+      short: s.byte_length <= 1000000
+    do
+      s.concat(s)
+    end
+
+  tail(b: BYTES, n: NAT): BYTES
+    export "C" "tiny_tail"
+    require
+      fits: n <= b.length
+    do
+      b.slice(n, b.length)
+    end
+
+  pick(flag: BOOL, c: CHAR): CHAR
+    export "C" "tiny_pick"
+    do
+      if flag then c else 'x' end
+    end
+
+end
+"#;
+
+/// A C caller of the static library: each status, the clause that broke, the copies.
+const CALLER: &str = r#"#include <stdio.h>
+#include <string.h>
+#include "tiny_m.h"
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+int main(void) {
+    uint64_t v = 99;
+    CHECK(strcmp(tiny_m_failure(), "") == 0);
+    CHECK(tiny_capped(3, 4, 10, &v) == 0 && v == 7);
+    CHECK(tiny_capped(3, 40, 10, &v) == 0 && v == 10);
+    v = 99;
+    CHECK(tiny_capped(11, 4, 10, &v) == 1 && v == 99);
+    CHECK(strcmp(tiny_m_failure(), "TINY.capped.small") == 0);
+    CHECK(tiny_capped(1, 1, 1, NULL) == 2);
+    tiny_m_bytes o;
+    char s[] = "h\xc3\xa9";
+    CHECK(tiny_twice((const uint8_t *)s, 3, &o) == 0 && o.len == 6);
+    s[0] = 'X';
+    CHECK(memcmp(o.data, "h\xc3\xa9h\xc3\xa9", 6) == 0);
+    tiny_m_free(o.data);
+    CHECK(tiny_twice((const uint8_t *)"\xc3", 1, &o) == 2);
+    CHECK(tiny_twice((const uint8_t *)"\xc0\x80", 2, &o) == 2);
+    CHECK(tiny_twice((const uint8_t *)"\xed\xa0\x80", 3, &o) == 2);
+    CHECK(tiny_twice((const uint8_t *)"\xf4\x90\x80\x80", 4, &o) == 2);
+    CHECK(tiny_twice(NULL, 0, &o) == 0 && o.len == 0);
+    tiny_m_free(o.data);
+    CHECK(tiny_twice(NULL, 1, &o) == 2);
+    const uint8_t b[] = {1, 2, 3, 4, 5};
+    CHECK(tiny_tail(b, 5, 2, &o) == 0 && o.len == 3 && o.data[0] == 3 && o.data[2] == 5);
+    tiny_m_free(o.data);
+    CHECK(tiny_tail(b, 5, 6, &o) == 1 && strcmp(tiny_m_failure(), "TINY.tail.fits") == 0);
+    uint32_t c = 0;
+    CHECK(tiny_pick(1, 0x1F600, &c) == 0 && c == 0x1F600);
+    CHECK(tiny_pick(0, 0x1F600, &c) == 0 && c == 'x');
+    CHECK(tiny_pick(2, 'a', &c) == 2);
+    CHECK(tiny_pick(1, 0xD800, &c) == 2);
+    CHECK(tiny_pick(1, 0x110000, &c) == 2);
+    printf(fails ? "FAILED %d\n" : "ok\n", fails);
+    return fails != 0;
+}
+"#;
+
+/// A root with exports and no program is built as a shared and a static library with a
+/// header; the trust report lists the exports and the `trusted` clause.
+#[test]
+fn a_package_with_exports_is_built_as_c_libraries() {
+    let dir = Dir::new("library");
+    fs::create_dir_all(dir.0.join("src")).expect("src");
+    fs::write(dir.0.join("Gardel.toml"), "[project]\nname = \"tiny-m\"\nversion = \"0.1.0\"\n").expect("manifest");
+    fs::write(dir.0.join("src/tiny.gdl"), LIBRARY).expect("source");
+    let gardelc = env!("CARGO_BIN_EXE_gardelc");
+    let out = Command::new(gardelc).current_dir(&dir.0).args(["--project", "."]).output().expect("gardelc runs");
+    assert!(out.status.success(), "{}", all(&out));
+    let shared = if cfg!(windows) { "build/tiny_m.dll" } else { "build/libtiny_m.so" };
+    for f in [shared, "build/libtiny_m.a", "build/tiny_m.h"] {
+        assert!(dir.0.join(f).is_file(), "{f} is missing:\n{}", all(&out));
+    }
+    let header = fs::read_to_string(dir.0.join("build/tiny_m.h")).expect("header");
+    for proto in [
+        "int32_t tiny_capped(uint64_t a, uint64_t b, uint64_t cap, uint64_t *out);",
+        "int32_t tiny_twice(const uint8_t *s, size_t s_len, tiny_m_bytes *out);",
+        "int32_t tiny_tail(const uint8_t *b, size_t b_len, uint64_t n, tiny_m_bytes *out);",
+        "int32_t tiny_pick(uint8_t flag, uint32_t c, uint32_t *out);",
+        "require trusted sane: ((a + b) >= a)",
+    ] {
+        assert!(header.contains(proto), "{proto} is not in the header:\n{header}");
+    }
+
+    // A second build has nothing to do.
+    let again = Command::new(gardelc).current_dir(&dir.0).args(["--project", "."]).output().expect("gardelc runs");
+    assert!(all(&again).contains("C libraries up to date"), "{}", all(&again));
+
+    fs::write(dir.0.join("caller.c"), CALLER).expect("caller");
+    let exe = dir.0.join(format!("caller{}", std::env::consts::EXE_SUFFIX));
+    let cc = Command::new("gcc")
+        .current_dir(&dir.0)
+        .args(["-O2", "-Ibuild", "caller.c", "build/libtiny_m.a", "-o"])
+        .arg(&exe)
+        .output()
+        .expect("gcc runs");
+    assert!(cc.status.success(), "{}", all(&cc));
+    let run = Command::new(&exe).output().expect("the caller runs");
+    assert!(run.status.success() && all(&run).contains("ok"), "{}", all(&run));
+
+    let trust = Command::new(gardelc).args(["--trust-report"]).arg(&dir.0).output().expect("trust report");
+    let text = all(&trust);
+    assert!(text.contains("export TINY.capped(a: NAT, b: NAT, cap: NAT): NAT  \"tiny_capped\"  src/tiny.gdl:6"), "{text}");
+    assert!(text.contains("trusted require sane: ((a + b) >= a)"), "{text}");
+    assert!(text.contains("4 exports to C"), "{text}");
+}

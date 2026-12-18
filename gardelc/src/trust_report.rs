@@ -3,7 +3,9 @@
 //! package and each of its dependencies, every `foreign` routine with its C symbol and its
 //! kind (a pure one is trusted to be deterministic, total and stateless), every `trusted`
 //! `ensure` clause (assumed by callers and never checked), and the `[native]` C files and
-//! libraries the build links. `gardelc doc` puts the same list on the package's front page.
+//! libraries the build links. It lists too the routines a package exports to C (G.9), with
+//! each `trusted` `require` clause, which is the C caller's duty and is not checked.
+//! `gardelc doc` puts the same list on the package's front page.
 //!
 //! The report reads the sources and does not verify them: it says what is declared, so it
 //! is cheap to run on a package before trusting it.
@@ -28,6 +30,18 @@ pub(crate) struct ForeignEntry {
     pub trusted: Vec<(String, String)>,
 }
 
+/// One routine exported to C (§11.7, Export; G.9).
+pub(crate) struct ExportEntry {
+    pub module: String,
+    pub signature: String,
+    pub symbol: String,
+    /// The file, relative to its package, and the line of the `export` clause.
+    pub file: String,
+    pub line: usize,
+    /// Each `trusted` `require` clause: its label and its text.
+    pub trusted: Vec<(String, String)>,
+}
+
 /// What one package of the build takes on trust.
 pub(crate) struct PackageTrust {
     pub name: String,
@@ -41,6 +55,7 @@ pub(crate) struct PackageTrust {
     /// Handle types (G.6): `(module, release symbol, file, line)`.
     pub handles: Vec<(String, String, String, usize)>,
     pub routines: Vec<ForeignEntry>,
+    pub exports: Vec<ExportEntry>,
 }
 
 /// The crates the build's Rust shims depend on, from crates.io, as the last build's
@@ -55,6 +70,7 @@ impl PackageTrust {
             && self.rust.is_empty()
             && self.handles.is_empty()
             && self.routines.is_empty()
+            && self.exports.is_empty()
     }
 }
 
@@ -67,6 +83,7 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
         let files = crate::package_files(&p.manifest, &p.src_dir).map_err(|e| e.message)?;
         let root = fs::canonicalize(&p.dir).unwrap_or_else(|_| p.dir.clone());
         let mut routines = Vec::new();
+        let mut exports = Vec::new();
         let mut handles = Vec::new();
         for file in &files {
             let text = fs::read_to_string(file).map_err(|e| format!("cannot read `{file}`: {e}"))?;
@@ -83,6 +100,9 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
                 for (_, r) in &m.feature_routines {
                     if let Some(entry) = foreign_entry(&m.name, r, &shown) {
                         routines.push(entry);
+                    }
+                    if let Some(entry) = export_entry(&m.name, r, &shown) {
+                        exports.push(entry);
                     }
                 }
             }
@@ -105,6 +125,7 @@ pub(crate) fn collect(dir: &Path) -> Result<Vec<PackageTrust>, String> {
                 .collect(),
             handles,
             routines,
+            exports,
         });
     }
     Ok(out)
@@ -149,14 +170,27 @@ fn dependencies_line(deps: &RustDependencies) -> Option<String> {
     }
 }
 
+fn export_entry(module: &str, r: &RoutineDecl, file: &str) -> Option<ExportEntry> {
+    let x = r.export.as_ref()?;
+    let trusted = r
+        .requires
+        .iter()
+        .filter(|(label, _)| r.trusted_requires.contains(label))
+        .map(|(label, e)| (label.clone(), crate::format_gardel_expr(e)))
+        .collect();
+    Some(ExportEntry {
+        module: module.to_string(),
+        signature: crate::c_export::signature(r),
+        symbol: x.symbol.clone(),
+        file: file.to_string(),
+        line: x.span,
+        trusted,
+    })
+}
+
 fn foreign_entry(module: &str, r: &RoutineDecl, file: &str) -> Option<ForeignEntry> {
     let f = r.foreign.as_ref()?;
-    let params: Vec<String> = r.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
-    let signature = if params.is_empty() {
-        format!("{}: {}", r.name, r.ret_type)
-    } else {
-        format!("{}({}): {}", r.name, params.join(", "), r.ret_type)
-    };
+    let signature = crate::c_export::signature(r);
     let trusted = r
         .ensures
         .iter()
@@ -191,7 +225,9 @@ fn totals(ps: &[PackageTrust]) -> String {
     let routines: Vec<&ForeignEntry> = ps.iter().flat_map(|p| &p.routines).collect();
     let pure = routines.iter().filter(|e| !e.effectful).count();
     let services: usize = ps.iter().map(|p| p.services.len()).sum();
-    let trusted: usize = routines.iter().map(|e| e.trusted.len()).sum();
+    let exports: Vec<&ExportEntry> = ps.iter().flat_map(|p| &p.exports).collect();
+    let trusted: usize = routines.iter().map(|e| e.trusted.len()).sum::<usize>()
+        + exports.iter().map(|e| e.trusted.len()).sum::<usize>();
     let c: usize = ps.iter().map(|p| p.c_files.len()).sum();
     let link: usize = ps.iter().map(|p| p.link.len()).sum();
     let rust: usize = ps.iter().map(|p| p.rust.len()).sum();
@@ -200,8 +236,13 @@ fn totals(ps: &[PackageTrust]) -> String {
     // Rust crates are counted only where there are some, so the line of a C-only build stays.
     let rust = if rust == 0 { String::new() } else { format!(", {}", plural(rust, "Rust crate", "Rust crates")) };
     let handles = if handles == 0 { String::new() } else { format!(", {}", plural(handles, "handle type", "handle types")) };
+    let exports = if exports.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", plural(exports.len(), "export to C", "exports to C"))
+    };
     format!(
-        "{} ({pure} pure, {} effectful){handles}, {}, {}, {}{rust}, {}, in {with} of {}.",
+        "{} ({pure} pure, {} effectful){handles}{exports}, {}, {}, {}{rust}, {}, in {with} of {}.",
         plural(routines.len(), "foreign routine", "foreign routines"),
         routines.len() - pure,
         plural(services, "native service", "native services"),
@@ -253,6 +294,12 @@ pub(crate) fn text(ps: &[PackageTrust], deps: &RustDependencies) -> String {
                 let _ = writeln!(s, "    trusted {label}: {clause}");
             }
         }
+        for e in &p.exports {
+            let _ = writeln!(s, "  export {}.{}  \"{}\"  {}:{}", e.module, e.signature, e.symbol, e.file, e.line);
+            for (label, clause) in &e.trusted {
+                let _ = writeln!(s, "    trusted require {label}: {clause}");
+            }
+        }
     }
     if let Some(line) = dependencies_line(deps) {
         let _ = writeln!(s, "\n{line}");
@@ -295,11 +342,25 @@ pub(crate) fn json(ps: &[PackageTrust], deps: &RustDependencies) -> String {
                 crate::json_str(file)
             )
         });
+        let exports = p.exports.iter().map(|e| {
+            let trusted = e.trusted.iter().map(|(l, c)| {
+                format!("{{\"label\": {}, \"clause\": {}}}", crate::json_str(l), crate::json_str(c))
+            });
+            format!(
+                "{{\"module\": {}, \"signature\": {}, \"symbol\": {}, \"file\": {}, \"line\": {}, \"trusted_requires\": {}}}",
+                crate::json_str(&e.module),
+                crate::json_str(&e.signature),
+                crate::json_str(&e.symbol),
+                crate::json_str(&e.file),
+                e.line,
+                crate::json_list(trusted)
+            )
+        });
         let rust = p.rust.iter().map(|(d, n)| {
             format!("{{\"path\": {}, \"crate\": {}}}", crate::json_str(d), crate::json_str(n))
         });
         format!(
-            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"rust\": {}, \"handles\": {}, \"foreign\": {}}}",
+            "{{\"name\": {}, \"version\": {}, \"c\": {}, \"link\": {}, \"services\": {}, \"rust\": {}, \"handles\": {}, \"foreign\": {}, \"exports\": {}}}",
             crate::json_str(&p.name),
             crate::json_str(&p.version),
             strs(&p.c_files),
@@ -307,7 +368,8 @@ pub(crate) fn json(ps: &[PackageTrust], deps: &RustDependencies) -> String {
             crate::json_list(services),
             crate::json_list(rust),
             crate::json_list(handles),
-            crate::json_list(routines)
+            crate::json_list(routines),
+            crate::json_list(exports)
         )
     });
     let deps = match deps {
@@ -363,6 +425,16 @@ pub(crate) fn markdown(ps: &[PackageTrust], deps: &RustDependencies) -> String {
             );
             for (label, clause) in &e.trusted {
                 let _ = writeln!(s, "  - trusted `{label}: {clause}`");
+            }
+        }
+        for e in &p.exports {
+            let _ = writeln!(
+                s,
+                "- `{}.{}`, exported to C as `{}`, at `{}:{}`",
+                e.module, e.signature, e.symbol, e.file, e.line
+            );
+            for (label, clause) in &e.trusted {
+                let _ = writeln!(s, "  - trusted `require {label}: {clause}`, the C caller's duty");
             }
         }
         s.push('\n');
