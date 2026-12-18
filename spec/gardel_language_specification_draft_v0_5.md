@@ -2677,20 +2677,56 @@ Every C shim linked into a Gardel program must uphold the following obligations 
 5. **No unwinding:** no C++ exception or Rust panic may unwind across the C boundary. A Rust shim catches its panics with `guard` where the routine can report an error; anywhere else, a panic aborts the process at the boundary.
 6. **Handles:** a call through a closed handle returns `CLOSED` (71) and touches nothing else; the release symbol accepts a closed handle and may run on any thread (the last reference can go on an OpenMP worker), so it uses no thread-local state.
 
+#### Export: Gardel called from C
+
+A routine of a `functions` module can be a C entry point: `export "C" "<symbol>"` stands after its signature, before `require`.
+
+```gardel
+functions JSON_CHECK
+
+feature {ANY}
+
+  canonical(b: BYTES): BYTES
+    export "C" "json_check_canonical"
+    require
+      small: b.length <= 4194304
+    do
+      ...
+    end
+
+end
+```
+
+- **Where.** The routine is in a `feature` section of a `functions` module with no type parameters, has a Gardel body (it is not `foreign`), and has no `IO` in its type: a library call has no event loop. Its parameters and result are each `NAT`, `U64`, `I64`, `F64`, `BOOL`, `CHAR`, `BYTES` or `STRING`; anything else is encoded as `BYTES`. The symbol follows the rules of a foreign symbol (`E0508`), and no other export or foreign routine of the build uses it (`E0504`).
+- **What is built.** When the root of a build has exports and no program, `gardelc` builds a shared library (`build/<name>.dll` on Windows, `build/lib<name>.so` elsewhere), a static library (`build/lib<name>.a`) and a header (`build/<name>.h`), where `<name>` is the package's name with `-` as `_` (or the file's stem). In a client of the package, the marks are ignored and the routines are ordinary Gardel. The shared library makes visible only the exported symbols and the two helpers below.
+- **The C signature.** Every exported function returns an `int32_t` status, and its result goes through a last out pointer, written only on status 0. A `BYTES` or `STRING` parameter is `const uint8_t *ptr, size_t len`; a `BYTES` or `STRING` result is a `<name>_bytes` (`{ uint8_t *data; size_t len; }`), freed by the caller with `<name>_free(data)`, never with its own `free`. The scalars cross as for foreign routines.
+
+  | Status | Meaning |
+  | :--- | :--- |
+  | `0` | Success: the result is written |
+  | `1` | A `require` clause is false: the routine did not run; `<name>_failure()` gives the clause, as `"JSON_CHECK.canonical.small"` |
+  | `2` | An argument is out of its type's range: a `STRING` that is not UTF-8, a `BOOL` other than 0 or 1, a `CHAR` that is not a Unicode scalar value, a length Gardel cannot hold |
+
+- **Preconditions at entry.** The caller is not verified, so each `require` clause is checked at entry, in order, by the compiled checks of foreign `ensure` clauses. A clause that cannot be compiled is `E0511` unless written `trusted label: expr`: it is then the caller's duty, unchecked, and the trust report lists it. The routine's `ensure` clauses are not checked: the verifier proved them.
+- **Arguments are copied.** `BYTES` and `STRING` arguments are copied on entry, so no result shares the caller's memory, and the caller may free or change its buffers as soon as the call returns.
+- **Threads.** An exported function may be called from any thread, at the same time. Each calling thread gets the runtime's per-thread state on its first call, which is not freed when the thread ends.
+- **Not covered.** Running out of memory ends the process, as in a program. Recursion depth and the time a call takes are not bounded.
+
 #### Foreign routine diagnostics
 
 | Rule | Meaning |
 | :--- | :--- |
-| `E0501: foreign_type_not_crossable` | A parameter or return type of a `foreign` routine is not in the crossable C-ABI type table (e.g. an ADT, `SEQ`, `LIST`, closure, `STRING` result, or `RESULT` with an error type other than `IO_ERROR`) |
+| `E0501: foreign_type_not_crossable` | A parameter or return type of a `foreign` routine is not in the crossable C-ABI type table (e.g. an ADT, `SEQ`, `LIST`, closure, `STRING` result, or `RESULT` with an error type other than `IO_ERROR`), or one of an exported routine is not a scalar, `BYTES` or `STRING` |
 | `E0502: foreign_with_do` | A `foreign` routine also has a `do` body, local statements, or a `variant` |
-| `E0503: foreign_misplaced` | A `foreign` routine is declared outside a `functions` module, has type parameters, or appears in a `reactive program` |
-| `E0504: foreign_symbol_clash` | The same C symbol is declared with two different signatures across the build (dependencies included) |
+| `E0503: foreign_misplaced` | A `foreign` routine is declared outside a `functions` module, has type parameters, or appears in a `reactive program`; or `export "C"` marks a routine outside a `feature` section of a `functions` module, with type parameters, a `foreign` routine, or one of `IO` |
+| `E0504: foreign_symbol_clash` | The same C symbol is declared with two different signatures across the build (dependencies included), or an exported symbol is used by another export or a foreign routine |
 | `E0505: foreign_ensure_unchecked` | An `ensure` clause on a `foreign` routine cannot be compiled to a runtime C check and is not marked `trusted` |
-| `E0506: trusted_outside_foreign` | `trusted` appears on a clause outside the `ensure` block of a `foreign` routine |
+| `E0506: trusted_outside_foreign` | `trusted` appears on a clause outside the `ensure` block of a `foreign` routine or the `require` block of an exported one |
 | `E0507: foreign_in_contract` | A `foreign` routine is called inside a `require`, `ensure`, `invariant`, `check`, `assume`, `law`, or `specify` routine |
 | `E0508: foreign_symbol_invalid` | A `foreign` symbol is not a valid C identifier (`[A-Za-z_][A-Za-z0-9_]*`), is reserved (a C keyword, `main`, a C library function the runtime uses, a name C reserves, or a name the C backend generates, §11.7), or uses an unsupported ABI string |
 | `E0509: foreign_handle_in_pure` | A handle type is a parameter or the result of a pure foreign routine (§11.7, "Handles") |
 | `E0510: foreign_handle_invalid` | A `foreign handle` declaration is not the whole of a `representation {NONE}`: the module has fields or `satisfies`, or the clause stands elsewhere |
+| `E0511: export_require_unchecked` | A `require` clause of an exported routine cannot be compiled to a check at entry and is not marked `trusted` |
 
 ### 11.8 Runtime exit codes
 
@@ -2737,7 +2773,7 @@ Both `create` and `feature` routines returning an instance of `Current` (or any 
 
 **Foreign routines in the verifier (§11.7).** A pure `foreign` routine is modelled as an uninterpreted Boogie function with no definition axiom and no body-verification procedure, so two calls with equal arguments give equal results. Its `ensure` clauses (both runtime-checked and `trusted`) and the result type's range facts (machine bounds, `CHAR` scalar range, and `BYTES` elements $< 256$) are assumed after each call, at the call site, and never stated as a global axiom. An ordinary routine's body is a witness that its `ensure` can be met; a foreign routine has none, and an axiom made of contradictory clauses would let every module that sees it prove anything, modules that never call it included. Assumed at the call, a contract that cannot be met only makes the code after that call unreachable, which is what the run-time check does to it when it runs; a `trusted` clause that cannot be met is the trust its author declared. Its `require` and `ensure` clauses are still checked for well-definedness, and callers must prove its `require`. An effectful (`IO[A]`) `foreign` routine is modelled as an action that returns a fresh, unknown value on each call—so two calls with equal arguments are never assumed equal—with its `ensure` clauses assumed as postconditions on the result. In those clauses `Result` is the `A`: the value a `x <- r(...)` binds, not the action.
 
-Static rules introduced in v0.5: `E0104: entry_point_reference` (§4), `E0316: unreachable_match_arm` (§5.1), `E0317: unsatisfied_bound`, `E0318: method_not_in_bound`, `E0320: unsupported_bound` and `E0323: underivable_instance` (§9), `E0319: variant_no_measure` (§7), `E0321: refined_function_type_position` and `E0322: refined_function_escapes` (§8), `E0501`–`E0508` (§11.7, enforced from Phase G task G.1), `E0509` and `E0510` (§11.7, task G.6), and the family `"Phase 4 (Reactive Violation)"` with the tags `missing_init`, `missing_step`, `main_in_reactive`, `bad_init_signature`, `bad_step_signature`, `state_type_mismatch`, `entry_point_require`, `io_in_reactive` and `shutdown_must_stop` (§11.6).
+Static rules introduced in v0.5: `E0104: entry_point_reference` (§4), `E0316: unreachable_match_arm` (§5.1), `E0317: unsatisfied_bound`, `E0318: method_not_in_bound`, `E0320: unsupported_bound` and `E0323: underivable_instance` (§9), `E0319: variant_no_measure` (§7), `E0321: refined_function_type_position` and `E0322: refined_function_escapes` (§8), `E0501`–`E0508` (§11.7, enforced from Phase G task G.1), `E0509` and `E0510` (§11.7, task G.6), `E0511` (§11.7, Export, task G.9), and the family `"Phase 4 (Reactive Violation)"` with the tags `missing_init`, `missing_step`, `main_in_reactive`, `bad_init_signature`, `bad_step_signature`, `state_type_mismatch`, `entry_point_require`, `io_in_reactive` and `shutdown_must_stop` (§11.6).
 
 A solver result that is neither proof nor refutation is an error with its own rule, and its message says that the obligation is unproven: `"Phase 3 Boogie (Verification Resource Limit)"` for an obligation that exhausted the solver limit (§7.3), `"Phase 3 Boogie (Verification Timeout)"` for a procedure that did not finish, and `"Phase 3 Boogie (Verification Incomplete)"` when Boogie gives no clean result. A refutation always carries a counterexample.
 
@@ -3224,12 +3260,13 @@ FeatureSection::= "feature" VisList RoutineDecl+
 SpecifySection::= "specify" VisList ( RoutineDecl | LawDecl )+
 
 RoutineDecl   ::= LowerIdent TypeParams? Params? ":" Type
-                    RequireBlock? VariantBlock?
+                    ExportClause? RequireBlock? VariantBlock?
                     RoutineBody
                     EnsureBlock?
                   "end"
 RoutineBody   ::= "do" Block
                 | "foreign" String String
+ExportClause  ::= "export" String String
 Signature     ::= LowerIdent Params? ":" Type
 Params        ::= "(" Param ( "," Param )* ")"
 Param         ::= LowerIdent ":" Type
@@ -3240,7 +3277,8 @@ LawDecl       ::= "law" LowerIdent TypeParams? Params?
                     EnsureBlock?
                   "end"
 
-RequireBlock  ::= "require" TaggedPred+
+RequireBlock  ::= "require" RequireClause+
+RequireClause ::= "trusted"? LowerIdent ":" Expr
 EnsureBlock   ::= "ensure" EnsureClause+
 EnsureClause  ::= "trusted"? LowerIdent ":" Expr
 InvariantBlock::= "invariant" TaggedPred+

@@ -15,6 +15,11 @@
 //! - `E0508: foreign_symbol_invalid`
 //! - `E0509: foreign_handle_in_pure`
 //! - `E0510: foreign_handle_invalid`
+//! - `E0511: export_require_unchecked`
+//!
+//! and the checks of `export "C" "<symbol>"` (G.9, `plan/ffi/export.md`), which reuse
+//! `E0501` (a type that does not cross), `E0503` (a mark out of place), `E0504` (a symbol
+//! used twice), `E0506` (`trusted` on a `require` of a routine not exported) and `E0508`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -33,6 +38,16 @@ pub(crate) const E0507: &str = "E0507: foreign_in_contract";
 pub(crate) const E0508: &str = "E0508: foreign_symbol_invalid";
 pub(crate) const E0509: &str = "E0509: foreign_handle_in_pure";
 pub(crate) const E0510: &str = "E0510: foreign_handle_invalid";
+pub(crate) const E0511: &str = "E0511: export_require_unchecked";
+
+/// The types an exported routine takes and gives (G.9, X4): G-D4's scalars, `BYTES` and
+/// `STRING`, both ways.
+pub(crate) fn is_exportable_type(ty: &str) -> bool {
+    matches!(
+        strip_prelude_qual(ty),
+        "NAT" | "U64" | "I64" | "F64" | "BOOL" | "CHAR" | "BYTES" | "STRING"
+    )
+}
 
 /// Each C symbol of the build, for `E0504`: `(module, routine, (parameter types, result))`.
 type Symbols = BTreeMap<String, (String, String, (Vec<String>, String))>;
@@ -495,6 +510,22 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
             ];
             for (sec_name, routines) in sections {
                 for (_, r) in routines {
+                    if r.export.is_none() {
+                        for label in &r.trusted_requires {
+                            diags.push(make_diag(
+                                E0506,
+                                &m.name,
+                                &r.name,
+                                label,
+                                format!(
+                                    "{E0506}: `trusted` on `require` clause `{}.{}.{}` is only permitted on a routine marked `export \"C\"` (§11.7, Export)",
+                                    m.name, r.name, label
+                                ),
+                                u,
+                                None,
+                            ));
+                        }
+                    }
                     let Some(fd) = &r.foreign else {
                         // E0506: trusted outside a foreign routine.
                         for label in &r.trusted {
@@ -698,6 +729,8 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
         }
     }
 
+    check_exports(units, &specify_info, &symbols, &mut diags);
+
     // E0507: foreign routine called inside any contract or ghost code.
     if !foreign_routines.is_empty() {
         for u in units {
@@ -720,6 +753,130 @@ pub(crate) fn check_foreign(units: &[SourceUnit], prelude_mode: bool) -> Vec<Dia
     }
 
     diags
+}
+
+/// The checks of `export "C" "<symbol>"` (G.9, X1, X4, X7): an exported routine is in a
+/// `feature` section of a `functions` module with no type parameters, has a body and no `IO`,
+/// takes and gives types that cross, has a C symbol used nowhere else in the build, and each
+/// of its `require` clauses compiles to a C check or is `trusted`.
+fn check_exports(units: &[SourceUnit], info: &SpecifyInfo, foreign: &Symbols, diags: &mut Vec<Diagnostic>) {
+    let mut seen: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for u in units {
+        for m in &u.ast.modules {
+            let sections: [(&str, &[(crate::Visibility, RoutineDecl)]); 3] =
+                [("create", &m.create_routines), ("feature", &m.feature_routines), ("specify", &m.specify_routines)];
+            for (sec_name, routines) in sections {
+                for (_, r) in routines {
+                    let Some(ex) = &r.export else { continue };
+                    // Located by the word: the main build's parser has no line numbers.
+                    let diag = |rule: &'static str, tag: &str, message: String| {
+                        make_diag(rule, &m.name, &r.name, tag, message, u, None)
+                    };
+                    let place = if m.kind != ModuleKind::Functions {
+                        Some("outside a `functions` module")
+                    } else if sec_name != "feature" {
+                        Some("outside a `feature` section")
+                    } else if !r.type_params.is_empty() || !m.type_params.is_empty() {
+                        Some("with type parameters")
+                    } else if r.foreign.is_some() {
+                        Some("on a `foreign` routine, which has no Gardel body to export")
+                    } else if unwrap_io_type(&r.ret_type).is_some() {
+                        Some("on a routine of `IO`, which needs the event loop a library does not have")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = place {
+                        diags.push(diag(
+                            E0503,
+                            "export",
+                            format!(
+                                "{E0503}: `export \"C\"` on `{}.{}` is {why}; only a routine of a `feature` section of a `functions` module, with no type parameters and no `IO`, can be exported (§11.7, Export)",
+                                m.name, r.name
+                            ),
+                        ));
+                    }
+                    if ex.abi != "C" {
+                        diags.push(diag(
+                            E0508,
+                            "export",
+                            format!("{E0508}: `{}.{}` is exported with ABI {:?}; only \"C\" is supported (§11.7, Export)", m.name, r.name, ex.abi),
+                        ));
+                    } else if !is_valid_c_symbol(&ex.symbol) {
+                        let detail = if ex.symbol.starts_with("gardel_") {
+                            "starts with reserved prefix `gardel_`"
+                        } else if let Some(why) = reserved_c_name(&ex.symbol) {
+                            why
+                        } else {
+                            "is not a valid C identifier `[A-Za-z_][A-Za-z0-9_]*`"
+                        };
+                        diags.push(diag(
+                            E0508,
+                            "export",
+                            format!("{E0508}: exported symbol {:?} of `{}.{}` {detail} (§11.7, Export)", ex.symbol, m.name, r.name),
+                        ));
+                    } else if let Some((pm, pr, _)) = foreign.get(&ex.symbol) {
+                        diags.push(diag(
+                            E0504,
+                            "export",
+                            format!(
+                                "{E0504}: exported symbol {:?} of `{}.{}` is also the foreign symbol of `{pm}.{pr}` (§11.7, Export)",
+                                ex.symbol, m.name, r.name
+                            ),
+                        ));
+                    } else if let Some((pm, pr)) = seen.get(&ex.symbol) {
+                        diags.push(diag(
+                            E0504,
+                            "export",
+                            format!(
+                                "{E0504}: exported symbol {:?} of `{}.{}` is also exported by `{pm}.{pr}`; each export needs its own symbol (§11.7, Export)",
+                                ex.symbol, m.name, r.name
+                            ),
+                        ));
+                    } else {
+                        seen.insert(ex.symbol.clone(), (m.name.clone(), r.name.clone()));
+                    }
+                    for (pname, pty) in &r.params {
+                        if !is_exportable_type(pty) {
+                            diags.push(diag(
+                                E0501,
+                                pname,
+                                format!(
+                                    "{E0501}: parameter `{pname}: {pty}` of exported routine `{}.{}` cannot cross the C ABI; an export takes NAT, U64, I64, F64, BOOL, CHAR, BYTES or STRING: encode anything else as BYTES (§11.7, Export)",
+                                    m.name, r.name
+                                ),
+                            ));
+                        }
+                    }
+                    if unwrap_io_type(&r.ret_type).is_none() && !is_exportable_type(&r.ret_type) {
+                        diags.push(diag(
+                            E0501,
+                            "return_type",
+                            format!(
+                                "{E0501}: result `{}` of exported routine `{}.{}` cannot cross the C ABI; an export gives NAT, U64, I64, F64, BOOL, CHAR, BYTES or STRING: encode anything else as BYTES (§11.7, Export)",
+                                r.ret_type, m.name, r.name
+                            ),
+                        ));
+                    }
+                    for (label, expr) in &r.requires {
+                        if !r.trusted_requires.iter().any(|t| t == label) && !is_compilable_ensure(expr, &m.name, info) {
+                            diags.push(make_diag(
+                                E0511,
+                                &m.name,
+                                &r.name,
+                                label,
+                                format!(
+                                    "{E0511}: `require` clause `{label}` of exported routine `{}.{}` cannot be compiled to a check at entry (it uses ghost symbols, a quantifier, or `+ - * / % << >>` or negation, whose unbounded meaning 64-bit C does not compute); rewrite it or mark it `trusted {label}: ...`, which makes it the caller's duty (§11.7, Export)",
+                                    m.name, r.name
+                                ),
+                                u,
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `E0510`, `E0508` and `E0504` for a `foreign handle` declaration (§11.7, Handles).

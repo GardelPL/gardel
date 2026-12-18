@@ -45,7 +45,7 @@ const BINARY: &[&str] = &[
 ];
 
 const SECTIONS: &[&str] = &["representation", "create", "feature", "specify", "invariant"];
-const CLAUSES: &[&str] = &["require", "variant", "trigger", "do", "foreign", "ensure"];
+const CLAUSES: &[&str] = &["export", "require", "variant", "trigger", "do", "foreign", "ensure"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -189,7 +189,7 @@ fn read(text: &str, spanned: &crate::SpannedTokens) -> (Vec<Tok>, Vec<Option<Str
                     // `x.with(...)` is a call; `forall k: NAT. forall j: NAT. ...` two quantifiers.
                     let after_dot = toks.last().is_some_and(|t| t.is(".")) && a > 0 && chars[a - 1] == '.';
                     let tag = chars.get(b) == Some(&':') && chars.get(b + 1) != Some(&':');
-                    let foreign_kw = s == "foreign" && matches!(spanned.tokens.get(next + 1), Some(Token::Str(_)));
+                    let foreign_kw = (s == "foreign" || s == "export") && matches!(spanned.tokens.get(next + 1), Some(Token::Str(_)));
                     if (foreign_kw || KEYWORDS.contains(&s.as_str())) && !after_dot && !tag { Kind::Keyword } else { Kind::Word }
                 }
                 Token::Int(_) | Token::Float(_) | Token::Char(_) | Token::Str(_) => Kind::Literal,
@@ -359,7 +359,7 @@ fn step(stack: &mut Vec<Frame>, toks: &[Tok], at: usize, lt: &[Tok], indent: usi
                 "variant" => Clause::Variant,
                 "trigger" => Clause::Trigger,
                 "do" => Clause::Do,
-                "foreign" => Clause::Foreign,
+                "foreign" | "export" => Clause::Foreign,
                 _ => Clause::Ensure,
             };
             let top = stack.len() - 1;

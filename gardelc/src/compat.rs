@@ -640,6 +640,8 @@ fn query(bare: &ModuleDecl, claims: &[(usize, &Claim)], fuel: usize) -> String {
         ensures: Vec::new(),
         foreign: None,
         trusted: Vec::new(),
+        export: None,
+        trusted_requires: Vec::new(),
     };
     carrier.specify_routines.push((Visibility::Any, holder));
 

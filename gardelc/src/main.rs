@@ -464,6 +464,12 @@ pub struct RoutineDecl {
     pub foreign: Option<ForeignDecl>,
     /// Labels of `ensure` clauses marked `trusted` (§11.7).
     pub trusted: Vec<String>,
+    /// `export "C" "<symbol>"` (§11.7, Export; G.9): the routine is a C entry point of a
+    /// library. `has_do` is unused.
+    pub export: Option<ForeignDecl>,
+    /// Labels of `require` clauses marked `trusted` on an exported routine: the caller's
+    /// duty, not checked at entry (G.9, X7).
+    pub trusted_requires: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2192,15 +2198,32 @@ impl Parser {
         params: Vec<(String, String)>,
         ret_type: String,
     ) -> Result<RoutineDecl, ParseError> {
+        let export = if self.is_kw("export") && matches!(self.tokens.get(self.pos + 1), Some(Token::Str(_))) {
+            let line = self.lines.get(self.pos).copied().unwrap_or(1);
+            self.next();
+            let abi = self.expect_str_lit()?;
+            let symbol = self.expect_str_lit()?;
+            Some(ForeignDecl { abi, symbol, span: line, has_do: false })
+        } else {
+            None
+        };
         let mut requires = Vec::new();
+        let mut trusted_requires = Vec::new();
         if self.is_kw("require") {
             self.next();
-            while self.is_tagged_pred_start() {
+            while self.is_tagged_pred_start() || self.is_trusted_pred_start() {
+                let is_trusted = self.is_trusted_pred_start();
+                if is_trusted {
+                    self.next();
+                }
                 let tag = self.expect_lower_ident()?;
                 self.expect(Token::Colon)?;
                 let start = self.pos;
                 let expr = self.parse_ghost_expr()?;
                 self.site(start, SiteKind::Require);
+                if is_trusted {
+                    trusted_requires.push(tag.clone());
+                }
                 requires.push((tag, expr));
             }
         }
@@ -2283,6 +2306,8 @@ impl Parser {
             ensures,
             foreign,
             trusted,
+            export,
+            trusted_requires,
         })
     }
 
@@ -4911,6 +4936,8 @@ fn convert_expr_lambdas(
                     ensures: Vec::new(),
                     foreign: None,
                     trusted: Vec::new(),
+                    export: None,
+                    trusted_requires: Vec::new(),
                 };
                 combinators.push(TopLevelCombinator {
                     env_struct: None,
@@ -4954,6 +4981,8 @@ fn convert_expr_lambdas(
                     ensures: Vec::new(),
                     foreign: None,
                     trusted: Vec::new(),
+                    export: None,
+                    trusted_requires: Vec::new(),
                 };
 
                 combinators.push(TopLevelCombinator {
@@ -22570,6 +22599,8 @@ pub fn contract_only_module(m: &ModuleDecl) -> ModuleDecl {
                 ensures,
                 foreign: r.foreign.clone(),
                 trusted: r.trusted.clone(),
+                export: r.export.clone(),
+                trusted_requires: r.trusted_requires.clone(),
             },
         ))
     };

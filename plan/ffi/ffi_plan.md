@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
+Status: G.0–G.8 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md); G.8 (worker processes: `gport`, `examples/port_echo`) complete on both platforms, ASan clean (2026-12-15), detailed in [`ports.md`](ports.md). G.9 remains. Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -248,8 +248,8 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: spec, guide, and both plans agree.
 
 #### G.1 Parser and checker
-- [ ] Parse `foreign "C" "<symbol>"` as a routine body. `<symbol>` must be a C identifier.
-- [ ] Diagnostics, each with a negative test:
+- [x] Parse `foreign "C" "<symbol>"` as a routine body. `<symbol>` must be a C identifier.
+- [x] Diagnostics, each with a negative test:
   - a type that does not cross (G-D4);
   - a `foreign` routine with `do`, or in a `reactive program`;
   - the same symbol declared twice with different signatures;
@@ -257,9 +257,9 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the `HASH` module type-checks.
 
 #### G.2 Verifier
-- [ ] Pure foreign: a Boogie function with no body, its `ensure` clauses assumed after each call, never as a global axiom (a contract no value meets would make every module that sees it prove anything). Reuse the E.2 contract-only path (`linked_contract_interface`).
-- [ ] Effectful foreign: a procedure that returns a fresh value with the `ensure` clauses as postconditions.
-- [ ] Tests:
+- [x] Pure foreign: a Boogie function with no body, its `ensure` clauses assumed after each call, never as a global axiom (a contract no value meets would make every module that sees it prove anything). Reuse the E.2 contract-only path (`linked_contract_interface`).
+- [x] Effectful foreign: a procedure that returns a fresh value with the `ensure` clauses as postconditions.
+- [x] Tests:
   - a client proves `sha256(x).length = 32` from the contract;
   - a client cannot prove anything beyond the contract (e.g. `sha256(x) /= x`): rejected, naming the missing fact;
   - two calls of an effectful foreign routine with the same argument cannot be proved equal;
@@ -267,11 +267,11 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: tests pass. No change to existing verification results.
 
 #### G.3 C backend, with C shims
-- [ ] `gardelc/runtime/gardel_ffi.h`: `gardel_ffi_bytes_new`, the status codes, the abort entry.
-- [ ] Emit an `extern` prototype for each foreign symbol, and lower calls through `runtime_call` (`c11_typed.rs`), marshalling per G-D4.
-- [ ] Compile each checkable `ensure` into a check after the call (G-D5).
-- [ ] Add `c = [...]` files and `link = [...]` libraries to the `gcc` command (today a fixed argument list in `main.rs`, the `Command::new("gcc")` call).
-- [ ] Tests with C shims only, so CI needs `gcc` alone:
+- [x] `gardelc/runtime/gardel_ffi.h`: `gardel_ffi_bytes_new`, the status codes, the abort entry.
+- [x] Emit an `extern` prototype for each foreign symbol, and lower calls through `runtime_call` (`c11_typed.rs`), marshalling per G-D4.
+- [x] Compile each checkable `ensure` into a check after the call (G-D5).
+- [x] Add `c = [...]` files and `link = [...]` libraries to the `gcc` command (today a fixed argument list in `main.rs`, the `Command::new("gcc")` call).
+- [x] Tests with C shims only, so CI needs `gcc` alone:
   - FNV-1a over `BYTES` gives the known values;
   - a shim that returns 31 bytes from `sha256` stops with the clause name and exit code 70;
   - a `RESULT` shim returns both `Ok` and `Error`;
