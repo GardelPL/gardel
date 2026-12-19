@@ -1,10 +1,12 @@
 //! Export to C (Task G.9, `plan/ffi/export.md`): `export "C" "<symbol>"` on a routine of a
 //! `functions` module makes it a C entry point of a library. The checks: where a mark may
 //! stand, the types that cross, symbols, and `require` clauses that compile to a check at
-//! entry or are `trusted`.
+//! entry or are `trusted`. Then the build: a package with exports becomes a shared and a
+//! static library with a header, and `examples/json_check` is called from C (through both,
+//! from 8 threads) and from Python (`ctypes`).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Dir(PathBuf);
@@ -264,4 +266,94 @@ fn a_package_with_exports_is_built_as_c_libraries() {
     assert!(text.contains("export TINY.capped(a: NAT, b: NAT, cap: NAT): NAT  \"tiny_capped\"  src/tiny.gdl:6"), "{text}");
     assert!(text.contains("trusted require sane: ((a + b) >= a)"), "{text}");
     assert!(text.contains("4 exports to C"), "{text}");
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The first of `python3` and `python` that runs `--version`. On Windows `python3` may be the
+/// Store's alias, which does not.
+fn python() -> String {
+    for name in ["python3", "python"] {
+        let ok = Command::new(name)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            return name.to_string();
+        }
+    }
+    panic!("this test needs Python: neither `python3 --version` nor `python --version` runs");
+}
+
+/// `examples/json_check` (X10): it verifies under `--strict` and is built as both libraries.
+/// Its C caller checks each status and calls from 8 threads at once, through the shared
+/// library and then the static one; its Python caller loads the shared library through
+/// `ctypes`; and the C caller writes a document canonically.
+#[test]
+fn json_check_is_called_from_c_and_python() {
+    let dir = Dir::new("json_check");
+    let example = root().join("examples/json_check");
+    let gardelc = env!("CARGO_BIN_EXE_gardelc");
+    let build = Command::new(gardelc)
+        .current_dir(&dir.0)
+        .args(["--project", &example.to_string_lossy(), "--strict"])
+        .output()
+        .expect("gardelc runs");
+    assert!(build.status.success() && all(&build).contains("0 errors, 0 warnings"), "{}", all(&build));
+    let b = dir.0.join("build");
+    let shared = b.join(if cfg!(windows) { "json_check.dll" } else { "libjson_check.so" });
+    assert!(shared.is_file() && b.join("libjson_check.a").is_file(), "{}", all(&build));
+
+    let exe = std::env::consts::EXE_SUFFIX;
+    let caller = |name: &str, lib: &[String]| -> PathBuf {
+        let out_path = b.join(format!("{name}{exe}"));
+        let cc = Command::new("gcc")
+            .args(["-O2", "-Wall", "-Werror", "-I"])
+            .arg(&b)
+            .arg(example.join("caller.c"))
+            .args(lib)
+            .arg("-o")
+            .arg(&out_path)
+            .args(if cfg!(windows) { &[][..] } else { &["-lpthread"][..] })
+            .output()
+            .expect("gcc runs");
+        assert!(cc.status.success(), "{}", all(&cc));
+        out_path
+    };
+    let run = |exe: &Path, args: &[&str], input: &[u8]| -> Output {
+        use std::io::Write as _;
+        let mut child = Command::new(exe)
+            .args(args)
+            .env("LD_LIBRARY_PATH", &b)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the caller runs");
+        child.stdin.take().expect("stdin").write_all(input).expect("input");
+        child.wait_with_output().expect("the caller ends")
+    };
+
+    let shared_lib: Vec<String> = if cfg!(windows) {
+        vec![shared.to_string_lossy().into_owned()]
+    } else {
+        vec![format!("-L{}", b.display()), "-ljson_check".to_string()]
+    };
+    let dynamic = caller("caller_shared", &shared_lib);
+    let out = run(&dynamic, &["--self-test"], b"");
+    assert!(out.status.success() && all(&out).contains("ok"), "{}", all(&out));
+    let out = run(&dynamic, &[], b"{\"x\": [1, 2], \"a\": \"b\"}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "{\"a\":\"b\",\"x\":[1,2]}\n", "{}", all(&out));
+    let out = run(&dynamic, &[], b"{\"x\": ");
+    assert_eq!(out.status.code(), Some(1), "{}", all(&out));
+
+    let fixed = caller("caller_static", &[b.join("libjson_check.a").to_string_lossy().into_owned()]);
+    let out = run(&fixed, &["--self-test"], b"");
+    assert!(out.status.success() && all(&out).contains("ok"), "{}", all(&out));
+
+    let py = Command::new(python()).arg(example.join("caller.py")).arg(&shared).output().expect("python runs");
+    assert!(py.status.success() && all(&py).contains("ok"), "{}", all(&py));
 }

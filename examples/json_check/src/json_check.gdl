@@ -1,0 +1,31 @@
+-- `gjson`'s validator and canonical writer as a C library (Task G.9): `gardelc` builds
+-- `json_check.dll` (or `libjson_check.so`), `libjson_check.a` and `json_check.h`.
+functions JSON_CHECK
+
+feature {ANY}
+
+  -- Whether `b` is one JSON value with only white space around it.
+  valid(b: BYTES): BOOL
+    export "C" "json_check_valid"
+    do
+      match JSON.parse(b)
+        case Ok(_) then True
+        case Error(_) then False
+      end
+    end
+
+  -- The value `b` holds, written canonically: no white space, keys in order. Empty when `b`
+  -- is not JSON, which no JSON text is. The bound is `JSON.parse`'s, so a longer input is
+  -- the caller's mistake (status 1), not a value that is not JSON.
+  canonical(b: BYTES): BYTES
+    export "C" "json_check_canonical"
+    require
+      small: b.length <= 4194304
+    do
+      match JSON.parse(b)
+        case Ok(j) then j.to_bytes
+        case Error(_) then BYTES.empty
+      end
+    end
+
+end

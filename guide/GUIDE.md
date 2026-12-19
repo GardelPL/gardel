@@ -78,6 +78,7 @@ This guide is written for two audiences:
   - [Logging and the Environment: `IO.log`, `IO.env`](#logging-and-the-environment-iolog-ioenv)
   - [Boundary Ingestion: Untrusted Data to Verified ADTs](#boundary-ingestion-untrusted-data-to-verified-adts)
   - [Calling C: Foreign Routines](#calling-c-foreign-routines)
+  - [Calling Gardel from C](#calling-gardel-from-c)
 - [14. Reactive Programs](#14-reactive-programs)
   - [Two Total Routines](#two-total-routines)
   - [The State Proves Itself](#the-state-proves-itself)
@@ -1862,6 +1863,95 @@ gmath 0.1.0
 A pure routine is trusted to be a deterministic, total function; an effectful one only to return. Add `--json-diagnostics` for the same report as JSON. `gardelc doc` writes it on the package's front page, and each routine's page shows its `foreign` line and which clauses are `trusted`.
 
 ---
+
+### Calling Gardel from C
+
+The other direction: a verified routine called by a program in C, Python, Rust, Go or C#. Mark a routine of a `functions` module with `export "C" "<symbol>"`, after its signature and before `require`:
+
+```gardel
+functions JSON_CHECK
+
+feature {ANY}
+
+  valid(b: BYTES): BOOL
+    export "C" "json_check_valid"
+    do
+      match JSON.parse(b)
+        case Ok(_) then True
+        case Error(_) then False
+      end
+    end
+
+  canonical(b: BYTES): BYTES
+    export "C" "json_check_canonical"
+    require
+      small: b.length <= 4194304
+    do
+      match JSON.parse(b)
+        case Ok(j) then j.to_bytes
+        case Error(_) then BYTES.empty
+      end
+    end
+
+end
+```
+
+When the root of a build has exports and no program, the build makes three files after the proofs, where `<name>` is the package's name with `-` as `_` (or the file's stem):
+- `build/<name>.dll` on Windows, `build/lib<name>.so` elsewhere: the shared library, for any language that loads one (Python's `ctypes`, C#'s `DllImport`, a C program, MSVC). It is one file: it needs no MinGW DLL, and it makes visible only the exports and two helpers.
+- `build/lib<name>.a`: the static library, for C, Rust and Go programs built with `gcc` or `clang` that link it in.
+- `build/<name>.h`: the declarations, each with its contract as a comment.
+
+A client of the package that is itself Gardel sees ordinary routines: the marks are ignored there.
+
+**What crosses.** Parameters and results are `NAT`, `U64`, `I64`, `F64`, `BOOL`, `CHAR`, `BYTES` or `STRING`. Encode anything else as `BYTES`, as JSON for instance. A routine with `IO` in its type cannot be exported: a library call has no event loop.
+
+**The C signature.** Every function returns an `int32_t` status and writes its result through a last pointer, `out`, only on status 0:
+
+```c
+int32_t json_check_valid(const uint8_t *b, size_t b_len, uint8_t *out);
+int32_t json_check_canonical(const uint8_t *b, size_t b_len, json_check_bytes *out);
+```
+
+| Status | Meaning |
+| :--- | :--- |
+| `0` | The result is written |
+| `1` | A `require` clause is false, so the routine did not run. `json_check_failure()` names the clause: `"JSON_CHECK.canonical.small"` |
+| `2` | An argument is out of its type's range: a `STRING` that is not UTF-8, a `BOOL` other than 0 or 1, a `CHAR` that is not a Unicode scalar value, a NULL pointer with a length, or `out` NULL |
+
+**`require` is checked at the door.** A Gardel caller is proven to meet the preconditions, but a C caller is not, so each clause is checked when the call comes in, in order. A clause that cannot be compiled into a check (one with a quantifier, a ghost or arithmetic) is `E0511`. Write a simpler one, or mark it `trusted label: expr`: then it is the caller's duty, the header says so, and `gardelc --trust-report` lists it. The `ensure` clauses need no check, since the verifier proved them.
+
+**Memory.** A `BYTES` or `STRING` argument is copied on entry, so the caller's buffer is its own again when the call returns. A `BYTES` or `STRING` result is a `<name>_bytes` (`{ uint8_t *data; size_t len; }`) in new memory. Free it with `<name>_free(data)`, never with your own `free`: on Windows your C runtime may not be the library's.
+
+```c
+json_check_bytes out;
+if (json_check_canonical(text, len, &out) == 0) {
+    fwrite(out.data, 1, out.len, stdout);
+    json_check_free(out.data);
+}
+```
+
+From Python:
+
+```python
+import ctypes
+
+class Bytes(ctypes.Structure):
+    _fields_ = [("data", ctypes.POINTER(ctypes.c_uint8)), ("len", ctypes.c_size_t)]
+
+lib = ctypes.CDLL("build/libjson_check.so")
+lib.json_check_canonical.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Bytes)]
+lib.json_check_canonical.restype = ctypes.c_int32
+out = Bytes()
+if lib.json_check_canonical(b'{"b": 1, "a": 2}', 16, ctypes.byref(out)) == 0:
+    print(ctypes.string_at(out.data, out.len))     # b'{"a":2,"b":1}'
+    lib.json_check_free(out.data)
+```
+
+**Threads.** Any function may be called from any thread, at the same time: Gardel values are immutable, and the runtime's memory is per thread. A thread's first call gives it that state, a few KiB, which is not freed when the thread ends.
+
+**Not covered.** Running out of memory ends the process, as it ends a Gardel program. The depth of recursion and the time a call takes are not bounded. Use MinGW's static library from `gcc` or `clang` only: from MSVC, use the DLL.
+
+`examples/json_check` is this library, with a C caller that checks each status from 8 threads and a Python one.
 
 ## 14. Reactive Programs
 

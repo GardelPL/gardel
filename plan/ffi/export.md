@@ -63,8 +63,11 @@ Each step ends with the fast suites green, `--stdlib --strict` 0/0, `cargo clipp
   - `tests/export_c.rs` gains a third test: a package with 4 exports builds both libraries and the header; a second build has nothing to do; a C caller of the static library gets each status, the label, and results that do not share its buffers; the trust report lists the exports. Step 3 adds the shared library from C and Python, threads, and `examples/json_check`. Linux waits for Step 4.
 
 ### Step 3: `examples/json_check` and the tests
-- [ ] `examples/json_check`: `JSON_CHECK.valid(b: BYTES): BOOL` and `JSON_CHECK.canonical(b: BYTES): BYTES` (requires `b.length <= 4194304`, `JSON.parse`'s limit, to show a `require` crossing), with `README.md`.
-- [ ] `tests/export_c.rs` (X10). The guide: a section "Calling Gardel from C" after "Calling C: Foreign Routines". CHANGELOG.
+- [x] `examples/json_check`: `JSON_CHECK.valid(b: BYTES): BOOL` and `JSON_CHECK.canonical(b: BYTES): BYTES` (requires `b.length <= 4194304`, `JSON.parse`'s limit, to show a `require` crossing), with `README.md`.
+  - `canonical` gives empty bytes for an input that is not JSON, which no JSON text is. It verifies under `--strict`. Beside it, `caller.c` (standard input to canonical JSON, or `--self-test`: each status, the label, and 8 threads of 2000 calls each, each checked) and `caller.py` (`ctypes`, each status).
+- [x] `tests/export_c.rs` (X10). The guide: a section "Calling Gardel from C" after "Calling C: Foreign Routines". CHANGELOG.
+  - A fourth test, `json_check_is_called_from_c_and_python`: `json_check` built under `--strict`; `caller.c` built with `-Wall -Werror` against the shared library, then the static one, each passing `--self-test`; the shared one writes a document canonically and exits 1 on one that is not JSON; `caller.py` passes. The diagnostics of X10 were Step 1's test, and the static library's statuses (a `STRING` not UTF-8 among them) Step 2's. Two libraries in one program (§4) is not tested.
+  - The guide section closes §13, before §14 "Reactive Programs", with the C and Python calls; the Linux ASan run wraps `gcc`, so the callers are instrumented with the library.
 
 ### Step 4: Windows full suite, then Linux and ASan
 - [ ] The full suite on Windows.

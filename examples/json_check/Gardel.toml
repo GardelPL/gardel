@@ -1,0 +1,6 @@
+[project]
+name = "json-check"
+version = "0.1.0"
+
+[dependencies]
+gjson = { path = "../../gjson" }
