@@ -27823,6 +27823,28 @@ int main(void) {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// A loop's parameter passed on unchanged keeps its reference: one `dup`, on a first
+    /// iteration that borrows it, and no count touched after that. Swapped, aliased and
+    /// given-away parameters beside it are still released once.
+    #[test]
+    fn test_d_a_loop_keeps_its_unchanged_parameters() {
+        let c = c3_verify_and_emit(include_str!("../tests/c_backend/kept_params.gdl"), "kept_params.gdl");
+        let body = c
+            .split("static uint64_t KEPT_PARAMS__kept(uint64_t n, struct LIST_U64* xs, uint64_t acc) {")
+            .nth(1)
+            .and_then(|s| s.split("return _res;").next())
+            .expect("the C of `kept`");
+        assert!(body.contains("if (!_owned) {\nxs = dup_LIST_U64(xs);\n}"), "{body}");
+        assert_eq!(body.matches("dup_LIST_U64(").count(), 1, "{body}");
+        assert_eq!(body.matches("drop_LIST_U64(").count(), 1, "{body}");
+        if let Some(runs) = c3_native_runs(&c, "kept_params", &[b""]) {
+            assert_eq!(runs[0], (0, "18 1 1 33 1324 34 11".to_string()));
+        }
+        if let Some(live) = c3_live_after(&c, "kept_params_live", "KEPT_PARAMS__results_length()") {
+            assert_eq!(live, (0, 0), "live blocks after one call and after 51");
+        }
+    }
+
     #[test]
     fn test_d_self_tail_calls_are_loops() {
         // Spec §10: no stack frame per iteration, even when a local must be released after
