@@ -1,0 +1,7 @@
+[project]
+name = "gport-tests"
+version = "0.1.0"
+
+[dependencies]
+gport = { path = ".." }
+gjson = { path = "../../gjson" }

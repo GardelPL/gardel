@@ -1286,6 +1286,9 @@ static void gardel_host_run(uint64_t tag, GardelString program, const GardelStri
         a->ev.tag = tag;
         a->ev.err = err;
         a->ev.ok = false;
+        /* Answered here, with no helper thread: a failed start may be the program's only
+           command, and its event must still be taken. */
+        gardel_loop_answered = true;
         gardel_answer_post(a);
         return;
     }

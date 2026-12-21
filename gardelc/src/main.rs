@@ -16,6 +16,7 @@ use proof_cache::ProofCache;
 mod boogie_params;
 mod boogie_reserved;
 mod c11_typed;
+mod c_export;
 mod host_files;
 mod host_native;
 mod compat;
@@ -464,6 +465,12 @@ pub struct RoutineDecl {
     pub foreign: Option<ForeignDecl>,
     /// Labels of `ensure` clauses marked `trusted` (§11.7).
     pub trusted: Vec<String>,
+    /// `export "C" "<symbol>"` (§11.7, Export; G.9): the routine is a C entry point of a
+    /// library. `has_do` is unused.
+    pub export: Option<ForeignDecl>,
+    /// Labels of `require` clauses marked `trusted` on an exported routine: the caller's
+    /// duty, not checked at entry (G.9, X7).
+    pub trusted_requires: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2192,15 +2199,32 @@ impl Parser {
         params: Vec<(String, String)>,
         ret_type: String,
     ) -> Result<RoutineDecl, ParseError> {
+        let export = if self.is_kw("export") && matches!(self.tokens.get(self.pos + 1), Some(Token::Str(_))) {
+            let line = self.lines.get(self.pos).copied().unwrap_or(1);
+            self.next();
+            let abi = self.expect_str_lit()?;
+            let symbol = self.expect_str_lit()?;
+            Some(ForeignDecl { abi, symbol, span: line, has_do: false })
+        } else {
+            None
+        };
         let mut requires = Vec::new();
+        let mut trusted_requires = Vec::new();
         if self.is_kw("require") {
             self.next();
-            while self.is_tagged_pred_start() {
+            while self.is_tagged_pred_start() || self.is_trusted_pred_start() {
+                let is_trusted = self.is_trusted_pred_start();
+                if is_trusted {
+                    self.next();
+                }
                 let tag = self.expect_lower_ident()?;
                 self.expect(Token::Colon)?;
                 let start = self.pos;
                 let expr = self.parse_ghost_expr()?;
                 self.site(start, SiteKind::Require);
+                if is_trusted {
+                    trusted_requires.push(tag.clone());
+                }
                 requires.push((tag, expr));
             }
         }
@@ -2283,6 +2307,8 @@ impl Parser {
             ensures,
             foreign,
             trusted,
+            export,
+            trusted_requires,
         })
     }
 
@@ -4911,6 +4937,8 @@ fn convert_expr_lambdas(
                     ensures: Vec::new(),
                     foreign: None,
                     trusted: Vec::new(),
+                    export: None,
+                    trusted_requires: Vec::new(),
                 };
                 combinators.push(TopLevelCombinator {
                     env_struct: None,
@@ -4954,6 +4982,8 @@ fn convert_expr_lambdas(
                     ensures: Vec::new(),
                     foreign: None,
                     trusted: Vec::new(),
+                    export: None,
+                    trusted_requires: Vec::new(),
                 };
 
                 combinators.push(TopLevelCombinator {
@@ -18374,6 +18404,7 @@ const VERIFIER_SOURCES: &[(&str, &str)] = &[
     ("boogie_params.rs", include_str!("boogie_params.rs")),
     ("boogie_reserved.rs", include_str!("boogie_reserved.rs")),
     ("c11_typed.rs", include_str!("c11_typed.rs")),
+    ("c_export.rs", include_str!("c_export.rs")),
     ("check_log_cmd.rs", include_str!("check_log_cmd.rs")),
     ("compat.rs", include_str!("compat.rs")),
     ("doc_cmd.rs", include_str!("doc_cmd.rs")),
@@ -21689,10 +21720,11 @@ struct gardel_thread {
     size_t chunk_left;
 };
 
-#if defined(_WIN32) && defined(__x86_64__)
+#if defined(_WIN32) && defined(__x86_64__) && !defined(GARDEL_LIBRARY)
 /* gcc on Windows makes every _Thread_local access a function call, and that alone was 30%
    of seq_bench on one thread. A TLS slot is a word at a fixed offset in the thread's TEB,
-   which is what TlsGetValue reads too, and it holds only the first 64 indices. */
+   which is what TlsGetValue reads too, and it holds only the first 64 indices. A library
+   (G.9) does not take one: its host may have used them all. */
 __declspec(dllimport) unsigned long __stdcall TlsAlloc(void);
 __declspec(dllimport) int __stdcall TlsSetValue(unsigned long, void*);
 
@@ -22570,6 +22602,8 @@ pub fn contract_only_module(m: &ModuleDecl) -> ModuleDecl {
                 ensures,
                 foreign: r.foreign.clone(),
                 trusted: r.trusted.clone(),
+                export: r.export.clone(),
+                trusted_requires: r.trusted_requires.clone(),
             },
         ))
     };
@@ -24970,6 +25004,66 @@ fn compiler_main() {
     } else {
         false
     };
+
+    // A root with exports and no program is a C library (§11.7, Export; G.9): both kinds and
+    // a header. The exports of a dependency are ordinary routines of its client.
+    let exports: Vec<(&ModuleDecl, &RoutineDecl)> = if module.kind.is_entry_point() || stdlib_only {
+        Vec::new()
+    } else {
+        all_modules
+            .iter()
+            .filter(|m| !packages.contains_key(&m.name))
+            .flat_map(|m| {
+                m.feature_routines
+                    .iter()
+                    .filter(|(_, r)| r.export.is_some())
+                    .map(move |(_, r)| (*m, r))
+            })
+            .collect()
+    };
+    let mut library: Option<(c_export::LibraryPaths, bool)> = None;
+    if let Some(&(root, _)) = exports.first() {
+        let raw = package_list.last().map_or_else(
+            || {
+                std::path::Path::new(&first_path)
+                    .file_stem()
+                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+            },
+            |(m, _)| m.project.name.clone(),
+        );
+        let name = c_export::library_name(&raw);
+        let lp = c_export::paths(&name);
+        let others: Vec<&ModuleDecl> = all_modules.iter().filter(|o| o.name != root.name).copied().collect();
+        let (code, protos, errs) =
+            c11_typed::emit_c11_library(root, &others, &native_inputs.services, &exports, &name);
+        for (path, text) in [(&lp.c, code), (&lp.header, c_export::header(&name, &exports, &protos))] {
+            if let Err(e) = write_if_changed(path, &text) {
+                eprintln!("[ERROR] Failed to write '{path}': {e}");
+                std::process::exit(1);
+            }
+        }
+        if c_export::is_current(&lp, &native_inputs) {
+            library = Some((lp, true));
+        } else {
+            match c_export::build(&lp, &native_inputs) {
+                Ok(None) => library = Some((lp, false)),
+                Ok(Some(out)) => {
+                    build_diags.push(c_compile_failure(&root.name, &lp.c, &out, &errs, &native_inputs));
+                }
+                Err(e) => build_diags.push(
+                    Diagnostic::basic(
+                        "warning",
+                        "W0401: c_compiler_missing",
+                        "gcc".to_string(),
+                        "c_compiler_missing".to_string(),
+                        format!("W0401: c_compiler_missing: `gcc` or `ar` could not be started ({e}), so `{}` was not compiled and there is no library. The proofs stand", lp.c),
+                    )
+                    .with_module(&resolve::readable(&root.name))
+                    .with_ai_context(Span::unknown(&lp.c), Vec::new(), BTreeMap::new(), Vec::new()),
+                ),
+            }
+        }
+    }
     let build_failed = build_diags.iter().any(|d| d.level == "error");
 
     if project_mode {
@@ -24990,6 +25084,10 @@ fn compiler_main() {
         say(&format!("      Native executable up to date            -> {primary_exe}"));
     } else if gcc_compiled {
         say(&format!("      Compiled native executable              -> {primary_exe}"));
+    }
+    if let Some((lp, current)) = &library {
+        let what = if *current { "C libraries up to date                  " } else { "Built C libraries                       " };
+        say(&format!("      {what}-> {}, {}, {}", lp.shared, lp.archive, lp.header));
     }
 
     if json_mode {
@@ -27723,6 +27821,28 @@ int main(void) {
         assert_eq!(code, 2);
         assert!(err.contains("argument 2 is not valid UTF-8"), "{err}");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A loop's parameter passed on unchanged keeps its reference: one `dup`, on a first
+    /// iteration that borrows it, and no count touched after that. Swapped, aliased and
+    /// given-away parameters beside it are still released once.
+    #[test]
+    fn test_d_a_loop_keeps_its_unchanged_parameters() {
+        let c = c3_verify_and_emit(include_str!("../tests/c_backend/kept_params.gdl"), "kept_params.gdl");
+        let body = c
+            .split("static uint64_t KEPT_PARAMS__kept(uint64_t n, struct LIST_U64* xs, uint64_t acc) {")
+            .nth(1)
+            .and_then(|s| s.split("return _res;").next())
+            .expect("the C of `kept`");
+        assert!(body.contains("if (!_owned) {\nxs = dup_LIST_U64(xs);\n}"), "{body}");
+        assert_eq!(body.matches("dup_LIST_U64(").count(), 1, "{body}");
+        assert_eq!(body.matches("drop_LIST_U64(").count(), 1, "{body}");
+        if let Some(runs) = c3_native_runs(&c, "kept_params", &[b""]) {
+            assert_eq!(runs[0], (0, "18 1 1 33 1324 34 11".to_string()));
+        }
+        if let Some(live) = c3_live_after(&c, "kept_params_live", "KEPT_PARAMS__results_length()") {
+            assert_eq!(live, (0, 0), "live blocks after one call and after 51");
+        }
     }
 
     #[test]

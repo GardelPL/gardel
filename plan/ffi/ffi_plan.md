@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0–G.5 and G.7 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md). Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
+Status: G.0–G.9 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md); G.8 (worker processes: `gport`, `examples/port_echo`) complete on both platforms, ASan clean (2026-12-15), detailed in [`ports.md`](ports.md); G.9 (export to C: shared and static libraries with a header, `examples/json_check` called from C and Python) complete on both platforms, ASan clean (2026-12-21), detailed in [`export.md`](export.md). Phase G is complete. Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -57,18 +57,24 @@ These follow from §1.1 and shape the decisions in Part 2.
 
 ### 1.5 The isolated path: worker processes as reactive commands
 
-A `reactive program` already talks to the world by messages: it returns `COMMAND`s and receives `EVENT`s (spec §11.6). `CONN_ID` is an opaque handle, `Send`/`Received`/`Closed` move `BYTES`, and failures arrive as data. A worker process is one more kind of connection:
+A `reactive program` already talks to the world by messages: it returns `COMMAND`s and receives `EVENT`s (spec §11.6). `CONN_ID` is an opaque handle, `Send`/`Received`/`Closed` move `BYTES`, and failures arrive as data. A worker process is one more such conversation, and F.11a already gives it its commands:
 
 ```eiffel
 -- COMMAND
-| Spawn(tag: NAT, program: STRING, args: SEQ[STRING])   -- answered by Spawned / SpawnFailed
+| RunProcess(tag: NAT, program: STRING, args: LIST[STRING], dir: STRING)
+                                         -- answered by ProcessStarted / ProcessFailed
+| WriteProcess(proc: PROC_ID, data: BYTES)   -- to its standard input
+| CloseInput(proc: PROC_ID)
+| StopProcess(proc: PROC_ID)                 -- kills it and what it started
 -- EVENT
-| Spawned(tag: NAT, conn: CONN_ID)                      -- then Send / Received / Close as for TCP
-| SpawnFailed(tag: NAT, err: IO_ERROR)
-| Exited(conn: CONN_ID, code: I64)
+| ProcessStarted(tag: NAT, proc: PROC_ID)
+| ProcessFailed(tag: NAT, err: IO_ERROR)
+| ProcessOutput(proc: PROC_ID, data: BYTES)  -- its standard output, in chunks
+| ProcessErrorOutput(proc: PROC_ID, data: BYTES)
+| ProcessExited(proc: PROC_ID, code: I64)    -- last
 ```
 
-The worker's stdin and stdout carry the bytes, encoded with `gjson` or another format. The worker can be written in any language. A crash arrives as `Closed` and `Exited`. This needs no new syntax, no verifier rules and no trusted contracts: the bytes are untrusted input that goes through the Invariant Gateway. Isolation is a real process, not an annotation. Planned as G.8.
+The worker's stdin and stdout carry the bytes, as JSON lines (`gport`, G.8). The worker can be written in any language. A crash arrives as `ProcessExited`. This needs no new syntax, no verifier rules and no trusted contracts: the bytes are untrusted input that goes through the Invariant Gateway. Isolation is a real process, not an annotation. The first design gave these commands other names (`Spawn`, `Spawned`, `SpawnFailed`, `Exited`, over `CONN_ID`); G.8 uses F.11a's instead ([`ports.md`](ports.md), P1).
 
 ### 1.6 Native commands: foreign effects for reactive programs
 
@@ -242,8 +248,8 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: spec, guide, and both plans agree.
 
 #### G.1 Parser and checker
-- [ ] Parse `foreign "C" "<symbol>"` as a routine body. `<symbol>` must be a C identifier.
-- [ ] Diagnostics, each with a negative test:
+- [x] Parse `foreign "C" "<symbol>"` as a routine body. `<symbol>` must be a C identifier.
+- [x] Diagnostics, each with a negative test:
   - a type that does not cross (G-D4);
   - a `foreign` routine with `do`, or in a `reactive program`;
   - the same symbol declared twice with different signatures;
@@ -251,9 +257,9 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: the `HASH` module type-checks.
 
 #### G.2 Verifier
-- [ ] Pure foreign: a Boogie function with no body, its `ensure` clauses assumed after each call, never as a global axiom (a contract no value meets would make every module that sees it prove anything). Reuse the E.2 contract-only path (`linked_contract_interface`).
-- [ ] Effectful foreign: a procedure that returns a fresh value with the `ensure` clauses as postconditions.
-- [ ] Tests:
+- [x] Pure foreign: a Boogie function with no body, its `ensure` clauses assumed after each call, never as a global axiom (a contract no value meets would make every module that sees it prove anything). Reuse the E.2 contract-only path (`linked_contract_interface`).
+- [x] Effectful foreign: a procedure that returns a fresh value with the `ensure` clauses as postconditions.
+- [x] Tests:
   - a client proves `sha256(x).length = 32` from the contract;
   - a client cannot prove anything beyond the contract (e.g. `sha256(x) /= x`): rejected, naming the missing fact;
   - two calls of an effectful foreign routine with the same argument cannot be proved equal;
@@ -261,11 +267,11 @@ Each step ends with `cargo test` green and `--stdlib --strict` 0/0, as in earlie
 - Acceptance: tests pass. No change to existing verification results.
 
 #### G.3 C backend, with C shims
-- [ ] `gardelc/runtime/gardel_ffi.h`: `gardel_ffi_bytes_new`, the status codes, the abort entry.
-- [ ] Emit an `extern` prototype for each foreign symbol, and lower calls through `runtime_call` (`c11_typed.rs`), marshalling per G-D4.
-- [ ] Compile each checkable `ensure` into a check after the call (G-D5).
-- [ ] Add `c = [...]` files and `link = [...]` libraries to the `gcc` command (today a fixed argument list in `main.rs`, the `Command::new("gcc")` call).
-- [ ] Tests with C shims only, so CI needs `gcc` alone:
+- [x] `gardelc/runtime/gardel_ffi.h`: `gardel_ffi_bytes_new`, the status codes, the abort entry.
+- [x] Emit an `extern` prototype for each foreign symbol, and lower calls through `runtime_call` (`c11_typed.rs`), marshalling per G-D4.
+- [x] Compile each checkable `ensure` into a check after the call (G-D5).
+- [x] Add `c = [...]` files and `link = [...]` libraries to the `gcc` command (today a fixed argument list in `main.rs`, the `Command::new("gcc")` call).
+- [x] Tests with C shims only, so CI needs `gcc` alone:
   - FNV-1a over `BYTES` gives the known values;
   - a shim that returns 31 bytes from `sha256` stops with the clause name and exit code 70;
   - a `RESULT` shim returns both `Ok` and `Error`;
@@ -316,13 +322,15 @@ Core machinery and C echo service detailed in [`native_commands_plan.md`](native
 - Acceptance: the report for `examples/sqlite_notes` lists exactly the `SQLITE` symbols. A test adds a `trusted` clause and sees it in the report. *Met with `gmath` in place of `sqlite_notes`, which G.6 brings (`ffi_core_plan.md`, G.7).*
 
 #### G.8 Worker processes through reactive commands (§1.5)
-- [ ] `Spawn`, `Spawned`, `SpawnFailed`, `Exited` in `COMMAND`/`EVENT`. The child's stdin and stdout carry the bytes. `Send`, `Received` and `Close` are reused.
-- [ ] `examples/port_echo`: a reactive program that drives a Python worker.
-- Write `plan/ffi/ports.md` before starting.
+Detailed in [`ports.md`](ports.md) (decisions approved 2026-12-14):
+- [x] No new commands: a worker is a `RunProcess` child (F.11a), whose standard input and output carry the bytes (P1).
+- [x] `gport`: JSON lines (P2), `LINES` proven (P3), `PORT` with ids answered at most once (P4–P6, P8).
+- [x] `examples/port_echo`: a reactive program that drives a Python worker (P7), live, recorded and replayed with no Python (P9).
 
 #### G.9 Export to C (§1.7)
-- [ ] `export "C"` on routines of a `functions` module with crossable types. Output: a static library and a header. The caller is unverified, so the routine's `require` clauses are checked at run time at the entry.
-- Write `plan/ffi/export.md` before starting.
+Detailed in [`export.md`](export.md) (decisions approved 2026-12-18):
+- [x] `export "C"` on routines of a `functions` module with crossable types. Output: a shared and a static library and a header. The caller is unverified, so the routine's `require` clauses are checked at run time at the entry; one that cannot be checked is refused (E0511) unless marked `trusted`, and the trust report lists it.
+- [x] `examples/json_check`: `gjson`'s validator and canonical writer, called from C (8 threads) and from Python (`ctypes`).
 
 ### 2.3 Order
 

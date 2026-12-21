@@ -1,0 +1,115 @@
+program KEPT_PARAMS
+
+-- Loops that pass counted parameters on unchanged, for the C backend's tests: such a
+-- parameter keeps its reference, and the caller's values are as they were.
+
+feature {ANY}
+
+  -- `xs` is kept on every step, `acc` changes.
+  kept(n: U64, xs: LIST[U64], acc: U64): U64
+    variant
+      n
+    do
+      if n = 0 then acc +% xs.length else kept(n - 1, xs, acc +% xs.length) end
+    end
+
+  -- `s` is kept on one branch and changes on the other.
+  sometimes(n: U64, s: STRING, t: STRING): U64
+    variant
+      n
+    do
+      if n = 0 then
+        s.code_point_count
+      else if n % 2 = 0 then
+        sometimes(n - 1, s, t)
+      else
+        sometimes(n - 1, t, s)
+      end end
+    end
+
+  -- Two parameters change places: neither is kept.
+  swapped(n: U64, a: LIST[U64], b: LIST[U64]): U64
+    variant
+      n
+    do
+      if n = 0 then a.length else swapped(n - 1, b, a) end
+    end
+
+  -- `b` becomes another reference to `a`, which is kept.
+  aliased(n: U64, a: LIST[U64], b: LIST[U64]): U64
+    variant
+      n
+    do
+      if n = 0 then a.length *% 10 +% b.length else aliased(n - 1, a, a) end
+    end
+
+  -- `out` is changed in place while `from` is kept, though the caller still holds both.
+  filled(i: NAT, from: ARRAY[U64], out: ARRAY[U64]): ARRAY[U64]
+    require
+      same: from.length = out.length
+    variant
+      from.length - i
+    do
+      if i >= from.length then
+        out
+      else
+        filled(i + 1, from, out.set(i, from.at(i) +% 1))
+      end
+    end
+
+  -- The array given to both parameters: the one that changes is copied, the other is not.
+  doubled(xs: ARRAY[U64]): U64
+    do
+      let ys = filled(0, xs, xs)
+      if xs.length = 3 and ys.length = 3 then
+        xs.at(0) *% 1000 +% xs.at(2) *% 100 +% ys.at(0) *% 10 +% ys.at(2)
+      else
+        0
+      end
+    end
+
+  -- A match on a value made in the step: the kept parameter outlives it.
+  scrutinee(n: U64, xs: LIST[U64], last: LIST[U64]): U64
+    variant
+      n
+    do
+      if n = 0 then
+        xs.length *% 10 +% last.length
+      else
+        match if n % 2 = 0 then Some(xs.prepend(n)) else None end
+          case Some(ys) then scrutinee(n - 1, xs, ys)
+          case None then scrutinee(n - 1, xs, last)
+        end
+      end
+    end
+
+  kept_results: STRING
+    do
+      let xs = LIST.empty.prepend(3).prepend(2).prepend(1)
+      let one = LIST.empty.prepend(9)
+      let a = ARRAY.from_list(xs)
+      let s = "ab".concat("cd")
+      let r1 = NUMBER_TEXT.nat_to_text(kept(5, xs, 0)).concat(" ")
+      let r2 = NUMBER_TEXT.nat_to_text(sometimes(5, s, "x")).concat(" ")
+      let r3 = NUMBER_TEXT.nat_to_text(swapped(5, xs, one)).concat(" ")
+      let r4 = NUMBER_TEXT.nat_to_text(aliased(5, xs, one)).concat(" ")
+      let r5 = NUMBER_TEXT.nat_to_text(doubled(a)).concat(" ")
+      let r6 = NUMBER_TEXT.nat_to_text(scrutinee(5, xs, one)).concat(" ")
+      let r7 = NUMBER_TEXT.nat_to_text(xs.length +% one.length +% a.length +% s.code_point_count)
+      r1.concat(r2).concat(r3).concat(r4).concat(r5).concat(r6).concat(r7)
+    end
+
+  results_length: NAT
+    do
+      kept_results.code_point_count
+    end
+
+  main(args: SEQ[STRING]): IO[EXIT_CODE]
+    do
+      with IO
+        IO.print_line(kept_results)
+        IO.exit(if results_length = 20 then 0 else 1 end)
+      end
+    end
+
+end

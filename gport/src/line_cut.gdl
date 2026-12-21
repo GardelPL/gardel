@@ -1,0 +1,30 @@
+-- Bytes cut at their line breaks: the lines, newest first, and what follows the last break.
+module LINE_CUT
+
+representation {NONE}
+  cut: LIST[BYTES]
+  tail: BYTES
+
+create {ANY}
+
+  make(newest_first: LIST[BYTES], rest: BYTES): LINE_CUT
+    do
+      { cut = newest_first, tail = rest }
+    ensure
+      lines_set: Result.lines = newest_first
+      rest_set: Result.rest.model = rest.model
+    end
+
+feature {ANY}
+
+  lines: LIST[BYTES]
+    do
+      Current.cut
+    end
+
+  rest: BYTES
+    do
+      Current.tail
+    end
+
+end

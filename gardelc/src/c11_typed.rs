@@ -2042,6 +2042,136 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
         Ok(())
     }
 
+    /// The C entry point of an exported routine (§11.7, Export; G.9): X5's signature, the
+    /// ranges checked (status 2), `BYTES` and `STRING` copied in, the `require` clauses that
+    /// are not `trusted` checked in order (status 1), the routine called, and its result
+    /// written through `out` (a `BYTES` or `STRING` one copied into `malloc`'s memory).
+    /// Returns the prototype, for the header, and the definition.
+    fn emit_export_fn(&mut self, md: &ModuleDecl, rd: &RoutineDecl, symbol: &str, lib: &str) -> Result<(String, String), String> {
+        let cname = self.request_fn(&md.name, &[], &rd.name, &[]);
+        let mut cx = Ctx {
+            owner: md.name.clone(),
+            self_ty: None,
+            tmap: HashMap::new(),
+            locals: Vec::new(),
+            used: HashSet::new(),
+            tail: false,
+            tail_site: false,
+            tail_drops: Vec::new(),
+            moves: Vec::new(),
+            moved: Vec::new(),
+            sink_params: Vec::new(),
+            fn_cname: symbol.to_string(),
+            params: Vec::new(),
+            gives: Vec::new(),
+            param_moves: Vec::new(),
+            owns_current: false,
+            steals: Vec::new(),
+        };
+        for reserved in ["out", "_res"] {
+            cx.used.insert(reserved.into());
+        }
+        let mut abi: Vec<String> = Vec::new();
+        let mut checks = String::new();
+        let mut copies = String::new();
+        let mut drops = String::new();
+        let mut args: Vec<String> = Vec::new();
+        for (p, t) in &rd.params {
+            let ty = cnorm(t);
+            let an = cx.fresh(p);
+            let local = |cx: &mut Ctx, cn: &str| {
+                cx.locals.push(Local { name: p.clone(), cname: cn.to_string(), ty: ty.clone(), soft: false });
+            };
+            match ty.as_str() {
+                "NAT" | "U64" | "I64" | "F64" => {
+                    let ct = match ty.as_str() {
+                        "I64" => "int64_t",
+                        "F64" => "double",
+                        _ => "uint64_t",
+                    };
+                    abi.push(format!("{ct} {an}"));
+                    local(&mut cx, &an);
+                    args.push(an);
+                }
+                "CHAR" => {
+                    abi.push(format!("uint32_t {an}"));
+                    checks.push_str(&format!(
+                        "    if ({an} > 0x10FFFFu || ({an} >= 0xD800u && {an} <= 0xDFFFu)) return 2;\n"
+                    ));
+                    local(&mut cx, &an);
+                    args.push(an);
+                }
+                "BOOL" => {
+                    abi.push(format!("uint8_t {an}"));
+                    checks.push_str(&format!("    if ({an} > 1) return 2;\n"));
+                    let v = cx.bind(p, &ty);
+                    copies.push_str(&format!("    bool {v} = {an} != 0;\n"));
+                    args.push(v);
+                }
+                "BYTES" | "STRING" => {
+                    let len = cx.fresh(&format!("{p}_len"));
+                    abi.push(format!("const uint8_t *{an}"));
+                    abi.push(format!("size_t {len}"));
+                    checks.push_str(&format!("    if (!gardel_export_ok({an}, {len})) return 2;\n"));
+                    let v = cx.bind(p, &ty);
+                    if ty == "STRING" {
+                        let chars = cx.fresh(&format!("{p}_chars"));
+                        checks.push_str(&format!(
+                            "    uint64_t {chars} = 0;\n    if (!gardel_export_utf8({an}, {len}, &{chars})) return 2;\n"
+                        ));
+                        copies.push_str(&format!("    GardelString {v} = gardel_export_string_in({an}, {len}, {chars});\n"));
+                        drops.push_str(&format!("    gardel_string_drop({v});\n"));
+                    } else {
+                        copies.push_str(&format!("    GardelBytes {v} = gardel_export_bytes_in({an}, {len});\n"));
+                        drops.push_str(&format!("    gardel_bytes_drop({v});\n"));
+                    }
+                    args.push(v);
+                }
+                _ => return Err(format!("a parameter of type `{ty}` does not cross to C")),
+            }
+        }
+        let ret = cnorm(&rd.ret_type);
+        let rct = self.ctype(&ret)?;
+        let bytes_ty = format!("{lib}_bytes");
+        let (out_ty, store) = match ret.as_str() {
+            "NAT" | "U64" => ("uint64_t", "    *out = _res;\n".to_string()),
+            "I64" => ("int64_t", "    *out = _res;\n".to_string()),
+            "F64" => ("double", "    *out = _res;\n".to_string()),
+            "CHAR" => ("uint32_t", "    *out = _res;\n".to_string()),
+            "BOOL" => ("uint8_t", "    *out = _res ? 1 : 0;\n".to_string()),
+            "BYTES" => (
+                bytes_ty.as_str(),
+                "    gardel_export_out(_res.data, _res.len, out);\n    gardel_bytes_drop(_res);\n".to_string(),
+            ),
+            "STRING" => (
+                bytes_ty.as_str(),
+                "    gardel_export_out(_res.data, _res.len, out);\n    gardel_string_drop(_res);\n".to_string(),
+            ),
+            _ => return Err(format!("a result of type `{ret}` does not cross to C")),
+        };
+        abi.push(format!("{out_ty} *out"));
+        let mod_disp = crate::resolve::readable(&md.name);
+        let mut requires = String::new();
+        for (label, e) in &rd.requires {
+            if rd.trusted_requires.contains(label) {
+                continue;
+            }
+            let cond = self.lower(&mut cx, e, Some("BOOL"), false)?;
+            let undo: String = drops.lines().map(|l| format!("    {l}\n")).collect();
+            requires.push_str(&format!(
+                "    if (!({})) {{\n        gardel_export_failure = \"{mod_disp}.{}.{label}\";\n{undo}        return 1;\n    }}\n",
+                cond.code, rd.name
+            ));
+        }
+        let proto = format!("int32_t {symbol}({})", abi.join(", "));
+        let body = format!(
+            "/* {mod_disp}.{} (export \"C\" \"{symbol}\") */\nGARDEL_EXPORT {proto} {{\n    if (out == NULL) return 2;\n{checks}{copies}{requires}    {rct} _res = {cname}({});\n{drops}{store}    return 0;\n}}\n\n",
+            rd.name,
+            args.join(", ")
+        );
+        Ok((proto, body))
+    }
+
     fn param_drops(&mut self, cx: &Ctx) -> Result<String, String> {
         let mut drops = String::new();
         for (cn, ty) in &cx.params {
@@ -2053,6 +2183,10 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
     /// A self call in tail position (spec §10): no stack frame. The new arguments become
     /// owned first, since they may borrow from what is released next. Then the scopes the
     /// call leaves are released, then the previous iteration's parameters.
+    ///
+    /// A counted parameter passed on as itself stays where it is: the next iteration takes
+    /// over this one's reference, so its count is not touched. On a first iteration that
+    /// borrows its parameters there is none to take over, and one is added.
     fn tail_jump(&mut self, cx: &Ctx, args: Vec<V>, ret: &str) -> Result<String, String> {
         if args.len() != cx.params.len() {
             return Err("tail call does not match the routine's parameters".into());
@@ -2060,7 +2194,17 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
         let k = self.next();
         let mut code = String::new();
         let mut assign = String::new();
+        let mut drops = String::new();
+        let mut keeps = String::new();
         for (i, (v, (cn, ty))) in args.into_iter().zip(&cx.params).enumerate() {
+            if !v.owned && v.code == *cn {
+                if self.is_rc(ty) {
+                    keeps.push_str(&format!("{cn} = {};\n", self.dup(ty, cn)?));
+                }
+                continue;
+            }
+            // A parameter a `set` took (Task H.5) is NULL, which releases nothing.
+            drops.push_str(&self.drop_stmt(ty, cn)?);
             let c = self.own(v)?;
             code.push_str(&format!("{} _t{k}_{i} = {c};\n", self.ctype(ty)?));
             assign.push_str(&format!("{cn} = _t{k}_{i};\n"));
@@ -2068,12 +2212,16 @@ static struct {inst}* {inst}__slice(struct {inst}* a, uint64_t lo, uint64_t hi) 
         for (cn, ty) in cx.tail_drops.iter().rev() {
             code.push_str(&self.drop_stmt(ty, cn)?);
         }
-        // A parameter a `set` took (Task H.5) is NULL, which releases nothing.
-        let drops = self.param_drops(cx)?;
+        let settle = match (drops.is_empty(), keeps.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => format!("if (_owned) {{\n{drops}}}\n"),
+            (true, false) => format!("if (!_owned) {{\n{keeps}}}\n"),
+            (false, false) => format!("if (_owned) {{\n{drops}}} else {{\n{keeps}}}\n"),
+        };
         let cret = self.ctype(ret)?;
         self.tail_used = true;
         Ok(format!(
-            "({{\n{code}if (_owned) {{\n{drops}}}\n{assign}_owned = true;\ngoto _tail;\n{cret} _u{k};\n_u{k};\n}})"
+            "({{\n{code}{settle}{assign}_owned = true;\ngoto _tail;\n{cret} _u{k};\n_u{k};\n}})"
         ))
     }
 
@@ -6965,6 +7113,128 @@ pub(crate) fn host_key_code(variant: &str) -> Option<&'static str> {
 /// `#error`).
 pub fn emit_c11_typed(root: &ModuleDecl, extra: &[&ModuleDecl]) -> (String, Vec<String>) {
     emit_c11_typed_with_services(root, extra, &[])
+}
+
+/// The support code of a library of exports (§11.7, Export; G.9): the visibility of its
+/// symbols, `<lib>_bytes`, `<lib>_failure`, `<lib>_free`, and what the wrappers share.
+fn export_support(lib: &str) -> String {
+    format!(
+        r#"/* Export to C (§11.7, Export; G.9). Only the exports and the two helpers are visible
+   from the shared library (GARDEL_SHARED); everything else is static. */
+#if defined(GARDEL_SHARED) && defined(_WIN32)
+#define GARDEL_EXPORT __declspec(dllexport)
+#elif defined(GARDEL_SHARED)
+#define GARDEL_EXPORT __attribute__((visibility("default")))
+#else
+#define GARDEL_EXPORT
+#endif
+typedef struct {lib}_bytes {{ uint8_t *data; size_t len; }} {lib}_bytes;
+/* The clause that broke on this thread's last status 1. */
+static _Thread_local const char *gardel_export_failure;
+GARDEL_EXPORT const char *{lib}_failure(void) {{
+    return gardel_export_failure ? gardel_export_failure : "";
+}}
+GARDEL_EXPORT void {lib}_free(uint8_t *data) {{
+    free(data);
+}}
+/* A pointer and a length from the caller: NULL only when empty, and a length a counted
+   buffer can hold. */
+static inline bool gardel_export_ok(const uint8_t *p, size_t n) {{
+    return (p != NULL || n == 0) && n <= SIZE_MAX - sizeof(gardel_buf) - 1;
+}}
+/* Well-formed UTF-8: no overlong form, no surrogate, nothing past U+10FFFF. Counts the
+   scalars. */
+static bool gardel_export_utf8(const uint8_t *p, size_t n, uint64_t *chars) {{
+    uint64_t c = 0;
+    size_t i = 0;
+    while (i < n) {{
+        uint8_t b = p[i];
+        size_t k;
+        uint32_t v, min;
+        if (b < 0x80) {{
+            i++;
+            c++;
+            continue;
+        }} else if (b >= 0xC2 && b <= 0xDF) {{
+            k = 1; v = b & 0x1Fu; min = 0x80u;
+        }} else if (b >= 0xE0 && b <= 0xEF) {{
+            k = 2; v = b & 0x0Fu; min = 0x800u;
+        }} else if (b >= 0xF0 && b <= 0xF4) {{
+            k = 3; v = b & 0x07u; min = 0x10000u;
+        }} else {{
+            return false;
+        }}
+        if (n - i - 1 < k) return false;
+        for (size_t j = 1; j <= k; j++) {{
+            uint8_t x = p[i + j];
+            if ((x & 0xC0) != 0x80) return false;
+            v = (v << 6) | (x & 0x3Fu);
+        }}
+        if (v < min || v > 0x10FFFFu || (v >= 0xD800u && v <= 0xDFFFu)) return false;
+        i += k + 1;
+        c++;
+    }}
+    *chars = c;
+    return true;
+}}
+/* The caller's octets, copied into a counted buffer: no result shares the caller's memory. */
+static inline GardelBytes gardel_export_bytes_in(const uint8_t *p, size_t n) {{
+    void *owner = NULL;
+    char *buf = gardel_buf_alloc(n + 1, &owner);
+    if (n) memcpy(buf, p, n);
+    buf[n] = '\0';
+    GardelBytes b = {{ (const uint8_t *)buf, (uint64_t)n, owner }};
+    return b;
+}}
+static inline GardelString gardel_export_string_in(const uint8_t *p, size_t n, uint64_t chars) {{
+    GardelBytes b = gardel_export_bytes_in(p, n);
+    GardelString s = {{ (const char *)b.data, b.len, chars, b.owner }};
+    return s;
+}}
+/* A result, copied into memory from malloc, which {lib}_free releases. */
+static void gardel_export_out(const void *data, uint64_t n, {lib}_bytes *out) {{
+    uint8_t *m = (uint8_t *)malloc(n ? (size_t)n : 1);
+    if (!m) gardel_out_of_memory();
+    if (n) memcpy(m, data, (size_t)n);
+    out->data = m;
+    out->len = (size_t)n;
+}}
+
+"#
+    )
+}
+
+/// C11 for a library of exports (§11.7, Export; G.9): the routines the exports reach, in one
+/// translation unit, then one wrapper per export (X5, X6, X7). Returns the C text, the
+/// prototype of each export in the order given (for the header), and the constructs that
+/// could not be lowered.
+pub(crate) fn emit_c11_library(
+    root: &ModuleDecl,
+    extra: &[&ModuleDecl],
+    services: &[(String, String)],
+    exports: &[(&ModuleDecl, &RoutineDecl)],
+    lib: &str,
+) -> (String, Vec<String>, Vec<String>) {
+    let mut b = TypedC::new(root, extra);
+    b.native_services = services.to_vec();
+    let mut entry = export_support(lib);
+    let mut protos = Vec::new();
+    for (m, r) in exports {
+        let Some(ex) = &r.export else { continue };
+        match b.emit_export_fn(m, r, &ex.symbol, lib) {
+            Ok((proto, body)) => {
+                protos.push(proto);
+                entry.push_str(&body);
+            }
+            Err(e) => {
+                protos.push(String::new());
+                b.errors.push(format!("{}.{}: {e}", m.name, r.name));
+            }
+        }
+    }
+    b.drain();
+    let code = b.assemble(&entry, "");
+    (code, protos, b.errors)
 }
 
 pub(crate) fn emit_c11_typed_with_services(

@@ -1,0 +1,32 @@
+-- What `PORTS.output` and `PORTS.exited` give: the port after them, and the answers they
+-- complete, oldest first.
+module PORT_OUTPUT
+
+representation {NONE}
+  after: PORT
+  answers: LIST[PORT_REPLY]
+
+create {ANY}
+
+  make(p: PORT, rs: LIST[PORT_REPLY]): PORT_OUTPUT
+    do
+      { after = p, answers = rs }
+    ensure
+      port_count: Result.port.count = p.count
+      port_fault: Result.port.is_broken = p.is_broken
+      port_idle: Result.port.proc.is_none = p.proc.is_none
+    end
+
+feature {ANY}
+
+  port: PORT
+    do
+      Current.after
+    end
+
+  replies: LIST[PORT_REPLY]
+    do
+      Current.answers
+    end
+
+end

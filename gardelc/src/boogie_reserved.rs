@@ -9,13 +9,14 @@
 
 use super::*;
 
-/// Boogie's keywords and built-in type names that are not keywords of Gardel.
+/// Boogie's keywords and built-in type names that are not keywords of Gardel, and `fuel`, the
+/// first parameter of the function each routine becomes: a second one was refused as a duplicate.
 const RESERVED: &[&str] = &[
     "old", "var", "procedure", "function", "axiom", "type", "const", "requires", "ensures",
     "modifies", "returns", "call", "havoc", "assert", "while", "lambda", "int", "bool", "real",
     "break", "goto", "return", "free", "where", "unique", "complete", "extends", "finite",
     "implementation", "div", "mod", "yield", "par", "async", "invariant", "assume", "uses",
-    "true", "false", "reveal", "hide", "hideable", "pure",
+    "true", "false", "reveal", "hide", "hideable", "pure", "fuel",
 ];
 
 /// The name a field takes where it is bound in the emitted Boogie, as a parameter of its

@@ -1,0 +1,29 @@
+-- The answer to the request `id`: the worker's `ok` value, or why there is none.
+module PORT_REPLY
+
+representation {NONE}
+  key: NAT
+  outcome: RESULT[PORT_ERROR, JSON]
+
+create {ANY}
+
+  make(id: NAT, res: RESULT[PORT_ERROR, JSON]): PORT_REPLY
+    do
+      { key = id, outcome = res }
+    ensure
+      id_set: Result.id = id
+    end
+
+feature {ANY}
+
+  id: NAT
+    do
+      Current.key
+    end
+
+  result: RESULT[PORT_ERROR, JSON]
+    do
+      Current.outcome
+    end
+
+end

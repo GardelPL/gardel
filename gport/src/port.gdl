@@ -1,0 +1,201 @@
+-- A worker process spoken to in JSON lines (Task G.8, P4): the worker, once started, the
+-- lines of its output, the ids of the requests that wait for an answer, at most 64, the next
+-- id to give, and why the port broke, once it has. A program keeps a `PORT` in its state;
+-- `PORTS` asks and reads through it. An id leaves the table when it is answered, so a request
+-- is answered at most once.
+module PORT
+
+representation {NONE}
+  child: OPTION[PROC_ID]
+  reader: LINES
+  ids: LIST[NAT]
+  next: NAT
+  fault: OPTION[PORT_ERROR]
+
+invariant
+  bounded: ids.length <= 64
+  next_fits: next >= 1 and next <= 1000000000
+
+create {ANY}
+
+  -- No worker yet; a line may hold up to 1 MiB.
+  make: PORT
+    do
+      { child = None, reader = LINES.make(1048576), ids = LIST.empty, next = 1, fault = None }
+    ensure
+      none: Result.count = 0
+      sound: not Result.is_broken
+      idle: Result.proc.is_none
+    end
+
+  -- No worker yet; a line from it may hold up to `limit` bytes.
+  limited(limit: NAT): PORT
+    require
+      fits: limit <= 4194304
+    do
+      { child = None, reader = LINES.make(limit), ids = LIST.empty, next = 1, fault = None }
+    ensure
+      none: Result.count = 0
+      sound: not Result.is_broken
+      idle: Result.proc.is_none
+    end
+
+create {NONE}
+
+  -- Whether `id` is in `xs`.
+  has(xs: LIST[NAT], id: NAT): BOOL
+    variant
+      xs.length
+    do
+      if xs.length = 0 then False else xs.head = id or PORT.has(xs.tail, id) end
+    end
+
+  -- `xs` with no `id`.
+  without(xs: LIST[NAT], id: NAT): LIST[NAT]
+    variant
+      xs.length
+    do
+      if xs.length = 0 then
+        LIST.empty
+      else
+        let rest = PORT.without(xs.tail, id)
+        if xs.head = id then rest else rest.prepend(xs.head) end
+      end
+    ensure
+      not_longer: Result.length <= xs.length
+      gone: not PORT.has(Result, id)
+    end
+
+feature {ANY}
+
+  -- The worker, once `started`, until it has exited.
+  proc: OPTION[PROC_ID]
+    do
+      Current.child
+    end
+
+  -- Whether `p` is this port's worker.
+  owns(p: PROC_ID): BOOL
+    do
+      match Current.child
+        case Some(q) then q.equals(p)
+        case None then False
+      end
+    end
+
+  -- The lines read so far.
+  lines: LINES
+    do
+      Current.reader
+    end
+
+  -- How many requests wait.
+  count: NAT
+    do
+      Current.ids.length
+    ensure
+      bounded: Result <= 64
+    end
+
+  -- Whether one more request may wait.
+  has_room: BOOL
+    do
+      Current.ids.length < 64
+    ensure
+      def: Result = (Current.count < 64)
+    end
+
+  -- Whether the request `id` waits for its answer.
+  is_waiting(id: NAT): BOOL
+    do
+      PORT.has(Current.ids, id)
+    end
+
+  -- The ids that wait, newest first.
+  waiting: LIST[NAT]
+    do
+      Current.ids
+    ensure
+      len: Result.length = Current.count
+    end
+
+  -- The id the next request gets.
+  next_id: NAT
+    do
+      Current.next
+    ensure
+      fits: Result >= 1 and Result <= 1000000000
+    end
+
+  -- Why the port broke, once it has.
+  failure: OPTION[PORT_ERROR]
+    do
+      Current.fault
+    end
+
+  is_broken: BOOL
+    do
+      Current.fault.is_some
+    end
+
+  -- With the worker `p`.
+  started(p: PROC_ID): PORT
+    do
+      { Current with child = Some(p) }
+    ensure
+      same_count: Result.count = Current.count
+    end
+
+  -- With no worker: it has exited.
+  ended: PORT
+    do
+      { Current with child = None }
+    ensure
+      same_count: Result.count = Current.count
+      idle: Result.proc.is_none
+    end
+
+  -- With the lines `l`.
+  reading(l: LINES): PORT
+    do
+      { Current with reader = l }
+    ensure
+      same_count: Result.count = Current.count
+      same_fault: Result.is_broken = Current.is_broken
+    end
+
+  -- With the request `next_id` waiting, and the next id after it.
+  holding: PORT
+    require
+      room: Current.has_room
+    do
+      let id = Current.next
+      { Current with ids = PORT.without(Current.ids, id).prepend(id),
+        next = if id >= 1000000000 then 1 else id + 1 end }
+    ensure
+      held: Result.is_waiting(Current.next_id)
+      not_more: Result.count <= Current.count + 1
+      same_fault: Result.is_broken = Current.is_broken
+    end
+
+  -- Without the request `id`: it is answered.
+  ending(id: NAT): PORT
+    do
+      { Current with ids = PORT.without(Current.ids, id) }
+    ensure
+      gone: not Result.is_waiting(id)
+      not_more: Result.count <= Current.count
+      same_fault: Result.is_broken = Current.is_broken
+    end
+
+  -- Broken by `err`, with no request waiting: each has been failed.
+  breaking(err: PORT_ERROR): PORT
+    do
+      { Current with ids = LIST.empty, fault = Some(err) }
+    ensure
+      none: Result.count = 0
+      broken: Result.is_broken
+      same_idle: Result.proc.is_none = Current.proc.is_none
+    end
+
+end

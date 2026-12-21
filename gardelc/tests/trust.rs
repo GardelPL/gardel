@@ -129,7 +129,7 @@ fn a_dependency_and_its_trusted_clause_are_reported() {
     assert!(json.starts_with("{\"packages\": [{\"name\": \"dev\", \"version\": \"0.2.0\", \"c\": [\"native/dev.c\"], \"link\": [\"m\"]"), "{json}");
     assert!(json.contains("{\"label\": \"small\", \"clause\": \"(Result < 100)\"}"), "{json}");
     assert!(json.contains("\"symbol\": \"dev_tick\", \"kind\": \"effectful\""), "{json}");
-    assert!(json.contains("{\"name\": \"app\", \"version\": \"1.0.0\", \"c\": [], \"link\": [], \"services\": [], \"rust\": [], \"handles\": [], \"foreign\": []}"), "{json}");
+    assert!(json.contains("{\"name\": \"app\", \"version\": \"1.0.0\", \"c\": [], \"link\": [], \"services\": [], \"rust\": [], \"handles\": [], \"foreign\": [], \"exports\": []}"), "{json}");
 }
 
 /// `gardelc doc` lists the same on the front page, and a routine's page shows its `foreign`

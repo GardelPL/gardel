@@ -1,0 +1,7 @@
+[project]
+name = "port-echo"
+version = "0.1.0"
+
+[dependencies]
+gport = { path = "../../gport" }
+gjson = { path = "../../gjson" }

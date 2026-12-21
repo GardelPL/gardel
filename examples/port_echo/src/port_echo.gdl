@@ -1,0 +1,246 @@
+-- Echoes each line of standard input through a Python worker, spoken to in JSON lines with
+-- `gport` (Task G.8):
+--
+--   port_echo [<python> [<worker>]]     by default `python3` and `worker.py`
+--
+-- It starts `<python> -u <worker>` (`-u`, so the worker's replies are not held in Python's
+-- buffer), sends each line as the request `{"text": line}`, and prints each reply as it comes,
+-- as JSON with its keys sorted. Up to 64 requests wait at once; a line is read only when there
+-- is room. Each line the worker writes on standard error is logged as a warning.
+--
+-- At the end of input it closes the worker's input, and stops with 0 once the worker has
+-- exited with 0 and nothing waits. A worker that cannot start, breaks the protocol or exits
+-- with requests waiting or a code other than 0 stops it with 1 and the reason on standard
+-- error; if the worker never answered, the reason ends with a hint that Python may be missing.
+reactive program PORT_ECHO
+
+feature {ANY}
+
+  init(args: SEQ[STRING]): STEP[ECHO_STATE]
+    do
+      let xs = args.to_list
+      let worker = PORT_ECHO.arg(xs, 1, "worker.py")
+      let run = PORTS.run(1, PORT_ECHO.arg(xs, 0, "python3"), LIST.empty.prepend(worker).prepend("-u"), "")
+      Continue(ECHO_STATE.make(PORT.make), LIST.empty.prepend(run))
+    end
+
+  step(s: ECHO_STATE, e: EVENT): STEP[ECHO_STATE]
+    do
+      match e
+        case ProcessStarted(t, proc) then
+          Continue(s.with_port(s.port.started(proc)).reading(True), LIST.empty.prepend(ReadLine))
+        case Line(res) then PORT_ECHO.line(s, res)
+        case ProcessOutput(proc, data) then
+          if s.port.owns(proc) then PORT_ECHO.answered(s, PORTS.output(s.port, data)) else Continue(s, LIST.empty) end
+        case ProcessErrorOutput(proc, data) then PORT_ECHO.complained(s, data)
+        case ProcessExited(proc, code) then PORT_ECHO.exited(s, PORTS.exited(s.port, code), code)
+        case ProcessFailed(t, err) then
+          Stop(1, LIST.empty.prepend(Log(Severe, PORT_ECHO.hinted("cannot start the worker", False))))
+        case Shutdown then PORT_ECHO.quit(s, 0, LIST.empty)
+        case _ then Continue(s, LIST.empty)
+      end
+    end
+
+  -- A line of standard input is sent to the worker; at its end the worker's input is closed.
+  line(s: ECHO_STATE, res: RESULT[IO_ERROR, STRING]): STEP[ECHO_STATE]
+    do
+      match res
+        case Ok(text) then PORT_ECHO.asked(s.reading(False), PORTS.ask(s.port, PORT_ECHO.body(text)))
+        case Error(err) then
+          match err
+            case EndOfInput then
+              match s.port.proc
+                case Some(p) then Continue(s.ended, LIST.empty.prepend(CloseInput(p)))
+                case None then Continue(s.ended, LIST.empty)
+              end
+            case _ then PORT_ECHO.quit(s, 1, LIST.empty.prepend(Log(Severe, "cannot read standard input")))
+          end
+      end
+    end
+
+  -- `{"text": text}`.
+  body(text: STRING): JSON
+    do
+      match JSON.empty_object.with_field("text", JSON.string(text))
+        case Some(j) then j
+        case None then JSON.string(text)
+      end
+    end
+
+  -- The request sent, and the next line read if there is room for its request.
+  asked(s: ECHO_STATE, a: PORT_ASK): STEP[ECHO_STATE]
+    do
+      match a
+        case Asked(q, id, c) then
+          if q.has_room then
+            Continue(s.with_port(q).reading(True), LIST.empty.prepend(ReadLine).prepend(c))
+          else
+            Continue(s.with_port(q), LIST.empty.prepend(c))
+          end
+        case Unsendable(err) then
+          PORT_ECHO.quit(s, 1, LIST.empty.prepend(Log(Severe, PORT_ECHO.cat2("cannot send a line: ", PORT_ECHO.reason(err)))))
+      end
+    end
+
+  -- The replies `o` completed, printed; a broken port stops the program.
+  answered(s: ECHO_STATE, o: PORT_OUTPUT): STEP[ECHO_STATE]
+    do
+      let t = s.with_port(o.port).heard(o.replies.length > 0)
+      let shown = PORT_ECHO.printed(o.replies, LIST.empty)
+      if o.port.is_broken then
+        PORT_ECHO.quit(t, 1, shown.append(LIST.empty.prepend(Log(Severe, "the worker broke the protocol"))))
+      else if t.is_reading or t.input_ended or not o.port.has_room then
+        Continue(t, shown)
+      else
+        Continue(t.reading(True), shown.append(LIST.empty.prepend(ReadLine)))
+      end end
+    end
+
+  -- Each line the worker's standard error completes, logged as a warning; a line past 4 KiB
+  -- is logged as it came, and a new line starts.
+  complained(s: ECHO_STATE, data: BYTES): STEP[ECHO_STATE]
+    do
+      match s.errors.feed(data)
+        case Overlong then
+          Continue(s.with_errors(LINES.make(4096)), LIST.empty.prepend(PORT_ECHO.warned(data)))
+        case Fed(ls, r) then
+          Continue(s.with_errors(s.errors.continued(r)), PORT_ECHO.warnings(ls, LIST.empty))
+      end
+    end
+
+  -- `newest_first`, oldest first, as warnings, before `acc`.
+  warnings(newest_first: LIST[BYTES], acc: LIST[COMMAND]): LIST[COMMAND]
+    variant
+      newest_first.length
+    do
+      if newest_first.length = 0 then
+        acc
+      else
+        PORT_ECHO.warnings(newest_first.tail, acc.prepend(PORT_ECHO.warned(newest_first.head)))
+      end
+    end
+
+  warned(line: BYTES): COMMAND
+    do
+      Log(Warn, PORT_ECHO.cat2("worker: ", PORT_ECHO.text_of(PORT_ECHO.chomped(line))))
+    end
+
+  -- The worker has exited, with `o` failing the requests that still waited; an unfinished
+  -- line of its standard error is logged first.
+  exited(s: ECHO_STATE, o: PORT_OUTPUT, code: I64): STEP[ECHO_STATE]
+    do
+      let tail = s.errors.rest
+      let last = if tail.length = 0 then LIST.empty else LIST.empty.prepend(PORT_ECHO.warned(tail)) end
+      let shown = last.append(PORT_ECHO.printed(o.replies, LIST.empty))
+      if o.replies.length = 0 and code = 0 and s.input_ended then
+        Stop(0, shown)
+      else
+        let why = if code = 0 and not s.input_ended then
+            "the worker ended before the input did"
+          else
+            PORT_ECHO.cat2("the worker exited with code ", NUMBER_TEXT.i64_to_text(code))
+          end
+        Stop(1, shown.append(LIST.empty.prepend(Log(Severe, PORT_ECHO.hinted(why, s.has_heard)))))
+      end
+    end
+
+  -- Stops with `code` after `cmds`, and stops the worker if it still runs.
+  quit(s: ECHO_STATE, code: NAT, cmds: LIST[COMMAND]): STEP[ECHO_STATE]
+    do
+      match s.port.proc
+        case Some(p) then Stop(code, cmds.append(LIST.empty.prepend(StopProcess(p))))
+        case None then Stop(code, cmds)
+      end
+    end
+
+  -- `why`, with a hint about Python unless the worker has answered.
+  hinted(why: STRING, heard: BOOL): STRING
+    do
+      if heard then why else PORT_ECHO.cat2(why, ": is Python installed? give its name as the first argument") end
+    end
+
+  -- `rs` in order: a result printed, a failure logged.
+  printed(rs: LIST[PORT_REPLY], racc: LIST[COMMAND]): LIST[COMMAND]
+    variant
+      rs.length
+    do
+      if rs.length = 0 then
+        LIST_OPS.reverse(racc)
+      else
+        PORT_ECHO.printed(rs.tail, racc.prepend(PORT_ECHO.shown(rs.head)))
+      end
+    end
+
+  shown(r: PORT_REPLY): COMMAND
+    do
+      match r.result
+        case Ok(j) then Print(j.to_text)
+        case Error(e) then
+          let what = PORT_ECHO.cat(LIST.empty.prepend(PORT_ECHO.reason(e)).prepend(": ").prepend(NUMBER_TEXT.nat_to_text(r.id)).prepend("request "))
+          match e
+            case Refused(t) then Log(Warn, what)
+            case _ then Log(Severe, what)
+          end
+      end
+    end
+
+  reason(e: PORT_ERROR): STRING
+    do
+      match e
+        case Malformed then "a line from the worker is not a reply"
+        case Unknown(n) then PORT_ECHO.cat2("the worker answered a request never sent: ", NUMBER_TEXT.nat_to_text(n))
+        case TooLong then "a line from the worker is too long"
+        case Exited(c) then PORT_ECHO.cat2("the worker exited with code ", NUMBER_TEXT.i64_to_text(c))
+        case Refused(t) then PORT_ECHO.cat2("refused: ", t)
+        case Closed then "the worker is gone"
+        case Busy then "too many requests wait"
+      end
+    end
+
+  -- `data` without the line breaks at its end.
+  chomped(data: BYTES): BYTES
+    variant
+      data.length
+    do
+      if data.length = 0 then
+        data
+      else
+        let last = data.at(data.length - 1)
+        if last = 10 or last = 13 then PORT_ECHO.chomped(data.slice(0, data.length - 1)) else data end
+      end
+    end
+
+  text_of(data: BYTES): STRING
+    do
+      match STRING.from_utf8(data)
+        case Ok(t) then t
+        case Error(err) then "(not UTF-8)"
+      end
+    end
+
+  -- The `i`th of `xs`, or `default` if it has fewer.
+  arg(xs: LIST[STRING], i: NAT, default: STRING): STRING
+    variant
+      i
+    do
+      if xs.length = 0 then
+        default
+      else if i = 0 then
+        xs.head
+      else
+        PORT_ECHO.arg(xs.tail, i - 1, default)
+      end end
+    end
+
+  cat2(a: STRING, b: STRING): STRING
+    do
+      PORT_ECHO.cat(LIST.empty.prepend(b).prepend(a))
+    end
+
+  -- `parts`, one after another, or "" when they are too long together.
+  cat(parts: LIST[STRING]): STRING
+    do
+      if TEXT_FORMAT.join_fits(parts, "") then TEXT_FORMAT.join(parts, "") else "" end
+    end
+
+end
