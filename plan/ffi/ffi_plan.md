@@ -1,6 +1,6 @@
 # Foreign Interfaces: Design and Plan
 
-Status: G.0–G.8 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md); G.8 (worker processes: `gport`, `examples/port_echo`) complete on both platforms, ASan clean (2026-12-15), detailed in [`ports.md`](ports.md). G.9 remains. Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
+Status: G.0–G.9 complete; G.6b core (native commands with C services and trust report) complete, on Windows and on Linux under ASan (2026-12-07); G.4 and G.5 (Rust shims, `gardel-ffi`, `ffi-bindings`, `examples/ffi_hash`) complete on both platforms (2026-12-12); G.6 (foreign handles, `gsqlite`, `examples/sqlite_notes`) complete on both platforms, ASan clean with SQLite instrumented (2026-12-13), detailed in [`sqlite_plan.md`](sqlite_plan.md); G.6b's SQLite service, `gsqlite_service` and `todo_api` on SQLite complete on both platforms, ASan clean (2026-12-14), detailed in [`sqlite_service_plan.md`](sqlite_service_plan.md); G.8 (worker processes: `gport`, `examples/port_echo`) complete on both platforms, ASan clean (2026-12-15), detailed in [`ports.md`](ports.md); G.9 (export to C: shared and static libraries with a header, `examples/json_check` called from C and Python) complete on both platforms, ASan clean (2026-12-21), detailed in [`export.md`](export.md). Phase G is complete. Core implementation steps G.0 to G.3b and G.7 are detailed in [`ffi_core_plan.md`](ffi_core_plan.md), G.6b core in [`native_commands_plan.md`](native_commands_plan.md), and G.4/G.5 in [`rust_shims_plan.md`](rust_shims_plan.md).
 
 ---
 
@@ -328,8 +328,9 @@ Detailed in [`ports.md`](ports.md) (decisions approved 2026-12-14):
 - [x] `examples/port_echo`: a reactive program that drives a Python worker (P7), live, recorded and replayed with no Python (P9).
 
 #### G.9 Export to C (§1.7)
-- [ ] `export "C"` on routines of a `functions` module with crossable types. Output: a static library and a header. The caller is unverified, so the routine's `require` clauses are checked at run time at the entry.
-- Write `plan/ffi/export.md` before starting.
+Detailed in [`export.md`](export.md) (decisions approved 2026-12-18):
+- [x] `export "C"` on routines of a `functions` module with crossable types. Output: a shared and a static library and a header. The caller is unverified, so the routine's `require` clauses are checked at run time at the entry; one that cannot be checked is refused (E0511) unless marked `trusted`, and the trust report lists it.
+- [x] `examples/json_check`: `gjson`'s validator and canonical writer, called from C (8 threads) and from Python (`ctypes`).
 
 ### 2.3 Order
 

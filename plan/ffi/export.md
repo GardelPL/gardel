@@ -1,6 +1,6 @@
 # Phase G.9: Export to C, Detailed Plan
 
-**Status:** Decisions X1 to X10 approved by the user (2026-12-18).
+**Status:** Decisions X1 to X10 approved by the user (2026-12-18). Done (2026-12-21): Steps 1 to 3 on Windows, Step 4 on Windows and Linux, with ASan.
 
 **Scope.** G.9 in [`ffi_plan.md`](ffi_plan.md) (§1.7): routines of a `functions` module, marked for export, become a C library with a header, so C, Rust, Python (`ctypes`), Go (`cgo`) and C# (`P/Invoke`) can call verified Gardel code one routine at a time.
 
@@ -70,8 +70,8 @@ Each step ends with the fast suites green, `--stdlib --strict` 0/0, `cargo clipp
   - The guide section closes §13, before §14 "Reactive Programs", with the C and Python calls; the Linux ASan run wraps `gcc`, so the callers are instrumented with the library.
 
 ### Step 4: Windows full suite, then Linux and ASan
-- [ ] The full suite on Windows.
-- [ ] Linux in Docker: `export_c` under ASan (the C caller and the library both instrumented), then the full suite.
+- [x] The full suite on Windows, on `ae60b15`: 709 tests (260 unit, 449 integration), 708 passed; only gtui's frame timing failed under the suite's load (23.6 ms against 16), and alone it passes. The run took 1190 min, not ~220: the machine was short of memory and spent 7.6 h in standby, `api_gateway` alone 15 h; no test failed for it.
+- [x] Linux in Docker (gcc 13.3, Python 3.12.3), on `ae60b15`. Under ASan, with the system allocator: `export_c` 4/4, 7 `gcc` calls instrumented (the libraries, 2 of them shared, and the C callers), `python3` run with `libasan` preloaded so `ctypes` loads the instrumented `.so`, no report, 48 s. This was the first build of the `.so` on Linux. The full suite: `--stdlib` and the 20 examples 0/0 under `--strict`, `json_check` among them; 710 tests (one more unit test runs on Linux), 709 passed, and only gtui's frame timing failed (32.7 ms against 16, under load); alone it passes at 11.2 ms.
 
 ---
 
